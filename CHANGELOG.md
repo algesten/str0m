@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Configure the receive stream NACK window through the direct API #1178
   * Add `DirectApi::send_sr_req` to request an RTCP Sender Report (breaking) #1220
   * Accept SDP ICE candidate extensions in any order #1218
   * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
