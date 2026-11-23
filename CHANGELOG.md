@@ -5,6 +5,7 @@
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
   * Align ALR detector defaults with GoogCC #1182
   * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170
+  * `Rtc::set_ice_local_preference` to configure local ICE candidate preference #1180
 
 # 0.26.0
 
