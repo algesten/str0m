@@ -3,6 +3,7 @@
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
   * Align ALR detector defaults with GoogCC #1182
+  * Draw SCTP random values from the crypto provider's new `secure_random` (breaking) #1170
 
 # 0.26.0
 
