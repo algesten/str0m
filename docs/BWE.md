@@ -559,8 +559,8 @@ The LeakyBucketPacer models pacing using two separate byte "debt" counters:
 one for media and one for padding. Debt grows when packets are actually
 sent (the packet size is added to the debt counters) and shrinks as time
 advances (debt is reduced by `bitrate × elapsed`, separately for media and
-padding). This debt model ensures we spread transmission over time rather
-than sending in bursts. To avoid building up an unbounded burst budget
+padding). Packets within one burst budget can leave on successive output
+polls at the same instant. To avoid building up an unbounded burst budget
 after idle periods (which would defeat the purpose of pacing), both debts
 are capped to `MAX_DEBT_IN_TIME` (500ms) worth of bytes.
 
@@ -577,15 +577,15 @@ requires low latency and is typically low-bitrate, so it doesn't cause
 burst issues. In addition, the pacer can raise `adjusted_bitrate` above the
 configured pacing rate to drain long queues within the configured
 `queue_limit` (default 2s), based on current queue size and the observed
-average queue time—this prevents unbounded queue growth during temporary
+average queue time. Repeated polls of an unchanged queue do not raise the
+drain rate. This prevents unbounded queue growth during temporary
 traffic spikes.
 
 Padding is generated in two distinct modes. In normal operation, padding is
 only generated when all queues are empty and both media and padding debt
 are zero (avoiding padding when real media is waiting), and it is produced
 in short bursts of `PADDING_BURST_INTERVAL` (5ms). During an active probe
-cluster, the pacer temporarily uses the probe's `target_bitrate` as the
-effective pacing rate and uses probe-specific timing from
+cluster, the pacer uses probe-specific timing from
 `ProbeClusterState` to decide when probe packets should be emitted; probe
 padding can bypass the normal debt checks so the probe can reach its target
 rate when there is insufficient media—probes need to hit their target rate
@@ -641,7 +641,8 @@ internal timers or threads.
 (`GetPacingRates`)
 
 Calculates pacing and padding rates based on the BWE estimate. The pacing
-rate is set to 1.1× the estimate (`PACING_FACTOR`), providing a 10%
+rate starts at 2.5× the estimate until the first transport feedback.
+It then uses 1.1× the estimate (`PACING_FACTOR`), providing a 10%
 buffer above the estimated capacity to allow for natural transmission
 variations while still smoothing out bursts. Without this buffer, normal
 encoder bitrate fluctuations would constantly hit the pacing limit, causing

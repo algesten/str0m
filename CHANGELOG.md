@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Send queued media in paced bursts and raise the startup pacing rate #1212
   * Size periodic probes from the send estimate and gate recovery on delay feedback #1211
   * Pace bandwidth growth near the capacity observed during congestion #1205
   * Let the loss estimate rise above earlier application-limited probe rates #1204

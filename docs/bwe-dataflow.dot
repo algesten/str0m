@@ -38,7 +38,7 @@ digraph BWE_DataFlow {
     TWCC -> ABE [label="acked packets"];
 
     SSBE -> Application [label="bandwidth estimate", color=blue, penwidth=2];
-    SSBE -> PacerCtrl [label="estimate"];
+    SSBE -> PacerCtrl [label="estimate, feedback received"];
 
     // Delay controller internal flow
     DC -> AGA [label="acked packets"];

@@ -129,7 +129,7 @@ impl ProbeClusterConfig {
     /// Calculate the target bytes for this probe.
     /// This is how much data we expect to send at target_bitrate for target_duration.
     pub fn target_bytes(&self) -> DataSize {
-        self.target_bitrate * self.target_duration
+        self.target_bitrate() * self.target_duration
     }
 }
 
