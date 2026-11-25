@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Apply loss-based bandwidth limits after three complete observations #1202
   * Adapt the TWCC feedback interval to the local send bandwidth estimate #1197
   * Preserve a rejected SDP application section without starting SCTP #1183
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
