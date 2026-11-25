@@ -60,8 +60,12 @@ digraph BWE_DataFlow {
     // Probe system flows
     SSBE -> PC [label="limiting cause / recovery request"];
     PC -> SSBE [label="ProbeClusterConfig"];
-    SSBE -> PE [label="start probe\n(ProbeClusterConfig)", color=purple];
-    SSBE -> Pacer [label="start probe\n(ProbeClusterConfig)", color=purple];
+    ProbeStart [label="Session\n(pending probes)", style=filled, fillcolor=plum];
+    SSBE -> ProbeStart [label="probe request", color=purple];
+    RTP [label="Outgoing RTP enqueue", shape=ellipse, style=filled, fillcolor=lightblue];
+    RTP -> ProbeStart [label="packet size"];
+    ProbeStart -> PE [label="start probe\n(ProbeClusterConfig)", color=purple];
+    ProbeStart -> Pacer [label="start probe\n(ProbeClusterConfig)", color=purple];
     Pacer -> SSBE [label="probe complete\n(cluster_id)", color=purple];
     TWCC -> PE [label="TwccSendRecord[]\n(filtered by cluster)", color=purple];
     PE -> SSBE [label="ProbeResult", color=purple, penwidth=2];
@@ -90,7 +94,7 @@ digraph BWE_DataFlow {
         label="Probe System";
         style=dashed;
         color=purple;
-        PC; PE;
+        PC; PE; ProbeStart;
     }
 
     subgraph cluster_pacer {

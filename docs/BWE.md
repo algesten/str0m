@@ -312,7 +312,7 @@ concepts are unified into this single value.
 **Probing Triggers:**
 
 1. **Initial Exponential Probing**: On startup or when BWE becomes active
-   (`on_bwe_active()`), sends two probe clusters immediately at 3× and 6×
+   (`on_bwe_active()`), requests two probe clusters at 3× and 6×
    the start bitrate (`first_exponential_probe_scale` = 3.0,
    `second_exponential_probe_scale` = 6.0). These use standard probe
    parameters (15ms duration, 2ms min delta between bursts). The
@@ -421,24 +421,22 @@ Defines what to send for a probe cluster, split into two related
 structures. `ProbeClusterConfig` serves as the immutable blueprint
 containing a unique `cluster_id` for TWCC tagging, the `target_bitrate` to
 probe at, the `target_duration` to sustain (default 15ms), the
-`min_packet_count` required (default 5 packets), and the `min_probe_delta`
-(minimum time between probe bursts, default 2ms). These parameters match
+`min_packet_count` required (default 5 send bursts), and the `min_probe_delta`
+(target spacing between probe bursts, default 2ms). These parameters match
 WebRTC's `ProbeClusterConfig` structure and defaults.
 
 `ProbeClusterState` handles runtime tracking during probe execution,
-monitoring bytes and packets sent while calculating the next probe time
-based on both the target bitrate pacing and the `min_probe_delta`
-constraint. The `min_probe_delta` enforces a minimum spacing between probe
-packet bursts, preventing probes from overwhelming receiver buffers with
-back-to-back packets—even high-speed networks need time to process and
-feedback packet arrivals. When requesting padding for a burst, the state
+monitoring bytes and send bursts while calculating the next probe time
+from the first send and the total bytes sent at the target bitrate. Media
+and padding can contribute to one burst across output polls. Queued
+clusters inherit the preceding burst deadline. When requesting padding for a burst, the state
 calculates `burst_bytes = target_bitrate × min_probe_delta` to ensure each
 burst is large enough to achieve the target rate given the spacing
 constraint.
 
 Completion occurs when both thresholds are met: sent bytes must equal or
-exceed `target_bitrate × target_duration`, and sent packets must equal or
-exceed `min_packet_count` (5 packets). The state signals probe completion
+exceed `target_bitrate × target_duration`, and completed bursts must equal or
+exceed `min_packet_count` (5 bursts). The state signals probe completion
 to the SendSideBandwidthEstimator via the Pacer, marking the end of the
 sending phase and beginning the analysis phase.
 
@@ -604,9 +602,13 @@ finishes sending. Queue management is handled in `src/pacer/queue.rs`.
 The stream collection prefers media/RTX padding sources with negotiated TWCC,
 following WebRTC's `PacketRouter::GeneratePadding`. When none is available, an internal `StreamTx`
 provides padding-only RTP on SSRC 0 during an authorized probe cluster. This
-allows probing before media starts, with audio-only media, and after video
+allows probing before media starts with `set_probe_without_media(true)`,
+with audio-only media, and after video
 send streams are removed. It requires neither an initialized video/RTX stream
 nor a video padding payload type.
+
+By default a pending probe waits for an outgoing packet at least as large
+as the smaller of 200 bytes and the target burst size.
 
 The source becomes available once SRTP keys exist and a sending media section
 has a negotiated transport sequence extension and payload type with TWCC feedback.
@@ -627,7 +629,7 @@ handled before MID/PT media mapping and does not produce media delivery events.
 The fallback exists only during authorized probe clusters; it does not enable
 continuous padding. Startup, ALR, congestion and recovery policies continue to
 determine when and how much to probe. Clusters must meet both their byte target
-and minimum packet count, including at low rates. Empty media queues and a zero
+and minimum burst count, including at low rates. Empty media queues and a zero
 regular padding rate do not suppress active probe deadlines.
 
 Scheduling remains sans-I/O: deadlines are exposed through `Output::Timeout`
