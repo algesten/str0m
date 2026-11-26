@@ -4,6 +4,7 @@ digraph BWE_DataFlow {
 
     // External inputs/outputs
     TWCC [label="TWCC Feedback\n(from remote)", shape=ellipse, style=filled, fillcolor=lightblue];
+    RTCP [label="RTCP report blocks", shape=ellipse, style=filled, fillcolor=lightblue];
     Application [label="Application", shape=ellipse, style=filled, fillcolor=lightblue];
     Network [label="Network\n(packets out)", shape=ellipse, style=filled, fillcolor=lightblue];
 
@@ -35,6 +36,7 @@ digraph BWE_DataFlow {
 
     // Data flows
     TWCC -> SSBE [label="TwccSendRecord[]"];
+    RTCP -> SSBE [label="RTT / loss fraction"];
     TWCC -> ABE [label="acked packets"];
 
     SSBE -> Application [label="bandwidth estimate", color=blue, penwidth=2];
@@ -54,7 +56,7 @@ digraph BWE_DataFlow {
     ABE -> LC [label="instantaneous\nbitrate"];
 
     // Loss controller
-    LC -> SSBE [label="loss estimate", color=red, penwidth=2];
+    LC -> SSBE [label="loss estimate / state", color=red, penwidth=2];
     TWCC -> LC [label="packet results"];
 
     // Probe system flows

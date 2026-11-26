@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Refresh probe eligibility when reported congestion changes at a steady bitrate #1214
   * Wait for outgoing media by default and pace bandwidth probes in send bursts #1213
   * Send queued media in paced bursts and raise the startup pacing rate #1212
   * Size periodic probes from the send estimate and gate recovery on delay feedback #1211

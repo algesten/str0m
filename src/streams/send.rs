@@ -18,7 +18,7 @@ use crate::packet::Vp8Patch;
 use crate::rtp_::MidRid;
 use crate::rtp_::{Bitrate, Descriptions, Extension, ExtensionMap, ExtensionValues, Frequency};
 use crate::rtp_::{MAX_BLANK_PADDING_PAYLOAD_SIZE, Sdes, SdesType};
-use crate::rtp_::{MediaTime, Mid, NackEntry, ReportList, Rtcp, RtpHeader};
+use crate::rtp_::{MediaTime, Mid, NackEntry, ReceptionReport, ReportList, Rtcp, RtpHeader};
 use crate::rtp_::{Pt, Rid, RtcpFb, SenderInfo, SenderReport, Ssrc};
 use crate::rtp_::{SRTP_BLOCK_SIZE, SeqNo};
 use crate::session::PacketReceipt;
@@ -166,6 +166,8 @@ pub struct StreamTx {
     ///
     /// Stats are use to calculate the rtx ratio also when statistics events are disabled.
     stats: StreamTxStats,
+    previous_loss_report: Option<(u32, i32)>,
+    previous_rtx_loss_report: Option<(u32, i32)>,
 
     // downsampled rtx ratio (value, last calculation)
     rtx_ratio: (f32, Instant),
@@ -392,6 +394,8 @@ impl StreamTx {
             pending_request_keyframe: None,
             pending_request_remb: None,
             stats: StreamTxStats::new(enable_stats),
+            previous_loss_report: None,
+            previous_rtx_loss_report: None,
             rtx_ratio: (0.0, already_happened()),
             pt_for_padding: None,
             remote_acked_ssrc: false,
@@ -1041,6 +1045,24 @@ impl StreamTx {
         self.pending_request_remb.take()
     }
 
+    pub(crate) fn report_loss_delta(&mut self, report: &ReceptionReport) -> (i64, i64) {
+        // RTCP encodes cumulative loss as a signed 24-bit integer.
+        let lost = ((report.packets_lost << 8) as i32) >> 8;
+        let max_seq = report.max_seq;
+        let last = if report.ssrc == self.ssrc {
+            &mut self.previous_loss_report
+        } else {
+            &mut self.previous_rtx_loss_report
+        };
+        let previous = last.replace((max_seq, lost));
+        previous.map_or((0, 0), |(seq, prev_lost)| {
+            (
+                i64::from(max_seq.wrapping_sub(seq) as i32),
+                i64::from(lost - prev_lost),
+            )
+        })
+    }
+
     pub(crate) fn reported_rtt(&self) -> Option<Duration> {
         self.stats.rtt()
     }
@@ -1382,6 +1404,8 @@ impl StreamTx {
         // Reset sequence numbers
         self.seq_no = SeqNo::default();
         self.seq_no_rtx = SeqNo::default();
+        self.previous_loss_report = None;
+        self.previous_rtx_loss_report = None;
 
         // Reset timing related fields
         self.last_used = already_happened();
@@ -1759,6 +1783,36 @@ mod test {
             }),
             now + Duration::from_millis(750)
         );
+    }
+
+    #[test]
+    fn receiver_report_deltas_handle_sequence_wrap_and_negative_loss() {
+        let mut stream = StreamTx::new(
+            42.into(),
+            Some(43.into()),
+            MidRid(Mid::from("0"), None),
+            false,
+            1200,
+        );
+        let report = |ssrc: u32, max_seq, packets_lost| ReceptionReport {
+            ssrc: ssrc.into(),
+            max_seq,
+            packets_lost,
+            fraction_lost: 0,
+            jitter: 0,
+            last_sr_time: 0,
+            last_sr_delay: 0,
+        };
+        assert_eq!(stream.report_loss_delta(&report(42, u32::MAX, 1)), (0, 0));
+        assert_eq!(stream.report_loss_delta(&report(43, 99, 2)), (0, 0));
+        assert_eq!(
+            stream.report_loss_delta(&report(42, 19, 0x00ff_ffff)),
+            (20, -2)
+        );
+        assert_eq!(stream.report_loss_delta(&report(43, 120, 3)), (21, 1));
+        stream.reset_ssrc(44.into(), Some(45.into()));
+        assert_eq!(stream.report_loss_delta(&report(44, 500, 7)), (0, 0));
+        assert_eq!(stream.report_loss_delta(&report(45, 600, 8)), (0, 0));
     }
 
     #[test]

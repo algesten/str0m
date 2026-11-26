@@ -363,6 +363,30 @@ impl Streams {
         self.streams_tx.get_mut(ssrc)
     }
 
+    pub(crate) fn report_loss_deltas(&mut self, packets: &VecDeque<Rtcp>) -> (i64, i64) {
+        let blocks = packets.iter().filter_map(|packet| match packet {
+            Rtcp::SenderReport(sr) => Some(&sr.reports),
+            Rtcp::ReceiverReport(rr) => Some(&rr.reports),
+            _ => None,
+        });
+        let mut expected = 0;
+        let mut lost = 0;
+        for report in blocks.flatten() {
+            let stream = match self.streams_tx.get_mut(&report.ssrc) {
+                Some(stream) => Some(stream),
+                None => self
+                    .streams_tx
+                    .values_mut()
+                    .find(|s| s.rtx() == Some(report.ssrc)),
+            };
+            let Some(stream) = stream else { continue };
+            let (packets, losses) = stream.report_loss_delta(report);
+            expected += packets;
+            lost += losses;
+        }
+        (expected, lost)
+    }
+
     /// Lookup the "main" SSRC and mid for a given SSRC(main or RTX).
     pub(crate) fn mid_ssrc_rx_by_ssrc_or_rtx(
         &mut self,

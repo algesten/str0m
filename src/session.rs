@@ -989,6 +989,11 @@ impl Session {
             }
         }
 
+        if let Some(bwe) = &mut self.bwe {
+            let (expected, lost) = self.streams.report_loss_deltas(&self.feedback_rx);
+            bwe.update_reported_loss(expected, lost);
+        }
+
         for fb in RtcpFb::from_rtcp(self.feedback_rx.drain(..)) {
             if let RtcpFb::AppSpecificFeedback(asf) = fb {
                 self.pending_app_feedback = Some(AppSpecificFeedback {
