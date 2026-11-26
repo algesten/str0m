@@ -1375,17 +1375,14 @@ impl Session {
             } else {
                 TwccPacketId::new(twcc_seq)
             };
-            self.twcc_tx_register
-                .register_seq(packet_id, now, payload_size);
-        }
-
-        // Update BWE subsystem
-        if let Some(bwe) = self.bwe.as_mut() {
-            if twcc_enabled {
+            // Transport feedback describes the entire RTP packet, including its
+            // header and padding. SRTP and UDP/IP overhead are excluded.
+            let rtp_size = buf.len();
+            self.twcc_tx_register.register_seq(packet_id, now, rtp_size);
+            if let Some(bwe) = &mut self.bwe {
                 bwe.set_outstanding_bytes(self.twcc_tx_register.outstanding_bytes());
-                bwe.on_twcc_packet_sent(now);
+                bwe.on_twcc_packet_sent(now, rtp_size.into());
             }
-            bwe.on_media_sent(payload_size.into(), is_padding, now);
         }
 
         if !is_padding && !header.ssrc.is_probe() {

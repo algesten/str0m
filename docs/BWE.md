@@ -537,8 +537,8 @@ entry/exit, disrupting probe scheduling and loss estimation.
 These defaults come from libwebrtc’s `WebRTC-ProbingScreenshareBwe` field trial,
 enabled by default since 2019.
 
-The detector charges media payload bytes and excludes padding. The ALR
-state controls eligibility for periodic and recovery probes.
+The detector charges TWCC-tracked RTP bytes, including headers and padding.
+The ALR state controls eligibility for periodic and recovery probes.
 
 While probing is available, the budget can advance with zero bytes after
 500 ms of inactivity, allowing a silent sender to enter ALR.

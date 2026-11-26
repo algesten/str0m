@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Include RTP headers and padding in bandwidth and application usage estimates #1215
   * Refresh probe eligibility when reported congestion changes at a steady bitrate #1214
   * Wait for outgoing media by default and pace bandwidth probes in send bursts #1213
   * Send queued media in paced bursts and raise the startup pacing rate #1212

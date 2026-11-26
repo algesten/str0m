@@ -167,7 +167,7 @@
 <title>SSBE&#45;&gt;ALR</title>
 <path fill="none" stroke="black" d="M1041.05,-402.71C1028.5,-399.71 1014.4,-396.78 1001.34,-395 784.52,-365.5 521.75,-365.75 420.54,-367.16"/>
 <polygon fill="black" stroke="black" points="420.75,-363.66 410.81,-367.31 420.86,-370.66 420.75,-363.66"/>
-<text xml:space="preserve" text-anchor="middle" x="712.34" y="-379.5" font-family="Times,serif" font-size="14.00">media sent</text>
+<text xml:space="preserve" text-anchor="middle" x="712.34" y="-379.5" font-family="Times,serif" font-size="14.00">TWCC RTP bytes sent</text>
 </g>
 <!-- PacerCtrl -->
 <g id="node16" class="node">

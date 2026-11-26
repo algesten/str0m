@@ -1216,15 +1216,15 @@ impl TwccSendRegister {
     }
 
     pub fn register_seq(&mut self, packet_id: TwccPacketId, now: Instant, size: usize) {
-        let payload_size = size as u16;
-        self.outstanding_bytes += usize::from(payload_size);
+        let rtp_size = size as u16;
+        self.outstanding_bytes += usize::from(rtp_size);
         self.last_registered = packet_id.seq();
         self.queue.push_back(TwccSendRecord {
             packet_id,
             local_send_time: now,
             // In practice the max sizes is constrained by the MTU and will max out around 1200
             // bytes, hence this cast is fine.
-            size: payload_size,
+            size: rtp_size,
             // The recv report, derived from TWCC feedback later.
             recv_report: None,
         });
