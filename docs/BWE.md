@@ -18,6 +18,10 @@ The estimator uses TWCC feedback and sans-I/O scheduling. Libwebrtc's
 RFC 8888 congestion feedback, ECN handling, and SCReAM controller are
 separate paths and are not part of this implementation.
 
+Periodic TWCC feedback starts at 100 ms. The receiver adjusts the interval
+within 50–250 ms using the local send bandwidth estimate and a 5% feedback
+budget. The reporting clock advances across idle periods.
+
 ## How It Works: High-Level Overview
 
 Bandwidth estimation continuously measures how much data you can send
