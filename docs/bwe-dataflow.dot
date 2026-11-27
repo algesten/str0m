@@ -58,6 +58,7 @@ digraph BWE_DataFlow {
     TWCC -> LC [label="packet results"];
 
     // Probe system flows
+    SSBE -> PC [label="limiting cause / recovery request"];
     PC -> SSBE [label="ProbeClusterConfig"];
     SSBE -> PE [label="start probe\n(ProbeClusterConfig)", color=purple];
     SSBE -> Pacer [label="start probe\n(ProbeClusterConfig)", color=purple];
