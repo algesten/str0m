@@ -205,22 +205,22 @@ due to overuse).
 On a decrease, the controller takes 85% of the observed throughput and
 rounds to the nearest bit/s. If the result exceeds 5 kbit/s, it subtracts
 another 5 kbit/s to help drain queues at low rates. It caps the result at
-the current estimate, applies the configured bitrate bounds, and enters Hold.
+the current estimate, using 85% of the tracked capacity as a fallback if
+the calculated rate exceeds the current estimate, applies the configured bitrate bounds, and enters Hold.
 The controller waits for a period before allowing repeated reductions,
 implementing a guard time called TimeToReduceFurther (1 RTT clamped
 between 10-200ms). This waiting period gives the network time to drain
 queues and stabilize before another reduction, unless throughput falls
 below half the current estimate.
 
-During the Increase state, the controller's behavior depends on
-convergence proximity. When the estimate is within 3 standard deviations
-of the observed average bitrate, it switches to additive increase mode,
-growing cautiously near the perceived capacity to avoid overshooting into
-congestion. Far from convergence, it uses multiplicative increase with a
+During the Increase state, the controller uses additive increase while its
+capacity estimate from overuse samples is valid. The additive rate depends
+on RTT and expected packet size. When observed throughput exceeds the upper
+bound of that estimate, the controller returns to multiplicative increase with a
 coefficient of 1.08 raised to time (`MULTIPLICATIVE_INCREASE_COEF`),
 allowing faster exploration of available bandwidth when we're well below
 capacity. Regardless of mode, increases are capped at 1.5× the observed
-throughput (`MAX_ESTIMATE_RATIO`) to prevent runaway growth beyond what the
+throughput plus 10 kbit/s to prevent runaway growth beyond what the
 network can actually deliver.
 
 The resulting estimated bitrate flows back to the DelayController, which
