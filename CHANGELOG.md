@@ -1,6 +1,7 @@
 # Unreleased
 
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
+  * Keep the last valid probe estimate per cluster in each TWCC report #1193
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
   * Align ALR detector defaults with GoogCC #1182
