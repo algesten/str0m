@@ -18,11 +18,9 @@ use super::time::{TimeDelta, Timestamp};
 /// Estimation of an assumed Bernoulli distribution. This allows it to distinguish congestion
 /// induced loss from this inherent loss.
 ///
-/// The controller integrates with ALR (Application Limited Region) detection and link capacity
-/// tracking. When in ALR, it uses proven link capacity from successful ALR probes as an upper
-/// bound on estimates, preventing overestimation in application-limited scenarios. When
-/// transitioning into or out of ALR, the controller resets its observation window to avoid
-/// mixing traffic patterns from different network utilization regimes.
+/// When transitioning into or out of ALR (Application Limited Region), the controller resets
+/// its observation window to avoid mixing traffic patterns from different network utilization
+/// regimes.
 ///
 /// The estimate is bounded by the output of the delay-based estimator, meaning this controller
 /// can only reduce estimates (acting as a safety cap), not increase them.
@@ -84,14 +82,7 @@ pub struct LossController {
     /// HOLD mechanism state - prevents immediate ramp-up after loss
     last_hold_info: HoldInfo,
 
-    /// ALR start time (None if not in ALR)
-    alr_start_time: Option<Instant>,
-
-    /// Link capacity estimate from probes during ALR
-    link_capacity_estimate: Option<Bitrate>,
-
-    /// Previous ALR state to detect transitions
-    was_in_alr: bool,
+    in_alr: bool,
 }
 
 /// State of the Loss Controller
@@ -146,9 +137,7 @@ impl LossController {
 
             last_hold_info: HoldInfo::default(),
 
-            alr_start_time: None,
-            link_capacity_estimate: None,
-            was_in_alr: false,
+            in_alr: false,
 
             config,
         };
@@ -181,34 +170,17 @@ impl LossController {
         self.acknowledged_bitrate = acknowledged_bitrate;
     }
 
-    /// Set ALR start time from the ALR detector.
-    pub fn set_alr_start_time(&mut self, alr_start: Option<Instant>) {
-        let was_in_alr = self.was_in_alr;
-        let is_in_alr = alr_start.is_some();
-
-        // Detect ALR state transition
-        if was_in_alr != is_in_alr {
-            // Reset observations on ALR transition to avoid mixing
-            // ALR and non-ALR traffic in the same observation window
-            self.reset_observations();
-            trace!(
-                "LossController: ALR state changed (was: {}, now: {}), observations reset",
-                was_in_alr, is_in_alr
-            );
+    /// Set whether the ALR detector is in ALR.
+    pub fn set_in_alr(&mut self, in_alr: bool) {
+        if self.in_alr == in_alr {
+            return;
         }
+        self.in_alr = in_alr;
 
-        self.alr_start_time = alr_start;
-        self.was_in_alr = is_in_alr;
-    }
-
-    /// Set link capacity estimate from successful ALR probes.
-    pub fn set_link_capacity_estimate(&mut self, capacity: Option<Bitrate>) {
-        self.link_capacity_estimate = capacity;
-    }
-
-    /// Check if currently in ALR state
-    fn is_in_alr(&self) -> bool {
-        self.alr_start_time.is_some()
+        // Reset observations on ALR transition to avoid mixing
+        // ALR and non-ALR traffic in the same observation window
+        self.reset_observations();
+        trace!("LossController: in ALR: {in_alr}, observations reset");
     }
 
     /// Reset all observations.
@@ -705,16 +677,6 @@ impl LossController {
     fn get_candidate_bandwidth_upper_bound(&self) -> Bitrate {
         let mut upper_bound = self.max_bitrate;
 
-        // When in ALR and we have a link capacity estimate from probes,
-        // use it as the upper bound. This prevents estimating beyond proven capacity.
-        if self.is_in_alr() {
-            if let Some(capacity) = self.link_capacity_estimate {
-                if capacity.is_valid() {
-                    upper_bound = upper_bound.min(capacity);
-                }
-            }
-        }
-
         if self.is_bandwidth_limited_due_to_loss()
             && self.bandwidth_limit_in_current_window.is_valid()
         {
@@ -1137,6 +1099,33 @@ mod test {
         fn lost(&self) -> bool {
             self.lost
         }
+    }
+
+    #[test]
+    fn lossless_feedback_in_alr_is_not_loss_limited() {
+        // An earlier probe set the estimate to 4.9 Mbit/s. The delay estimate has moved on.
+        let start = Instant::now();
+        let delay_based = Bitrate::kbps(6_500);
+        let mut controller = LossController::new();
+        controller.set_bandwidth_estimate(Bitrate::kbps(4_900));
+        controller.set_in_alr(true);
+        controller.set_acknowledged_bitrate(Bitrate::kbps(4_000));
+
+        // 30 s of lossless feedback at 4 Mbit/s.
+        for batch in 0..300 {
+            let packets: Vec<_> = (0..42)
+                .map(|n| PacketResult {
+                    local_send_time: start + Duration::from_micros((batch * 42 + n) * 2_400),
+                    size: DataSize::bytes(1200),
+                    lost: false,
+                })
+                .collect();
+            controller.update_bandwidth_estimate(&packets, delay_based);
+        }
+
+        let result = controller.loss_based_result();
+        assert_eq!(result.state, LossControllerState::DelayBased);
+        assert_eq!(result.bandwidth_estimate, Some(delay_based));
     }
 
     #[test]
