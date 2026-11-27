@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Let the loss estimate rise above earlier application-limited probe rates #1204
   * Recover bandwidth with temporary padding when media stays at a fixed rate #1203
   * Apply loss-based bandwidth limits after three complete observations #1202
   * Adapt the TWCC feedback interval to the local send bandwidth estimate #1197

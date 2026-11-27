@@ -36,7 +36,8 @@ pub struct ProbeClusterConfig {
     /// schedule probe packets more frequently than this.
     min_probe_delta: Duration,
 
-    /// The kind of probe this is.
+    /// Probe classification exposed to test instrumentation.
+    #[cfg(any(test, feature = "_internal_test_exports"))]
     kind: ProbeKind,
 }
 
@@ -52,6 +53,7 @@ pub enum ProbeKind {
     Stagnant,
 }
 
+#[cfg(any(test, feature = "_internal_test_exports"))]
 impl ProbeKind {
     pub(crate) fn is_alr(&self) -> bool {
         matches!(
@@ -65,7 +67,7 @@ impl ProbeClusterConfig {
     /// Create a new probe cluster configuration with standard defaults:
     /// - 15ms duration (enough to get meaningful feedback without excessive delay)
     /// - 5 minimum packets (statistical significance for BWE analysis)
-    pub fn new(cluster: TwccClusterId, target_bitrate: Bitrate, kind: ProbeKind) -> Self {
+    pub fn new(cluster: TwccClusterId, target_bitrate: Bitrate, _kind: ProbeKind) -> Self {
         Self {
             cluster,
             target_bitrate,
@@ -74,7 +76,8 @@ impl ProbeClusterConfig {
             min_packet_count: 5,
             // WebRTC default for general probing (not initial/network-state): 2ms.
             min_probe_delta: Duration::from_millis(2),
-            kind,
+            #[cfg(any(test, feature = "_internal_test_exports"))]
+            kind: _kind,
         }
     }
 
@@ -98,6 +101,7 @@ impl ProbeClusterConfig {
     }
 
     /// Check if this probe was created during ALR.
+    #[cfg(any(test, feature = "_internal_test_exports"))]
     pub fn is_alr_probe(&self) -> bool {
         self.kind.is_alr()
     }

@@ -84,12 +84,7 @@ pub struct LossController {
     /// HOLD mechanism state - prevents immediate ramp-up after loss
     last_hold_info: HoldInfo,
     last_padding_increase: Option<(Timestamp, Bitrate)>,
-
-    /// ALR start time (None if not in ALR)
-    alr_start_time: Option<Instant>,
-
-    /// Link capacity estimate from probes during ALR
-    link_capacity_estimate: Option<Bitrate>,
+    in_alr: bool,
 }
 
 /// State of the Loss Controller
@@ -146,9 +141,7 @@ impl LossController {
 
             last_hold_info: HoldInfo::default(),
             last_padding_increase: None,
-
-            alr_start_time: None,
-            link_capacity_estimate: None,
+            in_alr: false,
 
             config,
         };
@@ -181,19 +174,8 @@ impl LossController {
         self.acknowledged_bitrate = acknowledged_bitrate;
     }
 
-    /// Set ALR start time from the ALR detector.
-    pub fn set_alr_start_time(&mut self, alr_start: Option<Instant>) {
-        self.alr_start_time = alr_start;
-    }
-
-    /// Set link capacity estimate from successful ALR probes.
-    pub fn set_link_capacity_estimate(&mut self, capacity: Option<Bitrate>) {
-        self.link_capacity_estimate = capacity;
-    }
-
-    /// Check if currently in ALR state
-    fn is_in_alr(&self) -> bool {
-        self.alr_start_time.is_some()
+    pub fn set_in_alr(&mut self, in_alr: bool) {
+        self.in_alr = in_alr;
     }
 
     pub fn is_ready(&self) -> bool {
@@ -492,7 +474,7 @@ impl LossController {
 
         let candidate_bandwidth_upper_bound = self.get_candidate_bandwidth_upper_bound().as_f64();
 
-        let use_acked_rate = !self.is_in_alr() || self.padding_window_active();
+        let use_acked_rate = !self.in_alr || self.padding_window_active();
         let has_acked_candidate =
             self.config.append_acknowledged_rate_candidate && self.acknowledged_bitrate.is_valid();
         if use_acked_rate && has_acked_candidate {
@@ -715,16 +697,6 @@ impl LossController {
 
     fn get_candidate_bandwidth_upper_bound(&self) -> Bitrate {
         let mut upper_bound = self.max_bitrate;
-
-        // When in ALR and we have a link capacity estimate from probes,
-        // use it as the upper bound. This prevents estimating beyond proven capacity.
-        if self.is_in_alr() {
-            if let Some(capacity) = self.link_capacity_estimate {
-                if capacity.is_valid() {
-                    upper_bound = upper_bound.min(capacity);
-                }
-            }
-        }
 
         if self.is_bandwidth_limited_due_to_loss()
             && self.bandwidth_limit_in_current_window.is_valid()
@@ -1149,6 +1121,17 @@ mod test {
 
         fn lost(&self) -> bool {
             self.lost
+        }
+    }
+
+    #[test]
+    fn candidate_upper_bound_tracks_rising_delay_estimates_in_alr() {
+        let mut controller = LossController::new();
+        controller.set_in_alr(true);
+        for kbps in [1250, 2500, 5000] {
+            let rate = Bitrate::kbps(kbps);
+            controller.delay_based_estimate = rate;
+            assert_eq!(controller.get_candidate_bandwidth_upper_bound(), rate);
         }
     }
 
