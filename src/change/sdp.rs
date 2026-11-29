@@ -929,6 +929,16 @@ fn is_rejected(line: &MediaLine, bundle_mids: Option<&[Mid]>) -> bool {
     line.disabled && !bundle_mids.is_some_and(|mids| mids.contains(&line.mid()))
 }
 
+fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
+    let max_size = app_line.max_message_size()?;
+    // RFC 8841 §6.1: zero means the peer can receive a message of any size.
+    Some(if max_size == 0 {
+        u32::MAX
+    } else {
+        u32::try_from(max_size).unwrap_or(u32::MAX)
+    })
+}
+
 fn apply_offer(session: &mut Session, offer: SdpOffer) -> Result<(), RtcError> {
     update_session(session, &offer);
 
@@ -1082,21 +1092,8 @@ fn sync_medias<'a>(
     let bundle_mids = sdp.bundle_mids();
 
     for (idx, m) in sdp.media_lines.iter().enumerate() {
-        if let Some(app_index) = session.rejected_app_index(m.mid()) {
-            if app_index != idx || !m.typ.is_channel() {
-                return index_err(m.mid());
-            }
+        if sync_rejected_application_slot(session, m, idx, is_offer)? {
             continue;
-        }
-        if let Some(pos) = session
-            .rejected_apps
-            .iter()
-            .position(|app| app.index() == idx)
-        {
-            if !is_offer {
-                return index_err(m.mid());
-            }
-            session.rejected_apps.swap_remove(pos);
         }
 
         // First, match existing m-lines.
@@ -1155,11 +1152,40 @@ fn sync_medias<'a>(
         new_lines.push((idx, m));
     }
 
-    fn index_err<T>(mid: Mid) -> Result<T, String> {
-        Err(format!("Changed order for m-line with mid: {mid}"))
+    Ok(new_lines)
+}
+
+fn sync_rejected_application_slot(
+    session: &mut Session,
+    line: &MediaLine,
+    index: usize,
+    is_offer: bool,
+) -> Result<bool, String> {
+    if let Some(app_index) = session.rejected_app_index(line.mid()) {
+        if app_index != index || !line.typ.is_channel() {
+            return index_err(line.mid());
+        }
+        return Ok(true);
     }
 
-    Ok(new_lines)
+    let Some(pos) = session
+        .rejected_apps
+        .iter()
+        .position(|app| app.index() == index)
+    else {
+        return Ok(false);
+    };
+
+    if !is_offer {
+        return index_err(line.mid());
+    }
+
+    session.rejected_apps.swap_remove(pos);
+    Ok(false)
+}
+
+fn index_err<T>(mid: Mid) -> Result<T, String> {
+    Err(format!("Changed order for m-line with mid: {mid}"))
 }
 
 /// Adds new m-lines as found in an offer or answer.
@@ -1417,16 +1443,6 @@ fn update_media(
         let suppress_nack = repair_ssrc.is_none();
         streams.expect_stream_rx(i.ssrc, repair_ssrc, midrid, suppress_nack);
     }
-}
-
-fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
-    let max_size = app_line.max_message_size()?;
-    // RFC 8841 §6.1: zero means the peer can receive a message of any size.
-    Some(if max_size == 0 {
-        u32::MAX
-    } else {
-        u32::try_from(max_size).unwrap_or(u32::MAX)
-    })
 }
 
 trait AsSdpMediaLine {
