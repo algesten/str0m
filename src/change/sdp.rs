@@ -1170,11 +1170,11 @@ fn sync_rejected_application_slot(
         return Ok(true);
     }
 
-    let Some(pos) = session
+    let maybe_pos = session
         .rejected_apps
         .iter()
-        .position(|app| app.index() == index)
-    else {
+        .position(|app| app.index() == index);
+    let Some(pos) = maybe_pos else {
         return Ok(false);
     };
 
