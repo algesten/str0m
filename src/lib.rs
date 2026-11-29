@@ -1367,6 +1367,35 @@ impl Rtc {
         self.state = RtcState::Closed;
     }
 
+    /// Hand back the buffer of a sent datagram for reuse.
+    ///
+    /// After sending a [`Transmit`](net::Transmit) from [`Output::Transmit`], pass it here.
+    /// The session keeps up to 32 buffers for later SRTP and SRTCP packets.
+    /// Reusing a buffer avoids an allocation when its capacity is sufficient.
+    ///
+    /// This is optional. A datagram that is never handed back is dropped as usual.
+    /// It changes no output and no timeout.
+    ///
+    /// ```
+    /// # use std::time::Instant;
+    /// # use str0m::{Rtc, Output};
+    /// let mut rtc = Rtc::new(Instant::now());
+    ///
+    /// while let Ok(output) = rtc.poll_output() {
+    ///     match output {
+    ///         Output::Transmit(t) => {
+    ///             // send t.contents on the socket, then
+    ///             rtc.recycle(t);
+    ///         }
+    ///         Output::Timeout(_) => break,
+    ///         Output::Event(_) => {}
+    ///     }
+    /// }
+    /// ```
+    pub fn recycle(&mut self, transmit: net::Transmit) {
+        self.session.recycle(transmit.contents.into());
+    }
+
     /// Add a local ICE candidate. Local candidates are socket addresses the `Rtc` instance
     /// use for communicating with the peer.
     ///
