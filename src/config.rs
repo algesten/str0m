@@ -63,15 +63,6 @@ pub struct RtcConfig {
     pub(crate) mtu: RangeInclusive<usize>,
 }
 
-#[derive(Clone)]
-pub(crate) struct IceLocalPreference(pub(crate) Arc<dyn LocalPreference>);
-
-impl fmt::Debug for IceLocalPreference {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IceLocalPreference").finish_non_exhaustive()
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct BweConfig {
     pub(crate) initial_bitrate: Bitrate,
@@ -958,6 +949,15 @@ impl RtcConfig {
     /// Create a [`Rtc`] from the configuration.
     pub fn build(self, start: Instant) -> Rtc {
         Rtc::new_from_config(self, start).expect("Failed to create Rtc from config")
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct IceLocalPreference(pub(crate) Arc<dyn LocalPreference>);
+
+impl fmt::Debug for IceLocalPreference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IceLocalPreference").finish_non_exhaustive()
     }
 }
 
