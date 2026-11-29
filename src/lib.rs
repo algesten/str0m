@@ -1255,6 +1255,13 @@ impl Rtc {
             ice.set_ice_lite(config.ice_lite);
         }
 
+        if let Some(preference) = config.ice_local_preference {
+            let policy = preference.0;
+            ice.set_local_preference(move |candidate: &Candidate, same_kind| {
+                policy.calculate(candidate, same_kind)
+            });
+        }
+
         if let Some(initial_stun_rto) = config.initial_stun_rto {
             ice.set_initial_stun_rto(initial_stun_rto);
         }
@@ -1394,31 +1401,6 @@ impl Rtc {
     /// ```
     pub fn recycle(&mut self, transmit: net::Transmit) {
         self.session.recycle(transmit.contents.into());
-    }
-
-    /// Set how the local preference of local ICE candidates is calculated.
-    ///
-    /// The local preference is the middle part of a candidate's priority
-    /// ([RFC 8445 5.1.2][1]). Without this, str0m uses its built-in default.
-    ///
-    /// This must be used before adding any local candidates. Candidates that
-    /// are already added keep their priority. The returned value must be in
-    /// `0..=65535`.
-    ///
-    /// ```
-    /// # use std::time::Instant;
-    /// # use str0m::{Rtc, Candidate};
-    /// let mut rtc = Rtc::new(Instant::now());
-    ///
-    /// // Prefer the first candidate of each kind and IP version.
-    /// rtc.set_ice_local_preference(|_: &Candidate, same_kind: usize| {
-    ///     65535_u32.saturating_sub(same_kind as u32)
-    /// });
-    /// ```
-    ///
-    /// [1]: https://www.rfc-editor.org/rfc/rfc8445#section-5.1.2
-    pub fn set_ice_local_preference(&mut self, p: impl ice::LocalPreference) {
-        self.ice.set_local_preference(p);
     }
 
     /// Add a local ICE candidate. Local candidates are socket addresses the `Rtc` instance
@@ -2406,8 +2388,17 @@ mod test {
 
     #[test]
     fn ice_local_preference() {
-        let mut rtc = Rtc::new(Instant::now());
-        rtc.set_ice_local_preference(|_: &Candidate, same_kind: usize| 1000 - same_kind as u32);
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let preference = Arc::new(AtomicU32::new(1000));
+        let policy_state = Arc::clone(&preference);
+        let config = Rtc::builder().set_ice_local_preference(Arc::new(
+            move |_: &Candidate, same_kind: usize| {
+                policy_state.load(Ordering::Relaxed) - same_kind as u32
+            },
+        ));
+        let mut rtc = config.clone().build(Instant::now());
+        let mut other = config.build(Instant::now());
 
         let a = Candidate::host("1.2.3.4:5000".parse().unwrap(), "udp").unwrap();
         let b = Candidate::host("1.2.3.5:5000".parse().unwrap(), "udp").unwrap();
@@ -2416,8 +2407,13 @@ mod test {
         let prio_a = rtc.add_local_candidate(a).unwrap().prio();
         assert_eq!(prio_a, (126 << 24) | (1000 << 8) | 255);
 
-        let prio_b = rtc.add_local_candidate(b).unwrap().prio();
-        assert_eq!(prio_b, (126 << 24) | (999 << 8) | 255);
+        preference.store(2000, Ordering::Relaxed);
+        let prio_b = rtc.add_local_candidate(b.clone()).unwrap().prio();
+        assert_eq!(prio_b, (126 << 24) | (1999 << 8) | 255);
+        assert_eq!(
+            other.add_local_candidate(b).unwrap().prio(),
+            (126 << 24) | (2000 << 8) | 255
+        );
     }
 
     #[test]

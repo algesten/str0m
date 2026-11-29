@@ -1,3 +1,4 @@
+use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,7 +9,7 @@ use crate::crypto::CryptoProvider;
 use crate::crypto::dtls::DtlsVersion;
 use crate::format::CodecConfig;
 use crate::format::Vp9PacketizerMode;
-use crate::ice::IceCreds;
+use crate::ice::{IceCreds, LocalPreference};
 use crate::io::DATAGRAM_MTU_TARGET;
 use crate::io::DATAGRAM_MTU_TARGET_MAX;
 use crate::io::DATAGRAM_MTU_TARGET_MIN;
@@ -36,6 +37,7 @@ pub struct RtcConfig {
     pub(crate) dtls_cert: Option<DtlsCert>,
     pub(crate) fingerprint_verification: bool,
     pub(crate) ice_lite: bool,
+    pub(crate) ice_local_preference: Option<IceLocalPreference>,
     pub(crate) initial_stun_rto: Option<Duration>,
     pub(crate) max_stun_rto: Option<Duration>,
     pub(crate) max_stun_retransmits: Option<usize>,
@@ -59,6 +61,15 @@ pub struct RtcConfig {
     pub(crate) vp9_packetizer_mode: Vp9PacketizerMode,
     pub(crate) snap_enabled: bool,
     pub(crate) mtu: RangeInclusive<usize>,
+}
+
+#[derive(Clone)]
+pub(crate) struct IceLocalPreference(pub(crate) Arc<dyn LocalPreference>);
+
+impl fmt::Debug for IceLocalPreference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IceLocalPreference").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +160,33 @@ impl RtcConfig {
     /// [1]: https://www.rfc-editor.org/rfc/rfc8445#page-13
     pub fn set_ice_lite(mut self, enabled: bool) -> Self {
         self.ice_lite = enabled;
+        self
+    }
+
+    /// Set the policy that calculates local ICE candidate preference.
+    ///
+    /// The policy is evaluated when a local candidate is added and must return
+    /// a value in `0..=65535` ([RFC 8445 §5.1.2][1]). Existing candidates keep
+    /// their priorities when the policy's state changes.
+    ///
+    /// Cloned configs share the same policy instance. By default, the ICE agent
+    /// uses [`default_local_preference`](crate::ice::default_local_preference).
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Instant;
+    /// use str0m::{Candidate, Rtc};
+    ///
+    /// let rtc = Rtc::builder()
+    ///     .set_ice_local_preference(Arc::new(|_: &Candidate, same_kind: usize| {
+    ///         65535_u32.saturating_sub(same_kind as u32)
+    ///     }))
+    ///     .build(Instant::now());
+    /// ```
+    ///
+    /// [1]: https://www.rfc-editor.org/rfc/rfc8445#section-5.1.2
+    pub fn set_ice_local_preference(mut self, preference: Arc<dyn LocalPreference>) -> Self {
+        self.ice_local_preference = Some(IceLocalPreference(preference));
         self
     }
 
@@ -914,6 +952,7 @@ impl Default for RtcConfig {
             dtls_cert: None,
             fingerprint_verification: true,
             ice_lite: false,
+            ice_local_preference: None,
             initial_stun_rto: None,
             max_stun_rto: None,
             max_stun_retransmits: None,

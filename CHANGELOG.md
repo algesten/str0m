@@ -4,8 +4,8 @@
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
   * Align ALR detector defaults with GoogCC #1182
+  * Expose local ICE candidate preference in `RtcConfig` #1180
   * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170
-  * Add `Rtc::set_ice_local_preference` to set local ICE candidate preference #1180
 
 # 0.26.0
 
