@@ -33,28 +33,34 @@ pub(crate) fn test_default_provider() -> &'static CryptoProvider {
 ///
 /// Note: For Apple platforms, use the separate `str0m-apple-crypto` crate
 /// and call `str0m_apple_crypto::default_provider()` directly.
-#[allow(unreachable_code, clippy::needless_return)]
 pub fn from_feature_flags() -> CryptoProvider {
+    try_from_feature_flags().unwrap_or_else(|| {
+        panic!(
+            "No crypto provider available. Enable one of: aws-lc-rs,
+                 rust-crypto, openssl, openssl-dimpl, wincrypto (Windows only)
+                 or use str0m-apple-crypto crate"
+        )
+    })
+}
+
+#[allow(unreachable_code, clippy::needless_return)]
+pub(crate) fn try_from_feature_flags() -> Option<CryptoProvider> {
     #[cfg(feature = "aws-lc-rs")]
-    return str0m_aws_lc_rs::default_provider();
+    return Some(str0m_aws_lc_rs::default_provider());
 
     #[cfg(feature = "rust-crypto")]
-    return str0m_rust_crypto::default_provider();
+    return Some(str0m_rust_crypto::default_provider());
 
     #[cfg(any(feature = "openssl", feature = "openssl-dimpl"))]
-    return str0m_openssl::default_provider();
+    return Some(str0m_openssl::default_provider());
 
     #[cfg(all(feature = "apple-crypto", target_vendor = "apple"))]
-    return str0m_apple_crypto::default_provider();
+    return Some(str0m_apple_crypto::default_provider());
 
     #[cfg(all(feature = "wincrypto", target_os = "windows"))]
-    return str0m_wincrypto::default_provider();
+    return Some(str0m_wincrypto::default_provider());
 
-    panic!(
-        "No crypto provider available. Enable one of: aws-lc-rs, 
-             rust-crypto, openssl, openssl-dimpl, wincrypto (Windows only)
-             or use str0m-apple-crypto crate"
-    );
+    None
 }
 
 mod finger;

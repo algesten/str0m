@@ -40,33 +40,10 @@ pub(crate) fn install_default() {
 
     if let Some(provider) = CryptoProvider::get_default() {
         install(provider.secure_random);
-    } else {
-        install_from_feature_flags();
+    } else if let Some(provider) = crate::crypto::try_from_feature_flags() {
+        install(provider.secure_random);
     }
 }
-
-#[cfg(any(
-    feature = "aws-lc-rs",
-    feature = "rust-crypto",
-    feature = "openssl",
-    feature = "openssl-dimpl",
-    all(feature = "apple-crypto", target_vendor = "apple"),
-    all(feature = "wincrypto", target_os = "windows")
-))]
-fn install_from_feature_flags() {
-    install(crate::crypto::from_feature_flags().secure_random);
-}
-
-/// No crypto backend is compiled in: leave sctp-proto on its own fallback.
-#[cfg(not(any(
-    feature = "aws-lc-rs",
-    feature = "rust-crypto",
-    feature = "openssl",
-    feature = "openssl-dimpl",
-    all(feature = "apple-crypto", target_vendor = "apple"),
-    all(feature = "wincrypto", target_os = "windows")
-)))]
-fn install_from_feature_flags() {}
 
 /// Check the source that will actually supply SCTP randomness.
 pub(crate) fn check() -> Result<(), SctpError> {
