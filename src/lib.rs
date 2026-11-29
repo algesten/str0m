@@ -1255,6 +1255,13 @@ impl Rtc {
             ice.set_ice_lite(config.ice_lite);
         }
 
+        if let Some(preference) = config.ice_local_preference {
+            let policy = preference.0;
+            ice.set_local_preference(move |candidate: &Candidate, same_kind| {
+                policy.calculate(candidate, same_kind)
+            });
+        }
+
         if let Some(initial_stun_rto) = config.initial_stun_rto {
             ice.set_initial_stun_rto(initial_stun_rto);
         }
@@ -2377,6 +2384,35 @@ mod test {
         fn is_sync<T: Sync>(_t: T) {}
         is_send(Rtc::new(Instant::now()));
         is_sync(Rtc::new(Instant::now()));
+    }
+
+    #[test]
+    fn ice_local_preference() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let preference = Arc::new(AtomicU32::new(1000));
+        let policy_state = Arc::clone(&preference);
+        let config =
+            Rtc::builder().set_ice_local_preference(move |_: &Candidate, same_kind: usize| {
+                policy_state.load(Ordering::Relaxed) - same_kind as u32
+            });
+        let mut rtc = config.clone().build(Instant::now());
+        let mut other = config.build(Instant::now());
+
+        let a = Candidate::host("1.2.3.4:5000".parse().unwrap(), "udp").unwrap();
+        let b = Candidate::host("1.2.3.5:5000".parse().unwrap(), "udp").unwrap();
+
+        // type preference 126 (host), component 1
+        let prio_a = rtc.add_local_candidate(a).unwrap().prio();
+        assert_eq!(prio_a, (126 << 24) | (1000 << 8) | 255);
+
+        preference.store(2000, Ordering::Relaxed);
+        let prio_b = rtc.add_local_candidate(b.clone()).unwrap().prio();
+        assert_eq!(prio_b, (126 << 24) | (1999 << 8) | 255);
+        assert_eq!(
+            other.add_local_candidate(b).unwrap().prio(),
+            (126 << 24) | (2000 << 8) | 255
+        );
     }
 
     #[test]
