@@ -32,12 +32,19 @@ impl SecureRandom for CountingRandom {
 pub fn sctp_draws_from_crypto_provider() -> Result<(), RtcError> {
     init_log();
 
+    let now = Instant::now();
+    let _without_random = Rtc::builder()
+        .set_crypto_provider(Arc::new(CryptoProvider {
+            secure_random: None,
+            ..from_feature_flags()
+        }))
+        .build(now);
+
     let provider = Arc::new(CryptoProvider {
         secure_random: Some(&COUNTING_RANDOM),
         ..from_feature_flags()
     });
 
-    let now = Instant::now();
     let rtc_l = Rtc::builder()
         .set_crypto_provider(provider.clone())
         .build(now);
