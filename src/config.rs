@@ -167,10 +167,16 @@ impl RtcConfig {
     ///
     /// The policy returns a value in `0..=65535` when a local candidate is added.
     /// A higher value gives a candidate higher priority among candidates of the
-    /// same type. For example, return a higher value for a host candidate on a
-    /// preferred network interface so ICE can favor pairs that use it.
-    /// Candidate type preference takes precedence over this value
+    /// same type. Candidate type preference takes precedence over this value
     /// ([RFC 8445 §5.1.2][1]).
+    ///
+    /// ICE uses pair priority to order connectivity checks. It ranks pairs
+    /// first by the lower of their local and remote candidate priorities, then
+    /// by the higher priority, with a final tie-break based on which agent is
+    /// controlling ([RFC 8445 §6.1.2.3][2]). Giving a host candidate on a
+    /// preferred interface a higher local preference raises the priority of
+    /// pairs using that candidate. The remote candidate's priority also
+    /// contributes to where each pair ranks.
     ///
     /// Existing candidates keep their priorities when the policy's state changes.
     ///
@@ -189,6 +195,7 @@ impl RtcConfig {
     /// ```
     ///
     /// [1]: https://www.rfc-editor.org/rfc/rfc8445#section-5.1.2
+    /// [2]: https://www.rfc-editor.org/rfc/rfc8445#section-6.1.2.3
     pub fn set_ice_local_preference(mut self, preference: impl LocalPreference) -> Self {
         self.ice_local_preference = Some(IceLocalPreference(Arc::new(preference)));
         self
