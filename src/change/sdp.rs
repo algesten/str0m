@@ -126,6 +126,7 @@ impl<'a> SdpApi<'a> {
             is_accepted && self.rtc.session.rejected_app_index(m.mid()).is_none()
         });
         let remote_max_message_size = app_line.and_then(extract_max_message_size);
+        // Extract a=sctp-init from remote offer before apply_offer consumes it.
         let remote_sctp_init = app_line.and_then(MediaLine::sctp_init);
         let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init)?;
 
@@ -931,7 +932,8 @@ fn is_rejected(line: &MediaLine, bundle_mids: Option<&[Mid]>) -> bool {
 
 fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
     let max_size = app_line.max_message_size()?;
-    // RFC 8841 §6.1: zero means the peer can receive a message of any size.
+    // RFC 8841 §6.1: a value of 0 means the peer can receive a message of
+    // any size, subject to local capacity. Represent that as the maximum.
     Some(if max_size == 0 {
         u32::MAX
     } else {
