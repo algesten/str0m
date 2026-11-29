@@ -59,12 +59,10 @@ const MAX_PLAUSIBLE_RTT: i32 = 60 << COMPACT_NTP_FRACTION_BITS;
 /// Calculate the round trip time for a given peer as described in
 /// [RFC3550 6.4.1](https://datatracker.ietf.org/doc/html/rfc3550#section-6.4.1).
 ///
-/// The inputs have a resolution of 1/65536 s, so a raw result of zero, or slightly below zero
-/// because of rounding, means the round trip was shorter than one unit. Such results are reported
-/// as one unit (about 15.26 µs) instead of [`Duration::ZERO`] or `None`, so a completed round
-/// trip is never reported as taking no time. One unit is the smallest non-zero value the format
-/// can express; the true RTT may be anywhere from zero up to about that value, so treat
-/// sub-resolution RTTs as approximate.
+/// The inputs have a resolution of 1/65536 s. A raw result of zero or slightly below zero
+/// can occur on short paths when the timestamps and delay are quantized. Report these
+/// samples as one unit (about 15.26 µs), the smallest positive value the format can express.
+/// The actual RTT can differ from this estimate by more than one unit of quantization.
 ///
 /// Returns `None` if no report has been received by the peer (`last_report == 0`), or if the
 /// result is more negative than the rounding tolerance or implausibly large.
