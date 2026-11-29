@@ -184,12 +184,13 @@ impl RtcConfig {
     /// uses [`default_local_preference`](crate::ice::default_local_preference).
     ///
     /// ```
+    /// use std::net::SocketAddr;
     /// use std::time::Instant;
     /// use str0m::{Candidate, Rtc};
     ///
     /// // This host has sockets bound on two interfaces. Prefer the first.
-    /// let preferred: std::net::SocketAddr = "192.0.2.10:5000".parse().unwrap();
-    /// let secondary = "198.51.100.10:5000".parse().unwrap();
+    /// let preferred: SocketAddr = "192.0.2.10:5000".parse().unwrap();
+    /// let secondary: SocketAddr = "198.51.100.10:5000".parse().unwrap();
     ///
     /// let mut rtc = Rtc::builder()
     ///     .set_ice_local_preference(move |candidate: &Candidate, _| {
