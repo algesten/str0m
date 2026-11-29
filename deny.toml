@@ -27,7 +27,16 @@ exclude = ["rouille", "rand_core"]
 
 [advisories]
 yanked = "deny"
-ignore = []
+ignore = [
+  # https://github.com/dalek-cryptography/curve25519-dalek/issues/934
+  # The bug affects Edwards and Ristretto scalar multiplication on AVX-512.
+  # dimpl's RustCrypto backend uses x25519-dalek 3 for DTLS key exchange, and
+  # str0m-wincrypto uses x25519-dalek 2 only in tests. Both use the unaffected
+  # X25519 Montgomery ladder, including on CPUs with AVX-512.
+  # Dalek 5.1.0 fixes the bug, but x25519-dalek 2 requires Dalek 4.
+  # Remove this exception once the flagged versions leave the dependency graph.
+  { id = "RUSTSEC-2026-0620", reason = "All Dalek call paths use unaffected X25519 operations" },
+]
 
 [bans]
 multiple-versions = "deny"
