@@ -165,9 +165,14 @@ impl RtcConfig {
 
     /// Set the policy that calculates local ICE candidate preference.
     ///
-    /// The policy is evaluated when a local candidate is added and must return
-    /// a value in `0..=65535` ([RFC 8445 §5.1.2][1]). Existing candidates keep
-    /// their priorities when the policy's state changes.
+    /// The policy returns a value in `0..=65535` when a local candidate is added.
+    /// A higher value gives a candidate higher priority among candidates of the
+    /// same type. For example, return a higher value for a host candidate on a
+    /// preferred network interface so ICE can favor pairs that use it.
+    /// Candidate type preference takes precedence over this value
+    /// ([RFC 8445 §5.1.2][1]).
+    ///
+    /// Existing candidates keep their priorities when the policy's state changes.
     ///
     /// Cloned configs share the same policy instance. By default, the ICE agent
     /// uses [`default_local_preference`](crate::ice::default_local_preference).
