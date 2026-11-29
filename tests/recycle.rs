@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use str0m::media::{KeyframeRequestKind, MediaKind};
-use str0m::net::DatagramSend;
+use str0m::net::{Protocol, Transmit};
 use str0m::rtp::{RtpWrite, Ssrc};
 use str0m::{Event, Input, Output, Rtc, RtcError};
 
@@ -25,8 +25,8 @@ fn recycling_changes_no_output_and_no_timeout() -> Result<(), RtcError> {
         }
     };
 
-    rtc.recycle(DatagramSend::from(vec![0_u8; 1200]));
-    rtc.recycle(DatagramSend::from(Vec::new()));
+    rtc.recycle(transmit(vec![0_u8; 1200]));
+    rtc.recycle(transmit(Vec::new()));
 
     match rtc.poll_output()? {
         Output::Timeout(t) => assert_eq!(t, deadline, "the deadline stays"),
@@ -37,6 +37,15 @@ fn recycling_changes_no_output_and_no_timeout() -> Result<(), RtcError> {
 
 /// A keyframe request schedules an immediate timeout. A `recycle` after it
 /// keeps that wake.
+fn transmit(contents: Vec<u8>) -> Transmit {
+    Transmit {
+        proto: Protocol::Udp,
+        source: ([127, 0, 0, 1], 5000).into(),
+        destination: ([127, 0, 0, 1], 5001).into(),
+        contents: contents.into(),
+    }
+}
+
 #[test]
 fn recycling_keeps_a_pending_timeout() -> Result<(), RtcError> {
     init_crypto_default();
@@ -52,7 +61,7 @@ fn recycling_keeps_a_pending_timeout() -> Result<(), RtcError> {
     rtc.writer(mid)
         .unwrap()
         .request_keyframe(None, KeyframeRequestKind::Pli)?;
-    rtc.recycle(DatagramSend::from(vec![0_u8; 1200]));
+    rtc.recycle(transmit(vec![0_u8; 1200]));
 
     match rtc.poll_output()? {
         Output::Timeout(deadline) => assert_eq!(deadline, now, "the wake stays"),
@@ -101,7 +110,7 @@ fn recycling_keeps_a_pending_write() -> Result<(), RtcError> {
         .stream_tx(&ssrc)
         .unwrap()
         .write_rtp(RtpWrite::new(pt, 7000.into(), 960, at, [3_u8; 80]));
-    l.rtc.recycle(DatagramSend::from(vec![0_u8; 1200]));
+    l.rtc.recycle(transmit(vec![0_u8; 1200]));
 
     match l.rtc.poll_output()? {
         Output::Timeout(t) => assert!(t <= at, "the write still wakes the sender"),

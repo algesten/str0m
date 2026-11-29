@@ -1370,7 +1370,7 @@ impl Rtc {
     /// Hand back the buffer of a sent datagram for reuse.
     ///
     /// SRTP and SRTCP protection writes each outgoing packet into a new buffer.
-    /// After a [`Output::Transmit`] has been sent, its contents can be passed here,
+    /// After sending a [`Transmit`](net::Transmit) from [`Output::Transmit`], pass it here,
     /// and the protection of a later packet reuses the buffer instead of allocating.
     ///
     /// This is optional. A datagram that is never handed back is dropped as usual.
@@ -1385,15 +1385,15 @@ impl Rtc {
     ///     match output {
     ///         Output::Transmit(t) => {
     ///             // send t.contents on the socket, then
-    ///             rtc.recycle(t.contents);
+    ///             rtc.recycle(t);
     ///         }
     ///         Output::Timeout(_) => break,
     ///         Output::Event(_) => {}
     ///     }
     /// }
     /// ```
-    pub fn recycle(&mut self, datagram: net::DatagramSend) {
-        self.session.recycle(datagram.into());
+    pub fn recycle(&mut self, transmit: net::Transmit) {
+        self.session.recycle(transmit.contents.into());
     }
 
     /// Add a local ICE candidate. Local candidates are socket addresses the `Rtc` instance
