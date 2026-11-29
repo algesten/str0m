@@ -33,7 +33,7 @@ fn rejected_application_in_offer_stays_rejected() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let mut l = TestRtc::new(Peer::Left);
+    let mut l = TestRtc::new_with_config(Peer::Left, |c| c.set_snap_enabled(true));
     let mut r = TestRtc::new(Peer::Right);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
@@ -45,6 +45,7 @@ fn rejected_application_in_offer_stays_rejected() -> Result<(), RtcError> {
     let (offer, _pending) = change.apply().unwrap();
 
     let mut offer_sdp = offer.to_sdp_string();
+    assert!(offer_sdp.contains("a=sctp-init:"));
     let video_mid = mid_for_section(&offer_sdp, "m=video");
     let app_mid = mid_for_section(&offer_sdp, "m=application");
 
@@ -54,57 +55,27 @@ fn rejected_application_in_offer_stays_rejected() -> Result<(), RtcError> {
     );
     offer_sdp = offer_sdp.replace("m=application 9 ", "m=application 0 ");
 
-    let offer = SdpOffer::from_sdp_string(&offer_sdp).unwrap();
-    let answer = r.rtc.sdp_api().accept_offer(offer)?;
-    let answer_sdp = answer.to_sdp_string();
-
-    assert!(
-        answer_sdp.contains("m=application 0 "),
-        "expected rejected application m-line, got:\n{answer_sdp}"
-    );
-    assert!(
-        !answer_sdp.contains(&app_mid) || !answer_sdp.contains("a=group:BUNDLE")
-            || !answer_sdp
-                .lines()
-                .any(|l| l.starts_with("a=group:BUNDLE") && l.contains(&app_mid)),
-        "rejected application mid must leave BUNDLE:\n{answer_sdp}"
-    );
-
-    Ok(())
-}
-
-/// `RtcConfig::enable_datachannels(false)` rejects an offered data channel
-/// even when the remote left it in BUNDLE.
-#[test]
-fn config_disables_datachannels() -> Result<(), RtcError> {
-    init_log();
-    init_crypto_default();
-
-    let mut l = TestRtc::new(Peer::Left);
-    let mut r = TestRtc::new_with_config(Peer::Right, |c| c.enable_datachannels(false));
-
-    l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
-    r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
-
-    let mut change = l.sdp_api();
-    change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
-    change.add_channel("dc".into());
-    let (offer, _pending) = change.apply().unwrap();
-
-    let app_mid = mid_for_section(&offer.to_sdp_string(), "m=application");
-    let answer = r.rtc.sdp_api().accept_offer(offer)?;
-    let answer_sdp = answer.to_sdp_string();
-
-    assert!(
-        answer_sdp.contains("m=application 0 "),
-        "expected rejected application m-line, got:\n{answer_sdp}"
-    );
-    assert!(
-        !answer_sdp
+    for _ in 0..2 {
+        let offer = SdpOffer::from_sdp_string(&offer_sdp).unwrap();
+        let answer = r.rtc.sdp_api().accept_offer(offer)?;
+        let answer_sdp = answer.to_sdp_string();
+        let sections: Vec<_> = answer_sdp
             .lines()
-            .any(|l| l.starts_with("a=group:BUNDLE") && l.contains(&app_mid)),
-        "disabled data channels must leave the mid out of BUNDLE:\n{answer_sdp}"
-    );
+            .filter(|line| line.starts_with("m="))
+            .collect();
+
+        assert_eq!(sections.len(), 2);
+        assert!(sections[0].starts_with("m=video "));
+        assert!(sections[1].starts_with("m=application 0 "));
+        assert_eq!(mid_for_section(&answer_sdp, "m=application"), app_mid);
+        assert!(
+            answer_sdp
+                .lines()
+                .any(|line| line == format!("a=group:BUNDLE {video_mid}"))
+        );
+        assert!(!answer_sdp.contains("a=sctp-init:"));
+        assert!(r.rtc.media(app_mid.as_str().into()).is_none());
+    }
 
     Ok(())
 }

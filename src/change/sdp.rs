@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::slice::Iter;
 
 use crate::Rtc;
 use crate::RtcError;
@@ -99,6 +98,7 @@ impl<'a> SdpApi<'a> {
             ));
         }
 
+        offer.assert_consistency()?;
         Self::check_sctp_random(&self.rtc, &offer)?;
         add_ice_details(&mut self.rtc, &offer, None)?;
 
@@ -120,12 +120,13 @@ impl<'a> SdpApi<'a> {
         // Ensure setup=active/passive is corresponding remote and init dtls.
         init_dtls(&mut self.rtc, &offer)?;
 
-        let remote_max_message_size = extract_max_message_size(offer.media_lines.iter());
-
-        // Extract a=sctp-init from remote offer before apply_offer consumes it.
-        let remote_sctp_init = offer.sctp_init().map(|v| v.to_owned());
-
-        let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init.as_deref())?;
+        let app_line = offer
+            .media_lines
+            .iter()
+            .find(|m| m.typ.is_channel() && !is_rejected(m, offer.bundle_mids()));
+        let remote_max_message_size = extract_max_message_size(app_line.into_iter());
+        let remote_sctp_init = app_line.and_then(MediaLine::sctp_init);
+        let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init)?;
 
         // Modify session with offer.
         apply_offer(&mut self.rtc.session, offer)?;
@@ -469,10 +470,7 @@ impl<'a> SdpApi<'a> {
         let has_media = self.rtc.session.app().is_some();
         let changes_contains_add_app = self.changes.contains_add_app();
 
-        if !has_media
-            && !changes_contains_add_app
-            && self.rtc.session.enable_datachannels
-        {
+        if !has_media && !changes_contains_add_app {
             let mid = self.new_mid();
             self.changes.0.push(Change::AddApp(mid));
         }
@@ -857,7 +855,7 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
             .collect::<Vec<_>>();
 
         for line in &mut lines {
-            if line.typ.is_channel() {
+            if line.typ.is_channel() && !line.disabled {
                 line.attrs.push(MediaAttribute::MaxMessageSize(
                     params.local_max_message_size as usize,
                 ));
@@ -922,9 +920,11 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
     }
 }
 
-fn apply_offer(session: &mut Session, offer: SdpOffer) -> Result<(), RtcError> {
-    offer.assert_consistency()?;
+fn is_rejected(line: &MediaLine, bundle_mids: Option<&[Mid]>) -> bool {
+    line.disabled && !bundle_mids.is_some_and(|mids| mids.contains(&line.mid()))
+}
 
+fn apply_offer(session: &mut Session, offer: SdpOffer) -> Result<(), RtcError> {
     update_session(session, &offer);
 
     let bundle_mids = offer.bundle_mids();
@@ -1077,6 +1077,27 @@ fn sync_medias<'a>(
     let bundle_mids = sdp.bundle_mids();
 
     for (idx, m) in sdp.media_lines.iter().enumerate() {
+        if let Some(app) = session
+            .rejected_apps
+            .iter()
+            .find(|app| app.mid() == m.mid())
+        {
+            if app.index() != idx || !m.typ.is_channel() {
+                return index_err(m.mid());
+            }
+            continue;
+        }
+        if let Some(pos) = session
+            .rejected_apps
+            .iter()
+            .position(|app| app.index() == idx)
+        {
+            if !is_offer {
+                return index_err(m.mid());
+            }
+            session.rejected_apps.swap_remove(pos);
+        }
+
         // First, match existing m-lines.
         match m.typ {
             MediaType::Application => {
@@ -1184,22 +1205,13 @@ fn add_new_lines(
 
             session.add_media(media);
         } else if m.typ.is_channel() {
-            // Same rejection rule as media: port 0 and mid out of BUNDLE.
-            // Config can also refuse data channels regardless of SDP.
-            let is_in_bundle = bundle_mids
-                .map(|mids| mids.contains(&m.mid()))
-                .unwrap_or(false);
-            let is_rejected =
-                (m.disabled && !is_in_bundle) || !session.enable_datachannels;
-            if is_rejected {
-                // Keep the m-line slot so the answer matches the offer's
-                // section count, but do not enable SCTP.
-                let mut media = Media::from_app_tmp(m.mid(), idx);
-                media.mark_stopped();
-                session.add_media(media);
-            } else {
-                session.set_app(m.mid(), idx)?;
+            if is_offer && is_rejected(m, bundle_mids) {
+                let mut app = Media::from_app_tmp(m.mid(), idx);
+                app.mark_stopped();
+                session.rejected_apps.push(app);
+                continue;
             }
+            session.set_app(m.mid(), idx)?;
         } else {
             return Err(format!(
                 "New m-line is neither media nor channel: {}",
@@ -1242,7 +1254,13 @@ fn as_media_lines(session: &Session) -> Vec<&dyn AsSdpMediaLine> {
     if let Some(app) = session.app() {
         v.push(app as &dyn AsSdpMediaLine);
     }
-    v.extend(session.medias().iter().map(|m| m as &dyn AsSdpMediaLine));
+    v.extend(
+        session
+            .medias()
+            .iter()
+            .chain(&session.rejected_apps)
+            .map(|m| m as &dyn AsSdpMediaLine),
+    );
     v.sort_by_key(|f| f.index());
     v
 }
@@ -1400,7 +1418,9 @@ fn update_media(
     }
 }
 
-fn extract_max_message_size(mut media_lines: Iter<MediaLine>) -> Option<u32> {
+fn extract_max_message_size<'a>(
+    mut media_lines: impl Iterator<Item = &'a MediaLine>,
+) -> Option<u32> {
     if let Some(app_line) = media_lines.find(|m| m.typ.is_channel()) {
         if let Some(max_size) = app_line.max_message_size() {
             // RFC 8841 §6.1: a value of 0 means the peer can receive a message of
@@ -1488,7 +1508,7 @@ impl AsSdpMediaLine for Media {
         if self.app_tmp {
             let app = (self.mid(), self.index());
             let mut line = app.as_media_line(attrs, ssrcs_tx, exts, params);
-            line.disabled = self.disabled();
+            line.disabled = self.stopped();
             return line;
         }
 

@@ -1,10 +1,9 @@
 # Unreleased
 
+  * Preserve a rejected SDP application section without starting SCTP #1183
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
-  * Reject a disabled `m=application` (port 0, mid out of BUNDLE) instead of answering it accepted and starting SCTP #1160
-  * `RtcConfig::enable_datachannels` to refuse data channels for the life of an `Rtc` #1160
   * Align ALR detector defaults with GoogCC #1182
   * Expose local ICE candidate preference in `RtcConfig` #1180
   * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170

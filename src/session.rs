@@ -74,9 +74,8 @@ pub(crate) struct Session {
     /// The app m-line. Spliced into medias above.
     app: Option<(Mid, usize)>,
 
-    /// Whether data channels are accepted. Fixed at construction from
-    /// [`RtcConfig::enable_datachannels`][crate::RtcConfig::enable_datachannels].
-    pub enable_datachannels: bool,
+    /// Rejected application sections retained for SDP ordering.
+    pub(crate) rejected_apps: Vec<Media>,
 
     reordering_size_audio: usize,
     reordering_size_video: usize,
@@ -194,7 +193,7 @@ impl Session {
             medias: vec![],
             streams: Streams::new(enable_stats, *config.mtu.end(), config.pause_threshold),
             app: None,
-            enable_datachannels: config.enable_datachannels,
+            rejected_apps: Vec::new(),
             reordering_size_audio: config.reordering_size_audio,
             reordering_size_video: config.reordering_size_video,
             reordering_timeout_audio: config.reordering_timeout_audio,
@@ -1373,6 +1372,7 @@ impl Session {
 
     pub fn has_mid(&self, mid: Mid) -> bool {
         self.medias.iter().any(|m| m.mid() == mid)
+            || self.rejected_apps.iter().any(|m| m.mid() == mid)
             || self.app.is_some_and(|(app_mid, _)| app_mid == mid)
     }
 
@@ -1445,7 +1445,7 @@ impl Session {
 
     #[allow(dead_code)]
     pub fn line_count(&self) -> usize {
-        self.medias.len() + if self.app.is_some() { 1 } else { 0 }
+        self.medias.len() + self.rejected_apps.len() + usize::from(self.app.is_some())
     }
 
     pub fn add_media(&mut self, media: Media) {
