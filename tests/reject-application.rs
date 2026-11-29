@@ -44,7 +44,8 @@ fn rejected_application_in_offer_stays_rejected() -> Result<(), RtcError> {
     change.add_channel("dc".into());
     let (offer, _pending) = change.apply().unwrap();
 
-    let mut offer_sdp = offer.to_sdp_string();
+    let enabled_offer = offer.to_sdp_string();
+    let mut offer_sdp = enabled_offer.clone();
     assert!(offer_sdp.contains("a=sctp-init:"));
     let video_mid = mid_for_section(&offer_sdp, "m=video");
     let app_mid = mid_for_section(&offer_sdp, "m=application");
@@ -55,8 +56,8 @@ fn rejected_application_in_offer_stays_rejected() -> Result<(), RtcError> {
     );
     offer_sdp = offer_sdp.replace("m=application 9 ", "m=application 0 ");
 
-    for _ in 0..2 {
-        let offer = SdpOffer::from_sdp_string(&offer_sdp).unwrap();
+    for offer_sdp in [&offer_sdp, &offer_sdp, &enabled_offer] {
+        let offer = SdpOffer::from_sdp_string(offer_sdp).unwrap();
         let answer = r.rtc.sdp_api().accept_offer(offer)?;
         let answer_sdp = answer.to_sdp_string();
         let sections: Vec<_> = answer_sdp

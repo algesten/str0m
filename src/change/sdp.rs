@@ -120,11 +120,12 @@ impl<'a> SdpApi<'a> {
         // Ensure setup=active/passive is corresponding remote and init dtls.
         init_dtls(&mut self.rtc, &offer)?;
 
-        let app_line = offer
-            .media_lines
-            .iter()
-            .find(|m| m.typ.is_channel() && !is_rejected(m, offer.bundle_mids()));
-        let remote_max_message_size = extract_max_message_size(app_line.into_iter());
+        let bundle_mids = offer.bundle_mids();
+        let app_line = offer.media_lines.iter().find(|m| {
+            let is_accepted = m.typ.is_channel() && !is_rejected(m, bundle_mids);
+            is_accepted && self.rtc.session.rejected_app_index(m.mid()).is_none()
+        });
+        let remote_max_message_size = app_line.and_then(extract_max_message_size);
         let remote_sctp_init = app_line.and_then(MediaLine::sctp_init);
         let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init)?;
 
@@ -230,7 +231,11 @@ impl<'a> SdpApi<'a> {
         // Split out new channels, since that is not handled by the Session.
         let new_channels = pending.changes.take_new_channels();
 
-        let remote_max_message_size = extract_max_message_size(answer.media_lines.iter());
+        let remote_max_message_size = answer
+            .media_lines
+            .iter()
+            .find(|m| m.typ.is_channel())
+            .and_then(extract_max_message_size);
 
         // Modify session with answer
         apply_answer(&mut self.rtc.session, pending.changes, answer)?;
@@ -1077,12 +1082,8 @@ fn sync_medias<'a>(
     let bundle_mids = sdp.bundle_mids();
 
     for (idx, m) in sdp.media_lines.iter().enumerate() {
-        if let Some(app) = session
-            .rejected_apps
-            .iter()
-            .find(|app| app.mid() == m.mid())
-        {
-            if app.index() != idx || !m.typ.is_channel() {
+        if let Some(app_index) = session.rejected_app_index(m.mid()) {
+            if app_index != idx || !m.typ.is_channel() {
                 return index_err(m.mid());
             }
             continue;
@@ -1418,23 +1419,14 @@ fn update_media(
     }
 }
 
-fn extract_max_message_size<'a>(
-    mut media_lines: impl Iterator<Item = &'a MediaLine>,
-) -> Option<u32> {
-    if let Some(app_line) = media_lines.find(|m| m.typ.is_channel()) {
-        if let Some(max_size) = app_line.max_message_size() {
-            // RFC 8841 §6.1: a value of 0 means the peer can receive a message of
-            // any size, subject to local capacity. Represent that as the maximum.
-            let max_size = if max_size == 0 {
-                u32::MAX
-            } else {
-                u32::try_from(max_size).unwrap_or(u32::MAX)
-            };
-            return Some(max_size);
-        }
-    }
-
-    None
+fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
+    let max_size = app_line.max_message_size()?;
+    // RFC 8841 §6.1: zero means the peer can receive a message of any size.
+    Some(if max_size == 0 {
+        u32::MAX
+    } else {
+        u32::try_from(max_size).unwrap_or(u32::MAX)
+    })
 }
 
 trait AsSdpMediaLine {

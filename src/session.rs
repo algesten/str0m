@@ -1372,8 +1372,15 @@ impl Session {
 
     pub fn has_mid(&self, mid: Mid) -> bool {
         self.medias.iter().any(|m| m.mid() == mid)
-            || self.rejected_apps.iter().any(|m| m.mid() == mid)
+            || self.rejected_app_index(mid).is_some()
             || self.app.is_some_and(|(app_mid, _)| app_mid == mid)
+    }
+
+    pub fn rejected_app_index(&self, mid: Mid) -> Option<usize> {
+        self.rejected_apps
+            .iter()
+            .find(|app| app.mid() == mid)
+            .map(Media::index)
     }
 
     fn regular_feedback_at(&self) -> Option<Instant> {
