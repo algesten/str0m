@@ -1541,6 +1541,13 @@ impl Rtc {
         Ok(())
     }
 
+    fn check_sctp_random(&self) -> Result<(), RtcError> {
+        if !self.sctp.is_inited() {
+            sctp::check_random()?;
+        }
+        Ok(())
+    }
+
     fn try_init_sctp(
         &mut self,
         client: bool,

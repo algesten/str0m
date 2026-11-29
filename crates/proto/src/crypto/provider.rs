@@ -48,7 +48,8 @@ pub struct CryptoProvider {
     ///
     /// SCTP uses one random source per process. The first configured source supplies draws
     /// for all associations. Without a configured source, SCTP falls back to its own RNG
-    /// if str0m's `sctp-rand` feature is enabled.
+    /// if str0m's `sctp-rand` feature is enabled. Without that feature or an
+    /// application-installed source, an SCTP draw panics.
     ///
     /// SCTP checks the selected source during setup. If the source later fails during
     /// a protocol draw, sctp-proto's callback panics.

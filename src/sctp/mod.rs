@@ -28,7 +28,7 @@ mod error;
 pub use error::SctpError;
 
 mod random;
-pub(crate) use random::install as install_random;
+pub(crate) use random::{check as check_random, install as install_random};
 
 /// Default bytes that can be buffered inside str0m across all streams.
 ///
@@ -358,8 +358,6 @@ impl RtcSctp {
                 "SCTP already initialized".into(),
             )));
         }
-
-        random::check()?;
 
         self.client = client;
         self.last_now = now;

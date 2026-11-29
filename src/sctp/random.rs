@@ -69,7 +69,7 @@ fn install_from_feature_flags() {
 fn install_from_feature_flags() {}
 
 /// Check the source that will actually supply SCTP randomness.
-pub(super) fn check() -> Result<(), SctpError> {
+pub(crate) fn check() -> Result<(), SctpError> {
     if let Some(Some(random)) = SECURE_RANDOM.get() {
         random.fill(&mut [0; 4]).map_err(|e| {
             SctpError::Proto(ProtoError::Other(format!("SCTP random source failed: {e}")))

@@ -133,6 +133,7 @@ impl<'a> DirectApi<'a> {
     /// When `client` is `true`, this side initiates the SCTP association as the
     /// connecting party. Returns an error if SCTP cannot initialize.
     pub fn start_sctp(&mut self, client: bool) -> Result<(), RtcError> {
+        self.rtc.check_sctp_random()?;
         self.rtc.try_init_sctp(client, None, None)
     }
 
@@ -168,6 +169,7 @@ impl<'a> DirectApi<'a> {
         client: bool,
         sctp_init_data: SctpInitData,
     ) -> Result<(), RtcError> {
+        self.rtc.check_sctp_random()?;
         self.rtc.try_init_sctp(client, Some(sctp_init_data), None)
     }
 

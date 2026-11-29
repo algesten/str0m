@@ -99,6 +99,7 @@ impl<'a> SdpApi<'a> {
             ));
         }
 
+        Self::check_sctp_random(&self.rtc, &offer)?;
         add_ice_details(&mut self.rtc, &offer, None)?;
 
         if self.rtc.remote_fingerprint.is_none() {
@@ -151,6 +152,13 @@ impl<'a> SdpApi<'a> {
         Ok(sdp.into())
     }
 
+    fn check_sctp_random(rtc: &Rtc, remote: &Sdp) -> Result<(), RtcError> {
+        if rtc.session.app().is_some() || remote.media_lines.iter().any(|m| m.typ.is_channel()) {
+            rtc.check_sctp_random()?;
+        }
+        Ok(())
+    }
+
     /// Accept an answer to a previously created [`SdpOffer`].
     ///
     /// This function returns an [`RtcError::ChangesOutOfOrder`] if we have created and applied another
@@ -193,6 +201,7 @@ impl<'a> SdpApi<'a> {
             ));
         }
 
+        Self::check_sctp_random(&self.rtc, &answer)?;
         add_ice_details(&mut self.rtc, &answer, Some(&pending))?;
 
         // Ensure setup=active/passive is corresponding remote and init dtls.
