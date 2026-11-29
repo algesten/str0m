@@ -3,6 +3,7 @@
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
   * Align ALR detector defaults with GoogCC #1182
+  * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170
 
 # 0.26.0
 

@@ -27,6 +27,9 @@ pub(crate) use dcep::{DcepAck, DcepOpen};
 mod error;
 pub use error::SctpError;
 
+mod random;
+pub(crate) use random::{check as check_random, install as install_random};
+
 /// Default bytes that can be buffered inside str0m across all streams.
 ///
 /// Configured by `RtcConfig::set_sctp_max_buffered_amount`.
@@ -378,7 +381,7 @@ impl RtcSctp {
             );
             let (handle, mut assoc) = self
                 .endpoint
-                .connect(config, self.fake_addr)
+                .connect(now, config, self.fake_addr)
                 .map_err(|e| SctpError::Proto(ProtoError::Other(e.to_string())))?;
             assoc.set_max_send_message_size(self.remote_max_message_size);
             self.handle = handle;
@@ -399,7 +402,7 @@ impl RtcSctp {
             debug!("New local association (out-of-band: false)");
             let (handle, mut assoc) = self
                 .endpoint
-                .connect(config, self.fake_addr)
+                .connect(now, config, self.fake_addr)
                 .map_err(|e| SctpError::Proto(ProtoError::Other(e.to_string())))?;
             assoc.set_max_send_message_size(self.remote_max_message_size);
             self.handle = handle;
@@ -440,7 +443,7 @@ impl RtcSctp {
     /// generation failed (degrades to non-SNAP).
     pub fn ensure_local_snap_init(&mut self) -> bool {
         let init_data = self.snap_init.get_or_insert_with(SctpInitData::new);
-        if init_data.local_init_chunk().is_err() {
+        if init_data.local_init_chunk_with_installed_source().is_err() {
             self.snap_init = None;
             false
         } else {
@@ -1402,10 +1405,15 @@ mod tests {
 
     use crate::poll::Readiness;
 
+    fn new_sctp(mtu: usize, max_message_size: u32) -> RtcSctp {
+        random::install_default();
+        RtcSctp::new(mtu, max_message_size)
+    }
+
     #[test]
     fn readiness_uninitialized_sctp_timeout_does_not_wake() {
         let now = Instant::now();
-        let mut sctp = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         let mut readiness = Readiness::idle();
         sctp.handle_timeout(now, &mut readiness.wake());
         assert!(!readiness.wants_events());
@@ -1417,7 +1425,7 @@ mod tests {
     #[test]
     fn readiness_passive_sctp_timeout_does_not_wake_events() {
         let now = Instant::now();
-        let mut sctp = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         sctp.init(false, now, None, None).unwrap();
         assert!(sctp.assoc.is_none());
         let mut readiness = Readiness::idle();
@@ -1430,7 +1438,7 @@ mod tests {
     #[test]
     fn readiness_sctp_retransmission_keeps_both_signals() {
         let now = Instant::now();
-        let mut sctp = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         sctp.init(true, now, None, None).unwrap();
         while sctp.poll().is_some() {}
         let deadline = sctp.poll_timeout().unwrap();
@@ -1452,7 +1460,7 @@ mod tests {
     #[test]
     fn partial_snap_init_requires_both_chunks() {
         let now = Instant::now();
-        let mut sctp = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         let mut init_data = SctpInitData::new();
 
         init_data.local_init_chunk().unwrap();
@@ -1466,7 +1474,7 @@ mod tests {
 
     #[test]
     fn malformed_remote_snap_does_not_disable_local_opt_in() {
-        let mut sctp = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         sctp.enable_snap();
 
         assert!(!sctp.set_remote_snap_init_string("!!!not-valid-base64!!!"));
@@ -1478,8 +1486,8 @@ mod tests {
     /// Helper to connect a client and server RtcSctp pair to Established state.
     fn connect_client_server() -> (RtcSctp, RtcSctp) {
         let now = Instant::now();
-        let mut client = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
-        let mut server = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let mut client = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let mut server = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
 
         client.init(true, now, None, None).unwrap();
         server.init(false, now, None, None).unwrap();
@@ -1896,13 +1904,13 @@ mod tests {
     fn max_payload_size_matches_mtu_minus_overhead() {
         let overhead = crate::io::MAX_DTLS_OVERHEAD + SCTP_OVERHEAD;
 
-        let default_sctp = RtcSctp::new(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        let default_sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         assert_eq!(
             default_sctp.max_payload_size(),
             DATAGRAM_MTU_TARGET - overhead
         );
 
-        let small_sctp = RtcSctp::new(900, LOCAL_MAX_MESSAGE_SIZE);
+        let small_sctp = new_sctp(900, LOCAL_MAX_MESSAGE_SIZE);
         assert_eq!(small_sctp.max_payload_size(), 900 - overhead);
     }
 }

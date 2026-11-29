@@ -131,11 +131,10 @@ impl<'a> DirectApi<'a> {
     /// Start the SCTP over DTLS.
     ///
     /// When `client` is `true`, this side initiates the SCTP association as the
-    /// connecting party.
-    pub fn start_sctp(&mut self, client: bool) {
-        self.rtc
-            .try_init_sctp(client, None, None)
-            .expect("starting SCTP should be infallible")
+    /// connecting party. Returns an error if SCTP cannot initialize.
+    pub fn start_sctp(&mut self, client: bool) -> Result<(), RtcError> {
+        self.rtc.check_sctp_random()?;
+        self.rtc.try_init_sctp(client, None, None)
     }
 
     /// Start SCTP over DTLS using out-of-band SCTP INIT data.
@@ -170,6 +169,7 @@ impl<'a> DirectApi<'a> {
         client: bool,
         sctp_init_data: SctpInitData,
     ) -> Result<(), RtcError> {
+        self.rtc.check_sctp_random()?;
         self.rtc.try_init_sctp(client, Some(sctp_init_data), None)
     }
 

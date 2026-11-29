@@ -1278,6 +1278,9 @@ impl Rtc {
              crypto provider that supports certificate generation.",
             );
 
+        // Before any SCTP draw, so this provider's random source is the one sctp-proto uses.
+        sctp::install_random(crypto_provider.secure_random);
+
         let mut sctp = RtcSctp::new(*mtu.start(), config.sctp_max_message_size);
         if config.snap_enabled {
             sctp.enable_snap();
@@ -1535,6 +1538,13 @@ impl Rtc {
             let _ = self.dtls.handle_receive(&[]);
         }
 
+        Ok(())
+    }
+
+    fn check_sctp_random(&self) -> Result<(), RtcError> {
+        if !self.sctp.is_inited() {
+            sctp::check_random()?;
+        }
         Ok(())
     }
 

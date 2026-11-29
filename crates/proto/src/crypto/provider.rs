@@ -44,6 +44,16 @@ pub struct CryptoProvider {
     pub sha256_provider: &'static dyn Sha256Provider,
     /// DTLS provider for creating DTLS instances.
     pub dtls_provider: &'static dyn DtlsProvider,
+    /// Cryptographically secure random source.
+    ///
+    /// SCTP uses one random source per process. The first configured source supplies draws
+    /// for all associations. Without a configured source, SCTP falls back to its own RNG
+    /// if str0m's `sctp-rand` feature is enabled. Without that feature or an
+    /// application-installed source, an SCTP draw panics.
+    ///
+    /// SCTP checks the selected source during setup. If the source later fails during
+    /// a protocol draw, sctp-proto's callback panics.
+    pub secure_random: Option<&'static dyn SecureRandom>,
 }
 
 /// CryptoProvider contains only static references to thread-safe traits,
@@ -121,6 +131,12 @@ pub trait Sha1Provider: CryptoSafe {
 pub trait Sha256Provider: CryptoSafe {
     /// Compute SHA-256 hash of the input data.
     fn sha256(&self, data: &[u8]) -> [u8; 32];
+}
+
+/// Cryptographically secure random source.
+pub trait SecureRandom: CryptoSafe {
+    /// Fill the whole of `buf` with cryptographically secure random bytes.
+    fn fill(&self, buf: &mut [u8]) -> Result<(), CryptoError>;
 }
 
 /// Which DTLS version(s) to use for the handshake.
