@@ -1282,7 +1282,6 @@ impl Rtc {
         sctp::install_random(crypto_provider.secure_random);
 
         let mut sctp = RtcSctp::new(*mtu.start(), config.sctp_max_message_size);
-        sctp.set_secure_random(crypto_provider.secure_random);
         if config.snap_enabled {
             sctp.enable_snap();
         }

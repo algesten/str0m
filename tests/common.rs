@@ -563,8 +563,8 @@ pub fn connect_l_r_with_rtc(rtc1: Rtc, rtc2: Rtc) -> (TestRtc, TestRtc) {
     l.direct_api().start_dtls(true).unwrap();
     r.direct_api().start_dtls(false).unwrap();
 
-    l.direct_api().start_sctp(true);
-    r.direct_api().start_sctp(false);
+    l.direct_api().start_sctp(true).unwrap();
+    r.direct_api().start_sctp(false).unwrap();
 
     loop {
         if l.is_connected() || r.is_connected() {

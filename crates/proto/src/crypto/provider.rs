@@ -46,8 +46,12 @@ pub struct CryptoProvider {
     pub dtls_provider: &'static dyn DtlsProvider,
     /// Cryptographically secure random source.
     ///
-    /// SCTP draws its verification tags, initial TSNs and state cookies from this. With `None`,
-    /// those draws fall back to sctp-proto's own RNG (the `sctp-rand` feature of str0m).
+    /// SCTP uses one random source per process. The first configured source supplies draws
+    /// for all associations. Without a configured source, SCTP falls back to its own RNG
+    /// if str0m's `sctp-rand` feature is enabled.
+    ///
+    /// SCTP checks the selected source during setup. If the source later fails during
+    /// a protocol draw, sctp-proto's callback panics.
     pub secure_random: Option<&'static dyn SecureRandom>,
 }
 

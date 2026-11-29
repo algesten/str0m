@@ -7,19 +7,27 @@
 
 use std::sync::OnceLock;
 
-use crate::crypto::{CryptoError, CryptoProvider, SecureRandom};
+use super::{ProtoError, SctpError};
+use crate::crypto::{CryptoProvider, SecureRandom};
 
-/// The random source sctp-proto draws from, once installed.
-static SECURE_RANDOM: OnceLock<&'static dyn SecureRandom> = OnceLock::new();
+/// The source installed by str0m, or `None` if sctp-proto already had one.
+static SECURE_RANDOM: OnceLock<Option<&'static dyn SecureRandom>> = OnceLock::new();
 
-/// Point sctp-proto at `random`. Does nothing if `random` is `None` or a source is already installed.
+/// Point sctp-proto at the first configured source.
 pub(crate) fn install(random: Option<&'static dyn SecureRandom>) {
-    let Some(random) = random else {
-        return;
-    };
-    if SECURE_RANDOM.set(random).is_ok() {
-        // Returns false if the application installed its own fill first, which then stays.
-        let _ = sctp_proto::set_fill(fill);
+    if let Some(random) = random {
+        SECURE_RANDOM.get_or_init(|| sctp_proto::set_fill(fill).then_some(random));
+    }
+}
+
+/// The fill installed into sctp-proto.
+fn fill(buf: &mut [u8]) {
+    // A draw can arrive after sctp-proto accepts the callback and before installation returns.
+    let random = SECURE_RANDOM
+        .wait()
+        .expect("SCTP callback has a random source");
+    if let Err(e) = random.fill(buf) {
+        panic!("SCTP random fill failed: {e}");
     }
 }
 
@@ -60,22 +68,12 @@ fn install_from_feature_flags() {
 )))]
 fn install_from_feature_flags() {}
 
-/// Check that `random` produces bytes, so a failing source refuses SCTP setup up front
-/// instead of failing inside an sctp-proto draw.
-pub(crate) fn check(random: Option<&'static dyn SecureRandom>) -> Result<(), CryptoError> {
-    if let Some(random) = random {
-        random.fill(&mut [0; 4])?;
+/// Check the source that will actually supply SCTP randomness.
+pub(super) fn check() -> Result<(), SctpError> {
+    if let Some(Some(random)) = SECURE_RANDOM.get() {
+        random.fill(&mut [0; 4]).map_err(|e| {
+            SctpError::Proto(ProtoError::Other(format!("SCTP random source failed: {e}")))
+        })?;
     }
     Ok(())
-}
-
-/// The fill installed into sctp-proto. sctp-proto has no way to report an error from a draw,
-/// so a failure here panics.
-fn fill(buf: &mut [u8]) {
-    let random = SECURE_RANDOM
-        .get()
-        .expect("SCTP random source installed before the fill");
-    if let Err(e) = random.fill(buf) {
-        panic!("SCTP random fill failed: {e}");
-    }
 }

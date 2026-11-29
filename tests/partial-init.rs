@@ -7,7 +7,7 @@ use str0m::{Output, Rtc, RtcError};
 pub fn sctp_without_dtls() -> Result<(), RtcError> {
     let mut rtc = Rtc::new(Instant::now());
 
-    rtc.direct_api().start_sctp(true);
+    rtc.direct_api().start_sctp(true).unwrap();
     loop {
         // Internally, SCTP is polled for output and returns a `Transmit`, which is passed to DTLS.
         if matches!(rtc.poll_output()?, Output::Timeout(_)) {

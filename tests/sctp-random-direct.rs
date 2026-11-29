@@ -14,8 +14,10 @@ fn direct_sctp_start_reports_unavailable_random() {
         }))
         .build(Instant::now());
 
-    let result = rtc.direct_api().start_sctp(true);
-    assert!(format!("{result:?}").contains("no entropy"));
+    for client in [true, false] {
+        let error = rtc.direct_api().start_sctp(client).unwrap_err();
+        assert!(error.to_string().contains("no entropy"));
+    }
 }
 
 #[derive(Debug)]

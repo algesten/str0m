@@ -490,7 +490,7 @@ fn configure_rtc(
         if let Some(sctp_init_data) = sctp_init_data {
             direct_api.start_sctp_with_snap(is_client, sctp_init_data)?;
         } else {
-            direct_api.start_sctp(is_client);
+            direct_api.start_sctp(is_client).unwrap();
         }
 
         direct_api.create_data_channel(ChannelConfig {

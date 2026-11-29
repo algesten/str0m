@@ -17,7 +17,7 @@ fn only_the_selected_provider_is_called() {
         }))
         .build(now);
 
-    second.direct_api().start_sctp(true);
+    second.direct_api().start_sctp(true).unwrap();
     assert_eq!(DRAWS.load(Ordering::SeqCst), 0);
 }
 
