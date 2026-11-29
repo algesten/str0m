@@ -173,20 +173,19 @@ impl RtcConfig {
     /// uses [`default_local_preference`](crate::ice::default_local_preference).
     ///
     /// ```
-    /// use std::sync::Arc;
     /// use std::time::Instant;
     /// use str0m::{Candidate, Rtc};
     ///
     /// let rtc = Rtc::builder()
-    ///     .set_ice_local_preference(Arc::new(|_: &Candidate, same_kind: usize| {
+    ///     .set_ice_local_preference(|_: &Candidate, same_kind: usize| {
     ///         65535_u32.saturating_sub(same_kind as u32)
-    ///     }))
+    ///     })
     ///     .build(Instant::now());
     /// ```
     ///
     /// [1]: https://www.rfc-editor.org/rfc/rfc8445#section-5.1.2
-    pub fn set_ice_local_preference(mut self, preference: Arc<dyn LocalPreference>) -> Self {
-        self.ice_local_preference = Some(IceLocalPreference(preference));
+    pub fn set_ice_local_preference(mut self, preference: impl LocalPreference) -> Self {
+        self.ice_local_preference = Some(IceLocalPreference(Arc::new(preference)));
         self
     }
 

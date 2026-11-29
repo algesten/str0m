@@ -2392,11 +2392,10 @@ mod test {
 
         let preference = Arc::new(AtomicU32::new(1000));
         let policy_state = Arc::clone(&preference);
-        let config = Rtc::builder().set_ice_local_preference(Arc::new(
-            move |_: &Candidate, same_kind: usize| {
+        let config =
+            Rtc::builder().set_ice_local_preference(move |_: &Candidate, same_kind: usize| {
                 policy_state.load(Ordering::Relaxed) - same_kind as u32
-            },
-        ));
+            });
         let mut rtc = config.clone().build(Instant::now());
         let mut other = config.build(Instant::now());
 
