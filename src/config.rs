@@ -187,11 +187,22 @@ impl RtcConfig {
     /// use std::time::Instant;
     /// use str0m::{Candidate, Rtc};
     ///
-    /// let rtc = Rtc::builder()
-    ///     .set_ice_local_preference(|_: &Candidate, same_kind: usize| {
-    ///         65535_u32.saturating_sub(same_kind as u32)
+    /// // This host has sockets bound on two interfaces. Prefer the first.
+    /// let preferred: std::net::SocketAddr = "192.0.2.10:5000".parse().unwrap();
+    /// let secondary = "198.51.100.10:5000".parse().unwrap();
+    ///
+    /// let mut rtc = Rtc::builder()
+    ///     .set_ice_local_preference(move |candidate: &Candidate, _| {
+    ///         if candidate.addr().ip() == preferred.ip() {
+    ///             65535
+    ///         } else {
+    ///             65534
+    ///         }
     ///     })
     ///     .build(Instant::now());
+    ///
+    /// rtc.add_local_candidate(Candidate::host(preferred, "udp").unwrap());
+    /// rtc.add_local_candidate(Candidate::host(secondary, "udp").unwrap());
     /// ```
     ///
     /// [1]: https://www.rfc-editor.org/rfc/rfc8445#section-5.1.2
