@@ -1369,9 +1369,9 @@ impl Rtc {
 
     /// Hand back the buffer of a sent datagram for reuse.
     ///
-    /// SRTP and SRTCP protection writes each outgoing packet into a new buffer.
-    /// After sending a [`Transmit`](net::Transmit) from [`Output::Transmit`], pass it here,
-    /// and the protection of a later packet reuses the buffer instead of allocating.
+    /// After sending a [`Transmit`](net::Transmit) from [`Output::Transmit`], pass it here.
+    /// The session keeps up to 32 buffers for later SRTP and SRTCP packets.
+    /// Reusing a buffer avoids an allocation when its capacity is sufficient.
     ///
     /// This is optional. A datagram that is never handed back is dropped as usual.
     /// It changes no output and no timeout.

@@ -35,8 +35,6 @@ fn recycling_changes_no_output_and_no_timeout() -> Result<(), RtcError> {
     Ok(())
 }
 
-/// A keyframe request schedules an immediate timeout. A `recycle` after it
-/// keeps that wake.
 fn transmit(contents: Vec<u8>) -> Transmit {
     Transmit {
         proto: Protocol::Udp,
@@ -46,6 +44,8 @@ fn transmit(contents: Vec<u8>) -> Transmit {
     }
 }
 
+/// A keyframe request schedules an immediate timeout. A `recycle` after it
+/// keeps that wake.
 #[test]
 fn recycling_keeps_a_pending_timeout() -> Result<(), RtcError> {
     init_crypto_default();
