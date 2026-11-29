@@ -3,8 +3,7 @@
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
   * Align ALR detector defaults with GoogCC #1182
-  * Draw SCTP random values from the crypto provider (breaking) #1170
-  * Return SCTP setup errors from `DirectApi::start_sctp` (breaking) #1170
+  * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170
 
 # 0.26.0
 
