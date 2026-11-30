@@ -71,9 +71,8 @@ pub(crate) struct Session {
     // The actual RTP encoded streams.
     pub streams: Streams,
 
-    /// The single application m-line, including a rejected slot.
+    /// Application data transport state.
     app: Option<Application>,
-    warned_app_reenable: bool,
 
     reordering_size_audio: usize,
     reordering_size_video: usize,
@@ -198,7 +197,6 @@ impl Session {
             medias: vec![],
             streams: Streams::new(enable_stats, *config.mtu.end(), config.pause_threshold),
             app: None,
-            warned_app_reenable: false,
             reordering_size_audio: config.reordering_size_audio,
             reordering_size_video: config.reordering_size_video,
             reordering_timeout_audio: config.reordering_timeout_audio,
@@ -268,14 +266,6 @@ impl Session {
 
     pub fn app_disabled(&self) -> bool {
         self.app.is_some_and(|app| !app.enabled)
-    }
-
-    pub fn warn_app_reenable(&mut self) {
-        if self.warned_app_reenable {
-            return;
-        }
-        warn!("Ignoring SDP attempt to enable a rejected application section");
-        self.warned_app_reenable = true;
     }
 
     pub fn set_app(&mut self, app: Application) {

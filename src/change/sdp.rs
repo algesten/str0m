@@ -99,8 +99,8 @@ impl<'a> SdpApi<'a> {
         }
 
         offer.assert_consistency()?;
-        let app_line = check_application(&mut self.rtc.session, &offer)?;
-        Self::check_sctp_random(&self.rtc, &offer)?;
+        let app_line = check_application(&mut self.rtc, &offer)?;
+        Self::check_sctp_random(&self.rtc, app_line)?;
         add_ice_details(&mut self.rtc, &offer, None)?;
 
         if self.rtc.remote_fingerprint.is_none() {
@@ -151,8 +151,8 @@ impl<'a> SdpApi<'a> {
         Ok(sdp.into())
     }
 
-    fn check_sctp_random(rtc: &Rtc, remote: &Sdp) -> Result<(), RtcError> {
-        if rtc.session.app().is_some() || remote.media_lines.iter().any(|m| m.typ.is_channel()) {
+    fn check_sctp_random(rtc: &Rtc, app_line: Option<&MediaLine>) -> Result<(), RtcError> {
+        if app_line.is_some() {
             rtc.check_sctp_random()?;
         }
         Ok(())
@@ -201,8 +201,8 @@ impl<'a> SdpApi<'a> {
         }
 
         answer.assert_consistency()?;
-        let app_line = check_application(&mut self.rtc.session, &answer)?;
-        Self::check_sctp_random(&self.rtc, &answer)?;
+        let app_line = check_application(&mut self.rtc, &answer)?;
+        Self::check_sctp_random(&self.rtc, app_line)?;
         add_ice_details(&mut self.rtc, &answer, Some(&pending))?;
 
         // Ensure setup=active/passive is corresponding remote and init dtls.
@@ -700,17 +700,14 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
     sdp.into()
 }
 
-fn check_application<'a>(
-    session: &mut Session,
-    sdp: &'a Sdp,
-) -> Result<Option<&'a MediaLine>, RtcError> {
+fn check_application<'a>(rtc: &mut Rtc, sdp: &'a Sdp) -> Result<Option<&'a MediaLine>, RtcError> {
     let mut apps = sdp
         .media_lines
         .iter()
         .enumerate()
         .filter(|(_, line)| line.typ.is_channel());
     let Some((index, line)) = apps.next() else {
-        if session.app().is_some() {
+        if rtc.session.app().is_some() {
             return Err(RtcError::RemoteSdp("Missing application m-line".into()));
         }
         return Ok(None);
@@ -718,10 +715,12 @@ fn check_application<'a>(
 
     let bundle_mids = sdp.bundle_mids();
     let rejected = is_rejected(line, bundle_mids);
-    let tries_to_enable = session.app_disabled()
+    let should_warn = !rtc.sdp_warned_app_reenable
+        && rtc.session.app_disabled()
         && (!rejected || apps.clone().any(|(_, app)| !is_rejected(app, bundle_mids)));
-    if tries_to_enable {
-        session.warn_app_reenable();
+    if should_warn {
+        warn!("Ignoring SDP attempt to enable a rejected application section");
+        rtc.sdp_warned_app_reenable = true;
     }
 
     if apps.next().is_some() {
@@ -730,7 +729,7 @@ fn check_application<'a>(
         ));
     }
 
-    let Some(app) = session.app() else {
+    let Some(app) = rtc.session.app() else {
         return Ok((!rejected).then_some(line));
     };
     if app.index != index || app.mid != line.mid() {
