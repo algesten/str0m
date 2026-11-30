@@ -171,7 +171,7 @@ struct LastRrtr {
 pub(crate) struct Application {
     pub mid: Mid,
     pub index: usize,
-    pub rejected: bool,
+    pub enabled: bool,
 }
 
 impl Session {
@@ -266,8 +266,8 @@ impl Session {
         self.app.as_ref()
     }
 
-    pub fn app_rejected(&self) -> bool {
-        self.app.is_some_and(|app| app.rejected)
+    pub fn app_disabled(&self) -> bool {
+        self.app.is_some_and(|app| !app.enabled)
     }
 
     pub fn warn_app_reenable(&mut self) {

@@ -1590,7 +1590,7 @@ impl Rtc {
         sctp_init_data: Option<SctpInitData>,
         remote_max_message_size: Option<u32>,
     ) -> Result<(), RtcError> {
-        if self.session.app_rejected() {
+        if self.session.app_disabled() {
             return Ok(());
         }
 

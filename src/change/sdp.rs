@@ -138,7 +138,7 @@ impl<'a> SdpApi<'a> {
             warn!("Failed to generate SNAP INIT chunk, degrading to non-SNAP");
         }
 
-        if self.rtc.session.app().is_some_and(|app| !app.rejected) {
+        if self.rtc.session.app().is_some_and(|app| app.enabled) {
             let init_data = self.rtc.sctp.build_snap_init_data();
             self.rtc
                 .try_init_sctp(client, init_data, remote_max_message_size)?;
@@ -243,13 +243,13 @@ impl<'a> SdpApi<'a> {
             self.rtc.sctp.disable_pending_snap();
         }
 
-        if self.rtc.session.app().is_some_and(|app| !app.rejected) {
+        if self.rtc.session.app().is_some_and(|app| app.enabled) {
             let init_data = self.rtc.sctp.build_snap_init_data();
             self.rtc
                 .try_init_sctp(client, init_data, remote_max_message_size)?;
         }
 
-        if self.rtc.session.app_rejected() {
+        if self.rtc.session.app_disabled() {
             for (id, _) in new_channels {
                 self.rtc.chan.remove_channel(id, false);
             }
@@ -474,7 +474,7 @@ impl<'a> SdpApi<'a> {
     /// # }
     /// ```
     pub fn add_channel_with_config(&mut self, config: ChannelConfig) -> ChannelId {
-        if self.rtc.session.app_rejected() {
+        if self.rtc.session.app_disabled() {
             let id = self.rtc.chan.new_channel(&config);
             self.rtc.chan.remove_channel(id, false);
             return id;
@@ -686,7 +686,7 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
     }
 
     // Generate local sctp-init for SNAP if enabled and we have/will have an app m-line.
-    let has_application = rtc.session.app().is_some_and(|app| !app.rejected);
+    let has_application = rtc.session.app().is_some_and(|app| app.enabled);
     let needs_snap_init = rtc.sctp.snap_enabled()
         && (has_application || changes.contains_add_app())
         && !rtc.sctp.is_inited();
@@ -718,7 +718,7 @@ fn check_application<'a>(
 
     let bundle_mids = sdp.bundle_mids();
     let rejected = is_rejected(line, bundle_mids);
-    let tries_to_enable = session.app_rejected()
+    let tries_to_enable = session.app_disabled()
         && (!rejected || apps.clone().any(|(_, app)| !is_rejected(app, bundle_mids)));
     if tries_to_enable {
         session.warn_app_reenable();
@@ -736,7 +736,7 @@ fn check_application<'a>(
     if app.index != index || app.mid != line.mid() {
         return index_err(line.mid()).map_err(RtcError::RemoteSdp);
     }
-    Ok((!rejected && !app.rejected).then_some(line))
+    Ok((!rejected && app.enabled).then_some(line))
 }
 
 fn is_rejected(line: &MediaLine, bundle_mids: Option<&[Mid]>) -> bool {
@@ -1242,7 +1242,7 @@ fn add_new_lines(
             session.set_app(Application {
                 mid: m.mid(),
                 index: idx,
-                rejected: is_rejected(m, bundle_mids),
+                enabled: !is_rejected(m, bundle_mids),
             });
         } else {
             return Err(format!(
@@ -1483,7 +1483,7 @@ impl AsSdpMediaLine for Application {
 
         MediaLine {
             typ: sdp::MediaType::Application,
-            disabled: self.rejected,
+            disabled: !self.enabled,
             proto: Proto::Sctp,
             pts: vec![],
             bw: None,
@@ -1516,7 +1516,7 @@ impl AsSdpMediaLine for Media {
             let app = Application {
                 mid: self.mid(),
                 index: self.index(),
-                rejected: false,
+                enabled: true,
             };
             return app.as_media_line(attrs, ssrcs_tx, exts, params);
         }
