@@ -375,10 +375,14 @@ pub fn nack_delay() -> Result<(), RtcError> {
 
     assert!(first_nack_tx < &Duration::from_millis(100));
     assert_eq!(nacks_tx.len(), 5);
-    assert!(nacks_tx.windows(2).all(|pair| {
-        let spacing = pair[1] - pair[0];
-        spacing >= Duration::from_millis(105) && spacing <= Duration::from_millis(138)
-    }));
+    // On this simulated zero-latency link the measured RTT is below the NACK scheduler interval.
+    assert!(
+        nacks_tx.windows(2).all(|pair| {
+            let spacing = pair[1] - pair[0];
+            (Duration::from_millis(33)..=Duration::from_millis(66)).contains(&spacing)
+        }),
+        "expected retries within one or two 33 ms scheduler intervals: {nacks_tx:?}"
+    );
 
     let nacks_rx = l
         .events
