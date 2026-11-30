@@ -262,11 +262,6 @@ impl Session {
         self.id
     }
 
-    pub fn set_app(&mut self, app: Application) {
-        assert!(self.app.is_none());
-        self.app = Some(app);
-    }
-
     pub fn app(&self) -> Option<&Application> {
         self.app.as_ref()
     }
@@ -281,6 +276,11 @@ impl Session {
         }
         warn!("Ignoring SDP attempt to enable a rejected application section");
         self.warned_app_reenable = true;
+    }
+
+    pub fn set_app(&mut self, app: Application) {
+        assert!(self.app.is_none());
+        self.app = Some(app);
     }
 
     pub fn set_keying_material(

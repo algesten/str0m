@@ -700,6 +700,53 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
     sdp.into()
 }
 
+fn check_application<'a>(
+    session: &mut Session,
+    sdp: &'a Sdp,
+) -> Result<Option<&'a MediaLine>, RtcError> {
+    let mut apps = sdp
+        .media_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.typ.is_channel());
+    let Some((index, line)) = apps.next() else {
+        if session.app().is_some() {
+            return Err(RtcError::RemoteSdp("Missing application m-line".into()));
+        }
+        return Ok(None);
+    };
+
+    let bundle_mids = sdp.bundle_mids();
+    let rejected = is_rejected(line, bundle_mids);
+    let tries_to_enable = session.app_rejected()
+        && (!rejected || apps.clone().any(|(_, app)| !is_rejected(app, bundle_mids)));
+    if tries_to_enable {
+        session.warn_app_reenable();
+    }
+
+    if apps.next().is_some() {
+        return Err(RtcError::RemoteSdp(
+            "Only one application m-line is supported".into(),
+        ));
+    }
+
+    let Some(app) = session.app() else {
+        return Ok((!rejected).then_some(line));
+    };
+    if app.index != index || app.mid != line.mid() {
+        return index_err(line.mid()).map_err(RtcError::RemoteSdp);
+    }
+    Ok((!rejected && !app.rejected).then_some(line))
+}
+
+fn is_rejected(line: &MediaLine, bundle_mids: Option<&[Mid]>) -> bool {
+    line.disabled && !bundle_mids.is_some_and(|mids| mids.contains(&line.mid()))
+}
+
+fn index_err<T>(mid: Mid) -> Result<T, String> {
+    Err(format!("Changed order for m-line with mid: {mid}"))
+}
+
 fn add_ice_details(
     rtc: &mut Rtc,
     sdp: &Sdp,
@@ -765,6 +812,17 @@ fn init_dtls(rtc: &mut Rtc, remote_sdp: &Sdp) -> Result<(), RtcError> {
     rtc.init_dtls(active)?;
 
     Ok(())
+}
+
+fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
+    let max_size = app_line.max_message_size()?;
+    // RFC 8841 §6.1: a value of 0 means the peer can receive a message of
+    // any size, subject to local capacity. Represent that as the maximum.
+    Some(if max_size == 0 {
+        u32::MAX
+    } else {
+        u32::try_from(max_size).unwrap_or(u32::MAX)
+    })
 }
 
 /// Shared logic for processing a remote `a=sctp-init` attribute from an offer or answer.
@@ -931,60 +989,6 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
         },
         media_lines,
     }
-}
-
-fn check_application<'a>(
-    session: &mut Session,
-    sdp: &'a Sdp,
-) -> Result<Option<&'a MediaLine>, RtcError> {
-    let mut apps = sdp
-        .media_lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.typ.is_channel());
-    let Some((index, line)) = apps.next() else {
-        if session.app().is_some() {
-            return Err(RtcError::RemoteSdp("Missing application m-line".into()));
-        }
-        return Ok(None);
-    };
-
-    let bundle_mids = sdp.bundle_mids();
-    let rejected = is_rejected(line, bundle_mids);
-    let tries_to_enable = session.app_rejected()
-        && (!rejected || apps.clone().any(|(_, app)| !is_rejected(app, bundle_mids)));
-    if tries_to_enable {
-        session.warn_app_reenable();
-    }
-
-    if apps.next().is_some() {
-        return Err(RtcError::RemoteSdp(
-            "Only one application m-line is supported".into(),
-        ));
-    }
-
-    let Some(app) = session.app() else {
-        return Ok((!rejected).then_some(line));
-    };
-    if app.index != index || app.mid != line.mid() {
-        return index_err(line.mid()).map_err(RtcError::RemoteSdp);
-    }
-    Ok((!rejected && !app.rejected).then_some(line))
-}
-
-fn is_rejected(line: &MediaLine, bundle_mids: Option<&[Mid]>) -> bool {
-    line.disabled && !bundle_mids.is_some_and(|mids| mids.contains(&line.mid()))
-}
-
-fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
-    let max_size = app_line.max_message_size()?;
-    // RFC 8841 §6.1: a value of 0 means the peer can receive a message of
-    // any size, subject to local capacity. Represent that as the maximum.
-    Some(if max_size == 0 {
-        u32::MAX
-    } else {
-        u32::try_from(max_size).unwrap_or(u32::MAX)
-    })
 }
 
 fn apply_offer(session: &mut Session, offer: SdpOffer) -> Result<(), RtcError> {
@@ -1189,10 +1193,6 @@ fn sync_medias<'a>(
     }
 
     Ok(new_lines)
-}
-
-fn index_err<T>(mid: Mid) -> Result<T, String> {
-    Err(format!("Changed order for m-line with mid: {mid}"))
 }
 
 /// Adds new m-lines as found in an offer or answer.
