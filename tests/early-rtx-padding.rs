@@ -22,7 +22,7 @@ const RTX_SSRC: u32 = 426592647;
 const MAIN_SSRC: u32 = 2869047233;
 const L_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 1000);
 const R_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(2, 2, 2, 2)), 2000);
-const FEEDBACK_WAIT: Duration = Duration::from_millis(50);
+const FEEDBACK_WAIT: Duration = Duration::from_millis(100);
 const STATS_INTERVAL: Duration = Duration::from_millis(200);
 
 #[test]

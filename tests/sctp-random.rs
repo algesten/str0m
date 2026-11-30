@@ -50,8 +50,8 @@ pub fn sctp_draws_from_crypto_provider() -> Result<(), RtcError> {
         .build(now);
     let rtc_r = Rtc::builder().set_crypto_provider(provider).build(now);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc_l);
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), rtc_l);
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), rtc_r);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());

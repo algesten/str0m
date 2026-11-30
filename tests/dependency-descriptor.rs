@@ -55,7 +55,7 @@ fn dependency_descriptor_rtp_mode_preserves_wire_bytes() -> Result<(), RtcError>
             .set_rtp_mode(true)
             .set_extension(14, Extension::with_serializer(URI, Serializer))
     };
-    let (mut l, mut r) = connect_l_r_with_rtc(config().build(now), config().build(now));
+    let (mut l, mut r) = connect_l_r_with_rtc(now, config().build(now), config().build(now));
     let mid = "vid".into();
     let ssrc: Ssrc = 1000.into();
     l.direct_api().declare_media(mid, MediaKind::Video);
@@ -134,8 +134,8 @@ fn sdp_pair(
         builder_r = builder_r.set_extension(16, Extension::with_serializer(URI, Serializer));
     }
     let rtc_r = builder_r.build(now);
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc_l);
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), rtc_l);
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), rtc_r);
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
     let mut change = l.sdp_api();

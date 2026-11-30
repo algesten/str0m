@@ -138,6 +138,7 @@ pub fn g722_rtp_mode_is_8khz_both_ways() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let (mut l, mut r) = connect_l_r_with_rtc(
+        now,
         rtp_mode_g722(Peer::Left, now),
         rtp_mode_g722(Peer::Right, now),
     );
@@ -240,7 +241,7 @@ pub fn g722_sample_send_to_rtp_receive() -> Result<(), RtcError> {
         .enable_g722(true, false)
         .build(now);
 
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc_l, rtc_r);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc_l, rtc_r);
 
     let mid = "aud".into();
     let ssrc: Ssrc = 1.into();
@@ -337,7 +338,7 @@ pub fn g722_rtp_send_to_sample_receive() -> Result<(), RtcError> {
         .enable_g722(true, false)
         .build(now);
 
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc_l, rtc_r);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc_l, rtc_r);
 
     let mid = "aud".into();
     let ssrc_tx: Ssrc = 1.into();

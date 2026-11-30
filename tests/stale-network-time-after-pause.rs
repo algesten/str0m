@@ -12,9 +12,10 @@ use common::{Peer, PendingPacket, TestRtc, init_crypto_default, init_log, progre
 
 fn connect_direct() -> Result<(TestRtc, TestRtc), RtcError> {
     let now = Instant::now();
-    let mut l = TestRtc::new_with_rtc(Peer::Left.span(), Rtc::new(now));
+    let mut l = TestRtc::new_with_rtc(now, Peer::Left.span(), Rtc::new(now));
     // These tests hold a fragment across long pauses before completing it.
     let mut r = TestRtc::new_with_rtc(
+        now,
         Peer::Right.span(),
         Rtc::builder().set_reordering_size_video(10).build(now),
     );

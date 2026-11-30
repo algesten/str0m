@@ -14,12 +14,14 @@ fn color_space_with_and_without_hdr() -> Result<(), RtcError> {
     init_crypto_default();
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         Peer::Left.span(),
         Rtc::builder()
             .set_extension(8, Extension::ColorSpace)
             .build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         Peer::Right.span(),
         Rtc::builder()
             .set_extension(8, Extension::ColorSpace)
@@ -97,12 +99,14 @@ fn no_mixed_extension_headers_without_sdp_negotiation() -> Result<(), RtcError> 
     init_crypto_default();
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         Peer::Left.span(),
         Rtc::builder()
             .set_extension(8, Extension::ColorSpace)
             .build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         Peer::Right.span(),
         Rtc::builder()
             .set_extension(8, Extension::ColorSpace)

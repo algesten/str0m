@@ -146,11 +146,10 @@ impl Server {
 
         // We need to lower the default reordering buffer size, or we won't make it
         // past the dropped packet.
-        let rtc_r = Rtc::builder()
-            .set_reordering_size_video(5)
-            .build(Instant::now());
+        let now = Instant::now();
+        let rtc_r = Rtc::builder().set_reordering_size_video(5).build(now);
 
-        let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
+        let mut r = TestRtc::new_with_rtc(now, info_span!("R"), rtc_r);
 
         l.add_local_candidate(Candidate::host(
             (Ipv4Addr::new(1, 1, 1, 1), 1000).into(),

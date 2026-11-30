@@ -89,7 +89,7 @@ impl TestRtc {
             Rtc::new(now)
         };
 
-        Self::new_with_rtc(peer.span(), rtc)
+        Self::new_with_rtc(now, peer.span(), rtc)
     }
 
     /// Like [`TestRtc::new`], but lets the caller customise the `RtcConfig`
@@ -103,11 +103,10 @@ impl TestRtc {
             builder
         };
         let rtc = f(builder).build(now);
-        Self::new_with_rtc(peer.span(), rtc)
+        Self::new_with_rtc(now, peer.span(), rtc)
     }
 
-    pub fn new_with_rtc(span: Span, rtc: Rtc) -> Self {
-        let now = Instant::now();
+    pub fn new_with_rtc(now: Instant, span: Span, rtc: Rtc) -> Self {
         TestRtc {
             span,
             rtc,
@@ -398,7 +397,7 @@ fn rtc_poll_to_timeout(
                 rtc.rtc.recycle(v);
             }
             Output::Event(v) => {
-                rtc.events.push((rtc.last, v));
+                rtc.events.push((time, v));
             }
         }
     }
@@ -533,13 +532,16 @@ pub fn connect_l_r() -> (TestRtc, TestRtc) {
     }
 
     let now = Instant::now();
-    connect_l_r_with_rtc(rtc1_builder.build(now), rtc2_builder.build(now))
+    connect_l_r_with_rtc(now, rtc1_builder.build(now), rtc2_builder.build(now))
 }
 
-pub fn connect_l_r_with_rtc(rtc1: Rtc, rtc2: Rtc) -> (TestRtc, TestRtc) {
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc1);
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc2);
+pub fn connect_l_r_with_rtc(now: Instant, rtc1: Rtc, rtc2: Rtc) -> (TestRtc, TestRtc) {
+    let l = TestRtc::new_with_rtc(now, info_span!("L"), rtc1);
+    let r = TestRtc::new_with_rtc(now, info_span!("R"), rtc2);
+    connect_peers(l, r)
+}
 
+pub fn connect_peers(mut l: TestRtc, mut r: TestRtc) -> (TestRtc, TestRtc) {
     let host1 = Candidate::host((Ipv4Addr::new(1, 1, 1, 1), 1000).into(), "udp").unwrap();
     let host2 = Candidate::host((Ipv4Addr::new(2, 2, 2, 2), 2000).into(), "udp").unwrap();
     l.add_local_candidate(host1.clone());

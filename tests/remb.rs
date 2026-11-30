@@ -18,8 +18,8 @@ pub fn remb() -> Result<(), RtcError> {
     let l_rtc = Rtc::builder().build(now);
     let r_rtc = Rtc::builder().build(now);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), l_rtc);
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), r_rtc);
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), l_rtc);
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), r_rtc);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());

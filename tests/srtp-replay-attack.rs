@@ -112,7 +112,7 @@ pub fn srtp_replay_attack_frame_mode() -> Result<(), RtcError> {
         .set_reordering_size_audio(0)
         .build(now);
 
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc1, rtc2);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc1, rtc2);
 
     let mid = "aud".into();
 

@@ -43,12 +43,14 @@ fn connect_with_provider(
     let now = Instant::now();
     let provider = Arc::new(provider);
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         RtcConfig::new()
             .set_crypto_provider(provider.clone())
             .build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         RtcConfig::new()
             .set_crypto_provider(provider)
@@ -149,8 +151,8 @@ fn media_transport_fingerprint_overrides_session_in_negotiation() -> Result<(), 
     init_log();
     init_crypto_default();
     let now = Instant::now();
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), RtcConfig::new().build(now));
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), RtcConfig::new().build(now));
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), RtcConfig::new().build(now));
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), RtcConfig::new().build(now));
     l.add_local_candidate(
         Candidate::host((Ipv4Addr::new(1, 1, 1, 1), 1000).into(), "udp").unwrap(),
     )
@@ -210,8 +212,9 @@ fn stronger_fingerprint_mismatch_must_be_rejected() {
         bytes: vec![0; 32],
     };
     let now = Instant::now();
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), RtcConfig::new().build(now));
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), RtcConfig::new().build(now));
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         RtcConfig::new().set_dtls_cert(cert).build(now),
     );

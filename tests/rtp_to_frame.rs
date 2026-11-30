@@ -36,6 +36,7 @@ impl VideoTest {
         let now = Instant::now();
         let sender_config = Rtc::builder().set_rtp_mode(true).enable_raw_packets(true);
         let (mut sender, mut receiver) = connect_l_r_with_rtc(
+            now,
             sender_config.build(now),
             receiver_config.enable_raw_packets(true).build(now),
         );
@@ -259,7 +260,7 @@ pub fn audio_start_of_talk_spurt() -> Result<(), RtcError> {
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     let rtc2 = Rtc::builder().set_reordering_size_audio(0).build(now);
 
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc1, rtc2);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc1, rtc2);
 
     let mid = "audio".into();
     let ssrc_tx: Ssrc = 1337.into();

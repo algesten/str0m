@@ -94,7 +94,7 @@ fn minimum_fills_media_gaps_and_can_be_lowered_without_probing() -> Result<(), R
         .set_stats_interval(Some(Duration::from_millis(100)))
         .build(start);
     let receiver = Rtc::builder().set_rtp_mode(true).build(start);
-    let (mut l, mut r) = connect_l_r_with_rtc(sender, receiver);
+    let (mut l, mut r) = connect_l_r_with_rtc(start, sender, receiver);
     l.set_forced_time_advance(Duration::from_micros(100));
     r.set_forced_time_advance(Duration::from_micros(100));
     let mut ctx = BweTestContext::new(&mut l, &mut r);
