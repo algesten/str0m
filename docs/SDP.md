@@ -40,6 +40,18 @@ SDP transformations belong in a separate crate. We do not intend to expose
 str0m's internal SDP parser or provide general per-m-line answer customization:
 codec parameters and other negotiated properties are shared across the session.
 
+## Application m-line and SCTP
+
+str0m accepts at most one `m=application` section for the lifetime of a session.
+When first negotiated, the section is either enabled or rejected. A section
+with port zero and a MID outside BUNDLE is rejected. It keeps its SDP position
+and SCTP stays disabled for the entire session.
+
+A later SDP description that tries to enable a rejected application section
+causes a warning once per session. Re-offering the same section leaves it
+rejected. A second application section or a change to the original section's
+MID or position is unsupported and causes negotiation to fail.
+
 ## MSID identity in offers and answers
 
 When a remote offer first creates an m-line, str0m normally copies its

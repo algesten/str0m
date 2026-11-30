@@ -71,8 +71,8 @@ pub(crate) struct Session {
     // The actual RTP encoded streams.
     pub streams: Streams,
 
-    /// The app m-line. Spliced into medias above.
-    app: Option<(Mid, usize)>,
+    /// Application data transport state.
+    app: Option<Application>,
 
     reordering_size_audio: usize,
     reordering_size_video: usize,
@@ -166,6 +166,13 @@ struct LastRrtr {
     received_at: Instant,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Application {
+    pub mid: Mid,
+    pub index: usize,
+    pub enabled: bool,
+}
+
 impl Session {
     pub fn new(config: &RtcConfig) -> Self {
         let mut id = SessionId::new();
@@ -253,22 +260,17 @@ impl Session {
         self.id
     }
 
-    pub fn set_app(&mut self, mid: Mid, index: usize) -> Result<(), String> {
-        if let Some((mid_existing, index_existing)) = self.app {
-            if mid_existing != mid {
-                return Err(format!("App mid changed {} != {}", mid, mid_existing,));
-            }
-            if index_existing != index {
-                return Err(format!("App index changed {} != {}", index, index_existing,));
-            }
-        } else {
-            self.app = Some((mid, index));
-        }
-        Ok(())
+    pub fn app(&self) -> Option<&Application> {
+        self.app.as_ref()
     }
 
-    pub fn app(&self) -> &Option<(Mid, usize)> {
-        &self.app
+    pub fn app_disabled(&self) -> bool {
+        self.app.is_some_and(|app| !app.enabled)
+    }
+
+    pub fn set_app(&mut self, app: Application) {
+        assert!(self.app.is_none());
+        self.app = Some(app);
     }
 
     pub fn set_keying_material(
@@ -1367,8 +1369,7 @@ impl Session {
     }
 
     pub fn has_mid(&self, mid: Mid) -> bool {
-        self.medias.iter().any(|m| m.mid() == mid)
-            || self.app.is_some_and(|(app_mid, _)| app_mid == mid)
+        self.medias.iter().any(|m| m.mid() == mid) || self.app.is_some_and(|app| app.mid == mid)
     }
 
     fn regular_feedback_at(&self) -> Option<Instant> {
@@ -1440,7 +1441,7 @@ impl Session {
 
     #[allow(dead_code)]
     pub fn line_count(&self) -> usize {
-        self.medias.len() + if self.app.is_some() { 1 } else { 0 }
+        self.medias.len() + usize::from(self.app.is_some())
     }
 
     pub fn add_media(&mut self, media: Media) {

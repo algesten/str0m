@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Preserve a rejected SDP application section without starting SCTP #1183
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188

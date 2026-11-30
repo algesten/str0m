@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::slice::Iter;
 
 use crate::Rtc;
 use crate::RtcError;
@@ -20,7 +19,7 @@ use crate::sctp::ChannelConfig;
 use crate::sctp::RtcSctp;
 use crate::sdp::{self, MediaAttribute, MediaLine, MediaType, Msid, Sdp};
 use crate::sdp::{Proto, SessionAttribute, Setup, SimulcastGroups};
-use crate::session::Session;
+use crate::session::{Application, Session};
 use crate::{Candidate, IceCreds};
 use str0m_proto::Id;
 
@@ -99,7 +98,9 @@ impl<'a> SdpApi<'a> {
             ));
         }
 
-        Self::check_sctp_random(&self.rtc, &offer)?;
+        offer.assert_consistency()?;
+        let app_line = check_application(&mut self.rtc, &offer)?;
+        Self::check_sctp_random(&self.rtc, app_line)?;
         add_ice_details(&mut self.rtc, &offer, None)?;
 
         if self.rtc.remote_fingerprint.is_none() {
@@ -120,12 +121,10 @@ impl<'a> SdpApi<'a> {
         // Ensure setup=active/passive is corresponding remote and init dtls.
         init_dtls(&mut self.rtc, &offer)?;
 
-        let remote_max_message_size = extract_max_message_size(offer.media_lines.iter());
-
+        let remote_max_message_size = app_line.and_then(extract_max_message_size);
         // Extract a=sctp-init from remote offer before apply_offer consumes it.
-        let remote_sctp_init = offer.sctp_init().map(|v| v.to_owned());
-
-        let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init.as_deref())?;
+        let remote_sctp_init = app_line.and_then(MediaLine::sctp_init);
+        let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init)?;
 
         // Modify session with offer.
         apply_offer(&mut self.rtc.session, offer)?;
@@ -139,7 +138,7 @@ impl<'a> SdpApi<'a> {
             warn!("Failed to generate SNAP INIT chunk, degrading to non-SNAP");
         }
 
-        if self.rtc.session.app().is_some() {
+        if self.rtc.session.app().is_some_and(|app| app.enabled) {
             let init_data = self.rtc.sctp.build_snap_init_data();
             self.rtc
                 .try_init_sctp(client, init_data, remote_max_message_size)?;
@@ -152,8 +151,8 @@ impl<'a> SdpApi<'a> {
         Ok(sdp.into())
     }
 
-    fn check_sctp_random(rtc: &Rtc, remote: &Sdp) -> Result<(), RtcError> {
-        if rtc.session.app().is_some() || remote.media_lines.iter().any(|m| m.typ.is_channel()) {
+    fn check_sctp_random(rtc: &Rtc, app_line: Option<&MediaLine>) -> Result<(), RtcError> {
+        if app_line.is_some() {
             rtc.check_sctp_random()?;
         }
         Ok(())
@@ -201,7 +200,9 @@ impl<'a> SdpApi<'a> {
             ));
         }
 
-        Self::check_sctp_random(&self.rtc, &answer)?;
+        answer.assert_consistency()?;
+        let app_line = check_application(&mut self.rtc, &answer)?;
+        Self::check_sctp_random(&self.rtc, app_line)?;
         add_ice_details(&mut self.rtc, &answer, Some(&pending))?;
 
         // Ensure setup=active/passive is corresponding remote and init dtls.
@@ -217,19 +218,19 @@ impl<'a> SdpApi<'a> {
         }
 
         // Extract a=sctp-init from remote answer before apply_answer consumes it.
-        let remote_sctp_init = answer.sctp_init().map(|v| v.to_owned());
+        let remote_sctp_init = app_line.and_then(MediaLine::sctp_init);
 
         let expected_snap_answer =
             !self.rtc.sctp.is_inited() && self.rtc.sctp.local_sctp_init_for_sdp().is_some();
 
         // Validate or cache the remote value before mutating the session. This
         // keeps a bad re-offer/re-answer from partially applying local state.
-        let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init.as_deref())?;
+        let has_snap = process_remote_sctp_init(&mut self.rtc.sctp, remote_sctp_init)?;
 
         // Split out new channels, since that is not handled by the Session.
         let new_channels = pending.changes.take_new_channels();
 
-        let remote_max_message_size = extract_max_message_size(answer.media_lines.iter());
+        let remote_max_message_size = app_line.and_then(extract_max_message_size);
 
         // Modify session with answer
         apply_answer(&mut self.rtc.session, pending.changes, answer)?;
@@ -242,10 +243,17 @@ impl<'a> SdpApi<'a> {
             self.rtc.sctp.disable_pending_snap();
         }
 
-        if self.rtc.session.app().is_some() {
+        if self.rtc.session.app().is_some_and(|app| app.enabled) {
             let init_data = self.rtc.sctp.build_snap_init_data();
             self.rtc
                 .try_init_sctp(client, init_data, remote_max_message_size)?;
+        }
+
+        if self.rtc.session.app_disabled() {
+            for (id, _) in new_channels {
+                self.rtc.chan.remove_channel(id, false);
+            }
+            return Ok(());
         }
 
         for (id, config) in new_channels {
@@ -466,6 +474,12 @@ impl<'a> SdpApi<'a> {
     /// # }
     /// ```
     pub fn add_channel_with_config(&mut self, config: ChannelConfig) -> ChannelId {
+        if self.rtc.session.app_disabled() {
+            let id = self.rtc.chan.new_channel(&config);
+            self.rtc.chan.remove_channel(id, false);
+            return id;
+        }
+
         let has_media = self.rtc.session.app().is_some();
         let changes_contains_add_app = self.changes.contains_add_app();
 
@@ -672,11 +686,11 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
     }
 
     // Generate local sctp-init for SNAP if enabled and we have/will have an app m-line.
-    if rtc.sctp.snap_enabled()
-        && (rtc.session.app().is_some() || changes.contains_add_app())
-        && !rtc.sctp.is_inited()
-        && !rtc.sctp.ensure_local_snap_init()
-    {
+    let has_application = rtc.session.app().is_some_and(|app| app.enabled);
+    let needs_snap_init = rtc.sctp.snap_enabled()
+        && (has_application || changes.contains_add_app())
+        && !rtc.sctp.is_inited();
+    if needs_snap_init && !rtc.sctp.ensure_local_snap_init() {
         warn!("Failed to generate SNAP INIT chunk, degrading to non-SNAP");
     }
 
@@ -684,6 +698,52 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
     let sdp = as_sdp(&rtc.session, params);
 
     sdp.into()
+}
+
+fn check_application<'a>(rtc: &mut Rtc, sdp: &'a Sdp) -> Result<Option<&'a MediaLine>, RtcError> {
+    let mut apps = sdp
+        .media_lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.typ.is_channel());
+    let Some((index, line)) = apps.next() else {
+        if rtc.session.app().is_some() {
+            return Err(RtcError::RemoteSdp("Missing application m-line".into()));
+        }
+        return Ok(None);
+    };
+
+    let bundle_mids = sdp.bundle_mids();
+    let rejected = is_rejected(line, bundle_mids);
+    let should_warn = !rtc.sdp_warned_app_reenable
+        && rtc.session.app_disabled()
+        && (!rejected || apps.clone().any(|(_, app)| !is_rejected(app, bundle_mids)));
+    if should_warn {
+        warn!("Ignoring SDP attempt to enable a rejected application section");
+        rtc.sdp_warned_app_reenable = true;
+    }
+
+    if apps.next().is_some() {
+        return Err(RtcError::RemoteSdp(
+            "Only one application m-line is supported".into(),
+        ));
+    }
+
+    let Some(app) = rtc.session.app() else {
+        return Ok((!rejected).then_some(line));
+    };
+    if app.index != index || app.mid != line.mid() {
+        return index_err(line.mid()).map_err(RtcError::RemoteSdp);
+    }
+    Ok((!rejected && app.enabled).then_some(line))
+}
+
+fn is_rejected(line: &MediaLine, bundle_mids: Option<&[Mid]>) -> bool {
+    line.disabled && !bundle_mids.is_some_and(|mids| mids.contains(&line.mid()))
+}
+
+fn index_err<T>(mid: Mid) -> Result<T, String> {
+    Err(format!("Changed order for m-line with mid: {mid}"))
 }
 
 fn add_ice_details(
@@ -751,6 +811,17 @@ fn init_dtls(rtc: &mut Rtc, remote_sdp: &Sdp) -> Result<(), RtcError> {
     rtc.init_dtls(active)?;
 
     Ok(())
+}
+
+fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
+    let max_size = app_line.max_message_size()?;
+    // RFC 8841 §6.1: a value of 0 means the peer can receive a message of
+    // any size, subject to local capacity. Represent that as the maximum.
+    Some(if max_size == 0 {
+        u32::MAX
+    } else {
+        u32::try_from(max_size).unwrap_or(u32::MAX)
+    })
 }
 
 /// Shared logic for processing a remote `a=sctp-init` attribute from an offer or answer.
@@ -854,7 +925,7 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
             .collect::<Vec<_>>();
 
         for line in &mut lines {
-            if line.typ.is_channel() {
+            if line.typ.is_channel() && !line.disabled {
                 line.attrs.push(MediaAttribute::MaxMessageSize(
                     params.local_max_message_size as usize,
                 ));
@@ -920,8 +991,6 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
 }
 
 fn apply_offer(session: &mut Session, offer: SdpOffer) -> Result<(), RtcError> {
-    offer.assert_consistency()?;
-
     update_session(session, &offer);
 
     let bundle_mids = offer.bundle_mids();
@@ -939,8 +1008,6 @@ fn apply_answer(
     pending: Changes,
     answer: SdpAnswer,
 ) -> Result<(), RtcError> {
-    answer.assert_consistency()?;
-
     update_session(session, &answer);
 
     let bundle_mids = answer.bundle_mids();
@@ -1076,14 +1143,8 @@ fn sync_medias<'a>(
     for (idx, m) in sdp.media_lines.iter().enumerate() {
         // First, match existing m-lines.
         match m.typ {
-            MediaType::Application => {
-                if let Some((_, index)) = session.app() {
-                    if idx != *index {
-                        return index_err(m.mid());
-                    }
-                    continue;
-                }
-            }
+            MediaType::Application if session.app().is_some() => continue,
+            MediaType::Application => {}
             MediaType::Audio | MediaType::Video => {
                 if let Some(media) = session.medias.iter_mut().find(|l| l.mid() == m.mid()) {
                     if idx != media.index() {
@@ -1128,10 +1189,6 @@ fn sync_medias<'a>(
 
         // Second, discover new m-lines.
         new_lines.push((idx, m));
-    }
-
-    fn index_err<T>(mid: Mid) -> Result<T, String> {
-        Err(format!("Changed order for m-line with mid: {mid}"))
     }
 
     Ok(new_lines)
@@ -1181,7 +1238,11 @@ fn add_new_lines(
 
             session.add_media(media);
         } else if m.typ.is_channel() {
-            session.set_app(m.mid(), idx)?;
+            session.set_app(Application {
+                mid: m.mid(),
+                index: idx,
+                enabled: !is_rejected(m, bundle_mids),
+            });
         } else {
             return Err(format!(
                 "New m-line is neither media nor channel: {}",
@@ -1220,10 +1281,10 @@ fn update_session(session: &mut Session, sdp: &Sdp) {
 /// Returns all media/channels as `AsMediaLine` trait.
 fn as_media_lines(session: &Session) -> Vec<&dyn AsSdpMediaLine> {
     let mut v = vec![];
-
     if let Some(app) = session.app() {
         v.push(app as &dyn AsSdpMediaLine);
     }
+
     v.extend(session.medias().iter().map(|m| m as &dyn AsSdpMediaLine));
     v.sort_by_key(|f| f.index());
     v
@@ -1382,23 +1443,6 @@ fn update_media(
     }
 }
 
-fn extract_max_message_size(mut media_lines: Iter<MediaLine>) -> Option<u32> {
-    if let Some(app_line) = media_lines.find(|m| m.typ.is_channel()) {
-        if let Some(max_size) = app_line.max_message_size() {
-            // RFC 8841 §6.1: a value of 0 means the peer can receive a message of
-            // any size, subject to local capacity. Represent that as the maximum.
-            let max_size = if max_size == 0 {
-                u32::MAX
-            } else {
-                u32::try_from(max_size).unwrap_or(u32::MAX)
-            };
-            return Some(max_size);
-        }
-    }
-
-    None
-}
-
 trait AsSdpMediaLine {
     fn mid(&self) -> Mid;
     fn msid(&self) -> Option<&Msid>;
@@ -1413,15 +1457,15 @@ trait AsSdpMediaLine {
     ) -> MediaLine;
 }
 
-impl AsSdpMediaLine for (Mid, usize) {
+impl AsSdpMediaLine for Application {
     fn mid(&self) -> Mid {
-        self.0
+        self.mid
     }
     fn msid(&self) -> Option<&Msid> {
         None
     }
     fn index(&self) -> usize {
-        self.1
+        self.index
     }
     fn kind(&self) -> MediaKind {
         MediaKind::Audio // doesn't matter for App
@@ -1433,12 +1477,12 @@ impl AsSdpMediaLine for (Mid, usize) {
         _exts: &ExtensionMap,
         _params: &[PayloadParams],
     ) -> MediaLine {
-        attrs.push(MediaAttribute::Mid(self.0));
+        attrs.push(MediaAttribute::Mid(self.mid));
         attrs.push(MediaAttribute::SctpPort(5000));
 
         MediaLine {
             typ: sdp::MediaType::Application,
-            disabled: false,
+            disabled: !self.enabled,
             proto: Proto::Sctp,
             pts: vec![],
             bw: None,
@@ -1468,7 +1512,11 @@ impl AsSdpMediaLine for Media {
         params: &[PayloadParams],
     ) -> MediaLine {
         if self.app_tmp {
-            let app = (self.mid(), self.index());
+            let app = Application {
+                mid: self.mid(),
+                index: self.index(),
+                enabled: true,
+            };
             return app.as_media_line(attrs, ssrcs_tx, exts, params);
         }
 
