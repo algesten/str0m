@@ -96,7 +96,7 @@ fn no_twcc_extension_no_probes() -> Result<(), RtcError> {
         .set_extension_map(ExtensionMap::empty())
         .enable_raw_packets(true)
         .build(now);
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc, Rtc::builder().build(now));
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc, Rtc::builder().build(now));
     l.direct_api().declare_media("aud".into(), MediaKind::Audio);
     r.direct_api().declare_media("aud".into(), MediaKind::Audio);
     run(&mut l, &mut r, Duration::from_secs(2))?;
@@ -420,7 +420,7 @@ fn peers(feedback: bool) -> (TestRtc, TestRtc) {
         .set_rtp_mode(true)
         .enable_raw_packets(true)
         .build(now);
-    let (mut l, mut r) = connect_l_r_with_rtc(l, r);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, l, r);
     l.set_forced_time_advance(Duration::from_micros(100));
     r.set_forced_time_advance(Duration::from_micros(100));
     l.bwe().set_bitrate(Bitrate::ZERO, Bitrate::mbps(2));

@@ -97,8 +97,8 @@ fn data_channel_configured_max_message_size() -> Result<(), RtcError> {
                     .set_sctp_max_buffered_amount(4 * 1024 * 1024)
                     .build(now)
             };
-            let mut l = TestRtc::new_with_rtc(tracing::info_span!("L"), build(left_limit));
-            let mut r = TestRtc::new_with_rtc(tracing::info_span!("R"), build(right_limit));
+            let mut l = TestRtc::new_with_rtc(now, tracing::info_span!("L"), build(left_limit));
+            let mut r = TestRtc::new_with_rtc(now, tracing::info_span!("R"), build(right_limit));
             l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
             r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
 
@@ -449,14 +449,15 @@ pub fn unconfirmed_reset_keeps_stream_id_reserved() -> Result<(), RtcError> {
 fn connect_with_channel(
     config: impl Fn(RtcConfig) -> RtcConfig,
 ) -> Result<(TestRtc, TestRtc, ChannelId), RtcError> {
+    let now = Instant::now();
     let build = |peer: Peer| {
         let mut builder = Rtc::builder();
         if let Some(crypto) = peer.crypto_provider() {
             builder = builder.set_crypto_provider(crypto);
         }
-        config(builder).build(Instant::now())
+        config(builder).build(now)
     };
-    let (mut l, mut r) = connect_l_r_with_rtc(build(Peer::Left), build(Peer::Right));
+    let (mut l, mut r) = connect_l_r_with_rtc(now, build(Peer::Left), build(Peer::Right));
 
     let channel = ChannelConfig {
         label: "data".into(),

@@ -215,11 +215,12 @@ fn ice_custom_credentials() -> Result<(), RtcError> {
         pass: "custompassword456789012".into(),
     };
 
+    let now = Instant::now();
     let rtc = RtcConfig::new()
         .set_local_ice_credentials(custom_creds.clone())
-        .build(Instant::now());
+        .build(now);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), rtc);
     let mut r = TestRtc::new(Peer::Right);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
@@ -282,12 +283,8 @@ fn ice_stun_timeout_initial_rto() -> Result<(), RtcError> {
     let start = Instant::now();
     let rtc = config.build(start);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
+    let mut l = TestRtc::new_with_rtc(start, info_span!("L"), rtc);
     let mut r = TestRtc::new(Peer::Right);
-
-    // Sync TestRtc time with Rtc creation time
-    l.start = start;
-    l.last = start;
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
@@ -372,12 +369,8 @@ fn ice_stun_timeout_max_rto() -> Result<(), RtcError> {
     let start = Instant::now();
     let rtc = config.build(start);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
+    let mut l = TestRtc::new_with_rtc(start, info_span!("L"), rtc);
     let mut r = TestRtc::new(Peer::Right);
-
-    // Sync TestRtc time with Rtc creation time
-    l.start = start;
-    l.last = start;
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
@@ -470,12 +463,8 @@ fn ice_stun_max_retransmits() -> Result<(), RtcError> {
     let start = Instant::now();
     let rtc = config.build(start);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
+    let mut l = TestRtc::new_with_rtc(start, info_span!("L"), rtc);
     let mut r = TestRtc::new(Peer::Right);
-
-    // Sync TestRtc time with Rtc creation time
-    l.start = start;
-    l.last = start;
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
@@ -546,8 +535,9 @@ fn ice_lite_mode() -> Result<(), RtcError> {
     init_crypto_default();
 
     let mut l = TestRtc::new(Peer::Left);
-    let rtc = RtcConfig::new().set_ice_lite(true).build(Instant::now());
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc);
+    let now = Instant::now();
+    let rtc = RtcConfig::new().set_ice_lite(true).build(now);
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), rtc);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());

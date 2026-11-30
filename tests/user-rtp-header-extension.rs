@@ -80,8 +80,8 @@ pub fn user_rtp_header_extension() -> Result<(), RtcError> {
         .set_extension(12, user_ext)
         .build(now);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc_l);
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), rtc_l);
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), rtc_r);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
@@ -222,8 +222,8 @@ pub fn user_rtp_header_extension_two_byte_form() -> Result<(), RtcError> {
         .set_extension(12, user_ext)
         .build(now);
 
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc_l);
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), rtc_l);
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), rtc_r);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());

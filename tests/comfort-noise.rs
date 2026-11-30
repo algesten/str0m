@@ -273,7 +273,8 @@ fn build_params(
             param.spec().format,
         );
     }
-    TestRtc::new_with_rtc(span, builder.build(Instant::now()))
+    let now = Instant::now();
+    TestRtc::new_with_rtc(now, span, builder.build(now))
 }
 
 fn progress_until_cn_events(

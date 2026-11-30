@@ -20,8 +20,8 @@ fn run_mtu_compliance(mtu: usize) -> Result<(), RtcError> {
     let l_rtc = Rtc::builder().set_mtu(mtu..=mtu).build(now);
     let r_rtc = Rtc::builder().set_mtu(mtu..=mtu).build(now);
 
-    let mut l = TestRtc::new_with_rtc(Peer::Left.span(), l_rtc);
-    let mut r = TestRtc::new_with_rtc(Peer::Right.span(), r_rtc);
+    let mut l = TestRtc::new_with_rtc(now, Peer::Left.span(), l_rtc);
+    let mut r = TestRtc::new_with_rtc(now, Peer::Right.span(), r_rtc);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());

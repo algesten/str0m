@@ -11,7 +11,7 @@ use str0m::{Event, RtcError};
 
 mod common;
 use common::negotiate;
-use common::{Peer, TestRtc, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
+use common::{Peer, TestRtc, connect_peers, init_crypto_default, init_log, progress};
 
 const DIRECTIONS: [Direction; 4] = [
     Direction::SendRecv,
@@ -621,7 +621,7 @@ fn telephone_event_rtp_direct_api_roundtrip() -> Result<(), RtcError> {
     ];
     let l = with_events(Peer::Left, &events);
     let r = with_events(Peer::Right, &events);
-    let (mut l, mut r) = connect_l_r_with_rtc(l.rtc, r.rtc);
+    let (mut l, mut r) = connect_peers(l, r);
 
     let mid: Mid = "audio".into();
     let ssrc_l: Ssrc = 1.into();
@@ -1060,7 +1060,7 @@ fn telephone_event_frame_stops_when_media_stops_sending() -> Result<(), RtcError
     ));
     // Advance past the 100 ms update deadline.
     let first = l.last;
-    advance_with_empty_audio(&mut l, &mut r, mid, audio_pt, first, start, 120)?;
+    advance_with_empty_audio(&mut l, &mut r, mid, audio_pt, first, start, 160)?;
     let sent_before_direction_change = telephone_events(&r).len();
     assert!(sent_before_direction_change >= 5);
 

@@ -648,10 +648,12 @@ fn non_media_creator_cannot_change_inactive_to_recvonly() {
     let now = Instant::now();
     let (mut l, mut r) = (
         TestRtc::new_with_rtc(
+            now,
             info_span!("L"),
             Rtc::builder().clear_codecs().enable_vp8(true).build(now),
         ),
         TestRtc::new_with_rtc(
+            now,
             info_span!("R"),
             Rtc::builder().clear_codecs().enable_vp8(true).build(now),
         ),
@@ -684,10 +686,12 @@ fn media_creator_can_change_inactive_to_recvonly() {
     let now = Instant::now();
     let (mut l, mut r) = (
         TestRtc::new_with_rtc(
+            now,
             info_span!("L"),
             Rtc::builder().clear_codecs().enable_vp8(true).build(now),
         ),
         TestRtc::new_with_rtc(
+            now,
             info_span!("R"),
             Rtc::builder().clear_codecs().enable_vp8(true).build(now),
         ),
@@ -721,13 +725,15 @@ fn max_bundle_offer_accepted() {
     init_crypto_default();
 
     // Create an Rtc that supports both opus and VP8
+    let now = Instant::now();
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder()
             .clear_codecs()
             .enable_opus(true, false)
             .enable_vp8(true)
-            .build(Instant::now()),
+            .build(now),
     );
 
     // This is a max-bundle offer where the video m-line has port=0
@@ -842,12 +848,11 @@ fn h264_offer_with_higher_level_negotiates() {
 
     // Only H.264 is enabled, so the video m-line survives *only* if an H.264
     // payload negotiates. str0m's default H.264 config is at level 3.1.
+    let now = Instant::now();
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
-        Rtc::builder()
-            .clear_codecs()
-            .enable_h264(true)
-            .build(Instant::now()),
+        Rtc::builder().clear_codecs().enable_h264(true).build(now),
     );
 
     // A remote offer (taken verbatim from Safari/WebKit) advertising
@@ -930,7 +935,8 @@ fn answer_msid_is_not_taken_from_the_offer() {
     init_log();
     init_crypto_default();
 
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), Rtc::builder().build(Instant::now()));
+    let now = Instant::now();
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), Rtc::builder().build(now));
 
     // An offer whose audio m-line is tagged with the "no MediaStream" id.
     let remote_offer = "\
@@ -991,10 +997,12 @@ fn snap_sdp_both_sides_enabled() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
@@ -1056,10 +1064,12 @@ fn snap_sdp_offerer_only_enabled() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().build(now), // SNAP not explicitly enabled
     );
@@ -1119,10 +1129,12 @@ fn snap_sdp_missing_answer_falls_back_to_regular_handshake() -> Result<(), RtcEr
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
@@ -1195,8 +1207,8 @@ fn snap_sdp_neither_enabled() -> Result<(), RtcError> {
     init_crypto_default();
 
     let now = Instant::now();
-    let mut l = TestRtc::new_with_rtc(info_span!("L"), Rtc::builder().build(now));
-    let mut r = TestRtc::new_with_rtc(info_span!("R"), Rtc::builder().build(now));
+    let mut l = TestRtc::new_with_rtc(now, info_span!("L"), Rtc::builder().build(now));
+    let mut r = TestRtc::new_with_rtc(now, info_span!("R"), Rtc::builder().build(now));
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());
@@ -1256,10 +1268,12 @@ fn snap_sdp_renegotiation_preserves_sctp_init() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
@@ -1348,10 +1362,12 @@ fn snap_sdp_renegotiation_changed_sctp_init_rejected() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
@@ -1397,10 +1413,12 @@ fn snap_sdp_renegotiation_missing_sctp_init_rejected() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
@@ -1453,10 +1471,12 @@ fn snap_sdp_answerer_only_enabled() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().build(now), // SNAP disabled
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now), // SNAP enabled
     );
@@ -1521,10 +1541,12 @@ fn snap_sdp_malformed_base64_ignored() -> Result<(), RtcError> {
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
@@ -1562,10 +1584,12 @@ fn snap_sdp_renegotiation_reverse_direction_changed_sctp_init_rejected() -> Resu
 
     let now = Instant::now();
     let mut l = TestRtc::new_with_rtc(
+        now,
         info_span!("L"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
     let mut r = TestRtc::new_with_rtc(
+        now,
         info_span!("R"),
         Rtc::builder().set_snap_enabled(true).build(now),
     );
@@ -1660,9 +1684,10 @@ fn build_params(span: Span, params: &[PayloadParams]) -> TestRtc {
             p.spec().format,
         );
     }
-    let rtc = b.build(Instant::now());
+    let now = Instant::now();
+    let rtc = b.build(now);
 
-    TestRtc::new_with_rtc(span, rtc)
+    TestRtc::new_with_rtc(now, span, rtc)
 }
 
 fn build_exts(span: Span, exts: ExtensionMap) -> TestRtc {
@@ -1670,9 +1695,10 @@ fn build_exts(span: Span, exts: ExtensionMap) -> TestRtc {
     b = b.enable_vp8(true);
     let e = b.extension_map();
     *e = exts;
-    let rtc = b.build(Instant::now());
+    let now = Instant::now();
+    let rtc = b.build(now);
 
-    TestRtc::new_with_rtc(span, rtc)
+    TestRtc::new_with_rtc(now, span, rtc)
 }
 
 fn opus(pt: u8) -> PayloadParams {

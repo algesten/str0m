@@ -27,7 +27,7 @@ pub fn vla_rtp_mode() -> Result<(), RtcError> {
         .set_extension(14, vla_ext)
         .build(now);
 
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc_l, rtc_r);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc_l, rtc_r);
 
     let mid = "vid".into();
     let ssrc_tx: Ssrc = 1000.into();
@@ -127,7 +127,7 @@ pub fn vla_frame_mode() -> Result<(), RtcError> {
     let rtc_l = Rtc::builder().set_extension(14, vla_ext.clone()).build(now);
     let rtc_r = Rtc::builder().set_extension(14, vla_ext).build(now);
 
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc_l, rtc_r);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc_l, rtc_r);
 
     let mid = "vid".into();
     let ssrc_tx: Ssrc = 1000.into();

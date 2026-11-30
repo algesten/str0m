@@ -424,7 +424,7 @@ pub fn nack_retries_follow_measured_rtt_in_both_receive_modes() -> Result<(), Rt
                 .set_stats_interval(Some(Duration::from_millis(50)))
                 .build(now)
         };
-        let (mut l, mut r) = connect_l_r_with_rtc(rtc(true), rtc(rtp_mode));
+        let (mut l, mut r) = connect_l_r_with_rtc(now, rtc(true), rtc(rtp_mode));
         l.set_netem(NetemConfig::new().latency(Duration::from_millis(100)));
         r.set_netem(NetemConfig::new().latency(Duration::from_millis(100)));
 

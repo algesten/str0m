@@ -79,7 +79,7 @@ fn recycling_keeps_a_pending_write() -> Result<(), RtcError> {
     let now = Instant::now();
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     let rtc2 = Rtc::builder().set_rtp_mode(true).build(now);
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc1, rtc2);
+    let (mut l, mut r) = connect_l_r_with_rtc(now, rtc1, rtc2);
 
     let mid = "audio".into();
     let ssrc: Ssrc = 1337.into();

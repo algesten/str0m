@@ -31,7 +31,7 @@ pub fn connect_with_bwe(initial_bitrate: Bitrate, desired_bitrate: Bitrate) -> (
 
     let rtc2 = Rtc::builder().set_rtp_mode(true).build(start);
 
-    let (mut l, mut r) = connect_l_r_with_rtc(rtc1, rtc2);
+    let (mut l, mut r) = connect_l_r_with_rtc(start, rtc1, rtc2);
 
     l.bwe().set_bitrate(Bitrate::ZERO, desired_bitrate);
 

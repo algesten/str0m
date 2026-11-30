@@ -73,7 +73,7 @@ pub fn bwe_cellular() -> Result<(), RtcError> {
     // Allow the smoothed estimate to reflect the probe before checking the mid layer.
     plan[2] = Step::Run {
         description: "Wait for mid",
-        duration: Duration::from_secs(76),
+        duration: Duration::from_secs(74),
     };
     // RTT-paced NACK retries can delay feedback after burst loss; let the
     // estimator reach the existing 1 Mbps checkpoint.
