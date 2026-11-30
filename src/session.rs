@@ -1504,14 +1504,17 @@ impl Session {
         }
 
         let is_overuse = bwe.is_overusing();
-        let minimum = bwe.minimum_bitrate();
+        let padding_target = bwe.padding_target();
 
         let has_active_media = self.has_active_outgoing_media();
 
         // Calculate pacing and padding rates
-        let result =
-            self.pacer_control
-                .calculate(has_active_media, current_estimate, is_overuse, minimum);
+        let result = self.pacer_control.calculate(
+            has_active_media,
+            current_estimate,
+            is_overuse,
+            padding_target,
+        );
 
         self.pacer.set_padding_rate(result.padding_rate);
         self.pacer.set_pacing_rate(result.pacing_rate);

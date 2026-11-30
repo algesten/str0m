@@ -53,8 +53,9 @@ impl<'a> Bwe<'a> {
     /// estimate. Padding is suppressed during overuse and requires an active sending
     /// media section with TWCC feedback and a usable padding source. This is not guaranteed bandwidth.
     /// The automatic 50 kbit/s padding target remains a floor, even with a zero
-    /// minimum, and is also capped by the estimate. The minimum is clamped to
-    /// `desired`; it does not force a probe or raise the estimate.
+    /// minimum, and is also capped by the estimate. During loss recovery the
+    /// controller can temporarily request padding up to its current target.
+    /// The minimum is clamped to `desired` and does not force a probe or raise the estimate.
     ///
     /// `desired` is the bitrate you would like to eventually send at. BWE tries to
     /// discover this capacity through probing. It is not a hard ceiling: probes

@@ -19,7 +19,8 @@ fn bwe_allocation_probe_on_desired_increase_outside_alr() -> Result<(), RtcError
             description: "Network supports steady media but limits startup probes",
             config: NetemConfig::new()
                 .latency(Duration::from_millis(10))
-                .link(Bitrate::mbps(3), DataSize::kbytes(100))
+                // Keep 2 Mbps of media close enough to the link capacity to stay outside ALR.
+                .link(Bitrate::kbps(2_200), DataSize::kbytes(100))
                 .seed(42),
         },
         Step::Media {

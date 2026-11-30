@@ -133,7 +133,14 @@ impl Bwe {
         self.desired_bitrate = desired;
     }
 
-    pub fn minimum_bitrate(&self) -> Bitrate {
+    pub fn padding_target(&self) -> Bitrate {
+        let loss = self.bwe.loss_controller.loss_based_result();
+        let recovery_padding = loss.state == LossControllerState::IncreaseUsingPadding;
+        if self.bwe.loss_controller.is_ready() && recovery_padding {
+            return self
+                .minimum_bitrate
+                .max(loss.bandwidth_estimate.unwrap_or(Bitrate::ZERO));
+        }
         self.minimum_bitrate
     }
 }
@@ -423,7 +430,9 @@ impl SendSideBandwidthEstimator {
         match self.loss_controller.loss_based_result().state {
             LossControllerState::DelayBased => BandwidthLimitedCause::DelayBasedLimited,
             LossControllerState::Increasing => BandwidthLimitedCause::LossLimitedBweIncreasing,
-            LossControllerState::Decreasing => BandwidthLimitedCause::LossLimitedBwe,
+            LossControllerState::Decreasing | LossControllerState::IncreaseUsingPadding => {
+                BandwidthLimitedCause::LossLimitedBwe
+            }
         }
     }
 
@@ -646,7 +655,7 @@ mod test {
         let mut bwe = Bwe::new(Bitrate::kbps(300));
         bwe.set_bitrate(Bitrate::kbps(800), Bitrate::mbps(3));
         bwe.reset(Bitrate::kbps(200));
-        assert_eq!(bwe.minimum_bitrate(), Bitrate::kbps(800));
+        assert_eq!(bwe.padding_target(), Bitrate::kbps(800));
         assert_eq!(bwe.desired_bitrate, Bitrate::mbps(3));
         assert_eq!(bwe.last_estimate(), Some(Bitrate::kbps(200)));
     }
@@ -655,10 +664,10 @@ mod test {
     fn minimum_is_clamped_to_desired_and_can_be_cleared() {
         let mut bwe = Bwe::new(Bitrate::kbps(300));
         bwe.set_bitrate(Bitrate::mbps(2), Bitrate::mbps(1));
-        assert_eq!(bwe.minimum_bitrate(), Bitrate::mbps(1));
+        assert_eq!(bwe.padding_target(), Bitrate::mbps(1));
         assert_eq!(bwe.desired_bitrate, Bitrate::mbps(1));
         bwe.set_bitrate(Bitrate::ZERO, Bitrate::mbps(1));
-        assert_eq!(bwe.minimum_bitrate(), Bitrate::ZERO);
+        assert_eq!(bwe.padding_target(), Bitrate::ZERO);
         assert_eq!(bwe.desired_bitrate, Bitrate::mbps(1));
     }
 }

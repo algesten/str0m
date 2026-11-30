@@ -275,10 +275,11 @@ Provides loss-based bandwidth estimation using Maximum Likelihood Estimation
 to distinguish between inherent packet loss (characteristic of the network
 path—WiFi and cellular networks naturally lose packets even without
 congestion) and congestion-induced loss (packets dropped because queues
-are full). The controller operates in three states: DelayBased (deferring
-to the delay controller), Decreasing (actively limiting bandwidth due to
-detected loss-based congestion), and Increasing (recovering after loss
-conditions improve).
+are full). The loss controller follows the delay estimate or limits the rate when
+loss indicates congestion. During recovery it uses IncreaseUsingPadding by
+default: padding fills gaps up to the loss target so a fixed media layer can
+demonstrate higher throughput. A higher recovery estimate renews the two-second
+window. A zero padding duration selects Increasing without recovery padding.
 
 The controller estimates the inherent loss rate of the link over an
 observation window, establishing a baseline for expected packet loss. When
@@ -713,7 +714,7 @@ capacity to discover; it is not a hard ceiling. The minimum is clamped to
 the desired bitrate. To migrate from `set_desired_bitrate(desired)`, use
 `set_bitrate(Bitrate::ZERO, desired)`.
 
-Regular padding uses `min(max(50 kbps, minimum), estimate)`. The automatic
+Outside loss recovery, regular padding uses `min(max(50 kbps, minimum), estimate)`. The automatic
 50 kbps target maintains NAT bindings and RTX state. Padding is suppressed
 during overuse and when there is no active sending media section. Sending
 also requires an available media padding source; SSRC 0 remains restricted

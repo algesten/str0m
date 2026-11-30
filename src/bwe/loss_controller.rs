@@ -83,6 +83,7 @@ pub struct LossController {
 
     /// HOLD mechanism state - prevents immediate ramp-up after loss
     last_hold_info: HoldInfo,
+    last_padding_increase: Option<(Timestamp, Bitrate)>,
 
     /// ALR start time (None if not in ALR)
     alr_start_time: Option<Instant>,
@@ -96,6 +97,8 @@ pub struct LossController {
 pub enum LossControllerState {
     /// LossController is in increasing state
     Increasing,
+    /// Recover by filling gaps in media with regular padding.
+    IncreaseUsingPadding,
     /// LossController is in decreasing state
     Decreasing,
     /// LossController is in relaying the estimate of the delay controller
@@ -142,6 +145,7 @@ impl LossController {
             delay_based_estimate: Bitrate::INFINITY,
 
             last_hold_info: HoldInfo::default(),
+            last_padding_increase: None,
 
             alr_start_time: None,
             link_capacity_estimate: None,
@@ -326,16 +330,16 @@ impl LossController {
         }
 
         // State transitions with HOLD mechanism (WebRTC lines 336-378)
-        let new_state = if self.is_estimate_increasing_when_loss_limited(
+        let below_limit = loss_limited_bandwidth < delay_based_estimated
+            && loss_limited_bandwidth < self.max_bitrate;
+        let increasing = self.is_estimate_increasing_when_loss_limited(
             self.bandwidth_estimate,
             loss_limited_bandwidth,
-        ) && loss_limited_bandwidth < delay_based_estimated
-            && loss_limited_bandwidth < self.max_bitrate
-        {
-            LossControllerState::Increasing
-        } else if loss_limited_bandwidth < self.delay_based_estimate
-            && loss_limited_bandwidth < self.max_bitrate
-        {
+        );
+        let can_increase = increasing && self.can_keep_increasing(loss_limited_bandwidth);
+        let new_state = if below_limit && can_increase {
+            self.increasing_state(loss_limited_bandwidth)
+        } else if below_limit {
             // Entering Decreasing state - set HOLD info
             if self.state != LossControllerState::Decreasing
                 && self.config.hold_duration_factor > 0.0
@@ -361,6 +365,9 @@ impl LossController {
             };
             LossControllerState::DelayBased
         };
+        if new_state != LossControllerState::IncreaseUsingPadding {
+            self.last_padding_increase = None;
+        }
         self.set_state(new_state);
 
         self.bandwidth_estimate = loss_limited_bandwidth;
@@ -485,7 +492,10 @@ impl LossController {
 
         let candidate_bandwidth_upper_bound = self.get_candidate_bandwidth_upper_bound().as_f64();
 
-        if self.config.append_acknowledged_rate_candidate && self.acknowledged_bitrate.is_valid() {
+        let use_acked_rate = !self.is_in_alr() || self.padding_window_active();
+        let has_acked_candidate =
+            self.config.append_acknowledged_rate_candidate && self.acknowledged_bitrate.is_valid();
+        if use_acked_rate && has_acked_candidate {
             bandwidths.push(
                 (self.acknowledged_bitrate * self.config.bandwidth_backoff_lower_bound_factor)
                     .as_f64(),
@@ -523,6 +533,12 @@ impl LossController {
         }
 
         candidates
+    }
+
+    fn padding_window_active(&self) -> bool {
+        self.last_padding_increase.is_some_and(|(time, _)| {
+            time + self.config.padding_duration >= self.last_send_time_most_recent_observation
+        })
     }
 
     fn newtons_method_update(&self, channel_parameters: &mut ChannelParameters) {
@@ -663,7 +679,34 @@ impl LossController {
             return true;
         }
 
-        current == candidate && self.state == LossControllerState::Increasing
+        current == candidate
+            && matches!(
+                self.state,
+                LossControllerState::Increasing | LossControllerState::IncreaseUsingPadding
+            )
+    }
+
+    fn can_keep_increasing(&self, estimate: Bitrate) -> bool {
+        self.config.padding_duration.is_zero()
+            || self.state != LossControllerState::IncreaseUsingPadding
+            || self.padding_window_active()
+            || self
+                .last_padding_increase
+                .is_some_and(|(_, rate)| estimate > rate)
+    }
+
+    fn increasing_state(&mut self, rate: Bitrate) -> LossControllerState {
+        if self.config.padding_duration.is_zero() {
+            return LossControllerState::Increasing;
+        }
+
+        let new_high = self
+            .last_padding_increase
+            .is_none_or(|(_, previous)| rate > previous);
+        if new_high {
+            self.last_padding_increase = Some((self.last_send_time_most_recent_observation, rate));
+        }
+        LossControllerState::IncreaseUsingPadding
     }
 
     fn is_bandwidth_limited_due_to_loss(&self) -> bool {
@@ -871,6 +914,7 @@ struct Config {
     use_byte_loss_ratio: bool,
     hold_duration_factor: f64,
     bandwidth_rampup_hold_threshold: f64,
+    padding_duration: Duration,
     bandwidth_rampup_upper_bound_factor_in_hold: f64,
 }
 
@@ -1060,6 +1104,7 @@ impl Default for Config {
             use_byte_loss_ratio: true,
             hold_duration_factor: 2.0,
             bandwidth_rampup_hold_threshold: 1.3,
+            padding_duration: Duration::from_secs(2),
             bandwidth_rampup_upper_bound_factor_in_hold: 1.2,
         }
     }
@@ -1301,10 +1346,38 @@ mod test {
         let result = pkt_builder.build_packets();
         lbc.update_bandwidth_estimate(&result, Bitrate::INFINITY);
 
-        assert_eq!(lbc.state, LossControllerState::Increasing);
+        assert_eq!(lbc.state, LossControllerState::IncreaseUsingPadding);
         assert_eq!(
             lbc.loss_based_result().bandwidth_estimate,
             Some(Bitrate::mbps(1))
+        );
+    }
+
+    #[test]
+    fn recovery_padding_window_renews_only_when_the_rate_increases() {
+        let mut controller = LossController::new();
+        let start = Instant::now();
+        let rate = Bitrate::mbps(1);
+        controller.last_send_time_most_recent_observation = start.into();
+        controller.state = controller.increasing_state(rate);
+        assert_eq!(controller.state, LossControllerState::IncreaseUsingPadding);
+
+        controller.last_send_time_most_recent_observation = (start + Duration::from_secs(2)).into();
+        assert!(controller.can_keep_increasing(rate));
+        controller.increasing_state(rate);
+
+        let later = start + Duration::from_millis(2001);
+        controller.last_send_time_most_recent_observation = later.into();
+        assert!(!controller.can_keep_increasing(rate));
+        let higher = Bitrate::mbps(2);
+        assert!(controller.can_keep_increasing(higher));
+        controller.increasing_state(higher);
+        assert!(controller.can_keep_increasing(higher));
+
+        controller.config.padding_duration = Duration::ZERO;
+        assert_eq!(
+            controller.increasing_state(higher),
+            LossControllerState::Increasing
         );
     }
 
@@ -1374,8 +1447,9 @@ mod test {
         } = lbc.loss_based_result();
 
         assert!(
-            state == LossControllerState::DelayBased || state == LossControllerState::Increasing,
-            "With stable inherent loss, should be in DelayBased or Increasing state, got {:?}",
+            state == LossControllerState::DelayBased
+                || state == LossControllerState::IncreaseUsingPadding,
+            "With stable inherent loss, should be in DelayBased or IncreaseUsingPadding state, got {:?}",
             state
         );
 
@@ -1483,11 +1557,12 @@ mod test {
         let LossBasedBweResult { state, .. } = lbc.loss_based_result();
 
         // Note: The loss controller returns loss_limited_bandwidth even in DelayBased state.
-        // After recovery, it may be in Increasing or DelayBased state depending on dynamics.
+        // After recovery, it may be in IncreaseUsingPadding or DelayBased state depending on dynamics.
         // The BWE integration layer uses the delay-based estimate when state is DelayBased.
         assert!(
-            state == LossControllerState::DelayBased || state == LossControllerState::Increasing,
-            "After recovery from loss spike, should be in DelayBased or Increasing state, got {:?}",
+            state == LossControllerState::DelayBased
+                || state == LossControllerState::IncreaseUsingPadding,
+            "After recovery from loss spike, should be in DelayBased or IncreaseUsingPadding state, got {:?}",
             state
         );
     }
@@ -1630,7 +1705,7 @@ mod test {
                 "Eventually the estimate should recover but still remain bounded until the \
                     average loss caused by spike ages out"
             );
-            assert_eq!(state, LossControllerState::Increasing);
+            assert_eq!(state, LossControllerState::IncreaseUsingPadding);
         }
     }
 
