@@ -71,11 +71,9 @@ pub(crate) struct Session {
     // The actual RTP encoded streams.
     pub streams: Streams,
 
-    /// The app m-line. Spliced into medias above.
-    app: Option<(Mid, usize)>,
-
-    /// Rejected application sections retained for SDP ordering.
-    pub(crate) rejected_apps: Vec<Media>,
+    /// The single application m-line, including a rejected slot.
+    app: Option<Application>,
+    warned_app_reenable: bool,
 
     reordering_size_audio: usize,
     reordering_size_video: usize,
@@ -169,6 +167,13 @@ struct LastRrtr {
     received_at: Instant,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Application {
+    pub mid: Mid,
+    pub index: usize,
+    pub rejected: bool,
+}
+
 impl Session {
     pub fn new(config: &RtcConfig) -> Self {
         let mut id = SessionId::new();
@@ -193,7 +198,7 @@ impl Session {
             medias: vec![],
             streams: Streams::new(enable_stats, *config.mtu.end(), config.pause_threshold),
             app: None,
-            rejected_apps: Vec::new(),
+            warned_app_reenable: false,
             reordering_size_audio: config.reordering_size_audio,
             reordering_size_video: config.reordering_size_video,
             reordering_timeout_audio: config.reordering_timeout_audio,
@@ -257,22 +262,25 @@ impl Session {
         self.id
     }
 
-    pub fn set_app(&mut self, mid: Mid, index: usize) -> Result<(), String> {
-        if let Some((mid_existing, index_existing)) = self.app {
-            if mid_existing != mid {
-                return Err(format!("App mid changed {} != {}", mid, mid_existing,));
-            }
-            if index_existing != index {
-                return Err(format!("App index changed {} != {}", index, index_existing,));
-            }
-        } else {
-            self.app = Some((mid, index));
-        }
-        Ok(())
+    pub fn set_app(&mut self, app: Application) {
+        assert!(self.app.is_none());
+        self.app = Some(app);
     }
 
-    pub fn app(&self) -> &Option<(Mid, usize)> {
-        &self.app
+    pub fn app(&self) -> Option<&Application> {
+        self.app.as_ref()
+    }
+
+    pub fn app_rejected(&self) -> bool {
+        self.app.is_some_and(|app| app.rejected)
+    }
+
+    pub fn warn_app_reenable(&mut self) {
+        if self.warned_app_reenable {
+            return;
+        }
+        warn!("Ignoring SDP attempt to enable a rejected application section");
+        self.warned_app_reenable = true;
     }
 
     pub fn set_keying_material(
@@ -1371,16 +1379,7 @@ impl Session {
     }
 
     pub fn has_mid(&self, mid: Mid) -> bool {
-        self.medias.iter().any(|m| m.mid() == mid)
-            || self.rejected_app_index(mid).is_some()
-            || self.app.is_some_and(|(app_mid, _)| app_mid == mid)
-    }
-
-    pub fn rejected_app_index(&self, mid: Mid) -> Option<usize> {
-        self.rejected_apps
-            .iter()
-            .find(|app| app.mid() == mid)
-            .map(Media::index)
+        self.medias.iter().any(|m| m.mid() == mid) || self.app.is_some_and(|app| app.mid == mid)
     }
 
     fn regular_feedback_at(&self) -> Option<Instant> {
@@ -1452,7 +1451,7 @@ impl Session {
 
     #[allow(dead_code)]
     pub fn line_count(&self) -> usize {
-        self.medias.len() + self.rejected_apps.len() + usize::from(self.app.is_some())
+        self.medias.len() + usize::from(self.app.is_some())
     }
 
     pub fn add_media(&mut self, media: Media) {

@@ -114,16 +114,6 @@ impl Sdp {
         candidates.into_iter()
     }
 
-    /// Get the `a=sctp-init` value from the application m-line, if present.
-    ///
-    /// Returns the base64-encoded SCTP INIT value.
-    pub(crate) fn sctp_init(&self) -> Option<&str> {
-        self.media_lines
-            .iter()
-            .find(|m| m.typ.is_channel())
-            .and_then(|m| m.sctp_init())
-    }
-
     pub(crate) fn setup(&self) -> Option<Setup> {
         self.transport_media()
             .find_map(MediaLine::setup)

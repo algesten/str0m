@@ -1590,6 +1590,10 @@ impl Rtc {
         sctp_init_data: Option<SctpInitData>,
         remote_max_message_size: Option<u32>,
     ) -> Result<(), RtcError> {
+        if self.session.app_rejected() {
+            return Ok(());
+        }
+
         // If we got an m=application line, ensure we have negotiated the
         // SCTP association with the other side.
         if self.sctp.is_inited() {

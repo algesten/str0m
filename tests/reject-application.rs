@@ -78,5 +78,14 @@ fn rejected_application_in_offer_stays_rejected() -> Result<(), RtcError> {
         assert!(r.rtc.media(app_mid.as_str().into()).is_none());
     }
 
+    let new_app = enabled_offer.replace(&app_mid, "other_app");
+    let offer = SdpOffer::from_sdp_string(&new_app).unwrap();
+    let result = r.rtc.sdp_api().accept_offer(offer);
+    assert!(matches!(result, Err(RtcError::RemoteSdp(_))));
+
+    let mut change = r.rtc.sdp_api();
+    change.add_channel("still disabled".into());
+    assert!(change.apply().is_none());
+
     Ok(())
 }
