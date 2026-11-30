@@ -2,17 +2,27 @@
 
 Order constants, types, functions, and other declarations depth-first by first
 mention, starting with the entry point. When adding a declaration to existing
-code, place it where it belongs in that order.
+code, place it where it belongs in that order. Follow each helper's own
+references before moving to the next sibling. Visit shared or recursive
+helpers only once, at first mention.
 
 # Control flow
 
 Keep nesting shallow. Prefer early returns for guard conditions and `let ... else`
 when a failed pattern match should exit the current path. Extract a distinct
 step into a small helper function when doing so simplifies a nested block.
+Prefer a guard or helper that keeps existing code at its current indentation.
+Preserve any work that must still run after the conditional.
+
+Keep the whole `let PATTERN = value else {` header on one line. If the
+expression would wrap, assign it to a local binding immediately before the
+guard and match on that binding.
 
 When an `if` condition would wrap across lines, extract its predicates into
-descriptive local `let` bindings so the condition fits on one line. Also use
-local bindings when naming an intermediate value makes its purpose clearer.
+descriptive local `let` bindings immediately before the branch so the condition
+fits on one line. Preserve evaluation order and short-circuiting when a later
+operand has side effects or depends on an earlier guard. Also use local
+bindings when naming an intermediate value makes its purpose clearer.
 
 # Changelog entries
 
