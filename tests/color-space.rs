@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::media::{Direction, MediaKind};
 use str0m::rtp::{Chromaticity, Extension, HdrMetadata, VideoColorSpace};
@@ -8,11 +9,13 @@ use str0m::{Event, Rtc, RtcError};
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 fn color_space_with_and_without_hdr() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(
         Peer::Left.span(),
         Rtc::builder()
@@ -95,7 +98,7 @@ fn no_mixed_extension_headers_without_sdp_negotiation() -> Result<(), RtcError> 
 
     init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(
         Peer::Left.span(),
         Rtc::builder()

@@ -2,7 +2,8 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::{self};
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
+
+use jiff::Timestamp;
 
 use crate::config_mod::RtcpReportIntervals;
 use crate::format::CodecConfig;
@@ -16,7 +17,7 @@ use crate::rtp_::{Bitrate, Pt};
 use crate::rtp_::{DlrrItem, Rtcp, RtcpFb, RtpHeader};
 use crate::rtp_::{MediaTime, SenderInfo};
 use crate::rtp_::{Mid, Rid, SeqNo};
-use crate::util::already_happened;
+use crate::util::TimestampExt;
 
 pub use self::receive::StreamRx;
 pub use self::send::{RtpWrite, StreamTx, StreamTxQueueInfo};
@@ -64,7 +65,7 @@ pub struct RtpPacket {
     /// This timestamp has nothing to do with RTP itself. For outgoing packets, this is when
     /// the packet was first handed over to str0m and enqueued in the outgoing send buffers.
     /// For incoming packets it's the time we received the network packet.
-    pub timestamp: Instant,
+    pub timestamp: Timestamp,
 
     /// Sender information from the most recent Sender Report(SR).
     ///
@@ -112,7 +113,7 @@ impl RtpPacket {
             vp8_patch: None,
             nackable: false,
             last_sender_info: None,
-            timestamp: already_happened(),
+            timestamp: Timestamp::MIN,
         }
     }
 }
@@ -131,7 +132,7 @@ pub(crate) struct Streams {
     rx_lookup: HashMap<Ssrc, RxLookup>,
 
     /// Time we last cleaned up unused entries from source_keys_rx.
-    last_rx_lookup_cleanup: Instant,
+    last_rx_lookup_cleanup: Timestamp,
 
     /// All outgoing encoded streams.
     streams_tx: HashMap<Ssrc, StreamTx>,
@@ -156,6 +157,7 @@ pub(crate) struct Streams {
     /// hard cap when selecting RTX cache entries for spurious padding.
     mtu_warn: usize,
     pause_threshold: Duration,
+    already_happened: Timestamp,
 }
 
 /// Delay between cleaning up the RxLookup.
@@ -168,23 +170,33 @@ const RX_LOOKUP_EXPIRY: Duration = Duration::from_millis(30_000);
 struct RxLookup {
     mid: Mid,
     main: Ssrc,
-    last_used: Instant,
+    last_used: Timestamp,
 }
 
 impl Streams {
-    pub(crate) fn new(enable_stats: bool, mtu_warn: usize, pause_threshold: Duration) -> Self {
+    pub(crate) fn new(
+        enable_stats: bool,
+        mtu_warn: usize,
+        pause_threshold: Duration,
+        start: Timestamp,
+    ) -> Self {
+        // Reports are first due one interval after this, which is an hour before `start`.
+        let already_happened = start
+            .checked_sub(Duration::from_secs(3600))
+            .unwrap_or(Timestamp::MIN);
         Self {
             streams_rx: Default::default(),
             rx_lookup: Default::default(),
-            last_rx_lookup_cleanup: already_happened(),
+            last_rx_lookup_cleanup: Timestamp::MIN,
             streams_tx: Default::default(),
-            probe_tx: StreamTx::new_probe(mtu_warn),
+            probe_tx: StreamTx::new_probe(mtu_warn, already_happened),
             probe_media: None,
             default_ssrc_tx: 0.into(), // this will be changed
             mids_to_report: Vec::with_capacity(10),
             enable_stats,
             mtu_warn,
             pause_threshold,
+            already_happened,
         }
     }
 
@@ -306,10 +318,15 @@ impl Streams {
         midrid: MidRid,
         suppress_nack: bool,
     ) -> &mut StreamRx {
-        let stream = self
-            .streams_rx
-            .entry(ssrc)
-            .or_insert_with(|| StreamRx::new(ssrc, midrid, suppress_nack, self.pause_threshold));
+        let stream = self.streams_rx.entry(ssrc).or_insert_with(|| {
+            StreamRx::new(
+                ssrc,
+                midrid,
+                suppress_nack,
+                self.pause_threshold,
+                self.already_happened,
+            )
+        });
 
         if let Some(rtx) = rtx {
             stream.maybe_reset_rtx(rtx);
@@ -333,9 +350,16 @@ impl Streams {
         rtx: Option<Ssrc>,
         midrid: MidRid,
     ) -> &mut StreamTx {
-        self.streams_tx
-            .entry(ssrc)
-            .or_insert_with(|| StreamTx::new(ssrc, rtx, midrid, self.enable_stats, self.mtu_warn))
+        self.streams_tx.entry(ssrc).or_insert_with(|| {
+            StreamTx::new(
+                ssrc,
+                rtx,
+                midrid,
+                self.enable_stats,
+                self.mtu_warn,
+                self.already_happened,
+            )
+        })
     }
 
     pub fn remove_stream_tx(&mut self, ssrc: Ssrc) -> bool {
@@ -366,7 +390,7 @@ impl Streams {
     /// Lookup the "main" SSRC and mid for a given SSRC(main or RTX).
     pub(crate) fn mid_ssrc_rx_by_ssrc_or_rtx(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         ssrc: Ssrc,
     ) -> Option<(Mid, Ssrc)> {
         // A direct hit on SSRC is to prefer. The idea is that mid/rid are only sent
@@ -396,7 +420,7 @@ impl Streams {
         None
     }
 
-    pub(crate) fn regular_feedback_at(&self, i: RtcpReportIntervals) -> Option<Instant> {
+    pub(crate) fn regular_feedback_at(&self, i: RtcpReportIntervals) -> Option<Timestamp> {
         let r = self
             .streams_rx
             .values()
@@ -406,21 +430,21 @@ impl Streams {
         r.chain(s).min()
     }
 
-    pub(crate) fn paused_at(&self) -> Option<Instant> {
+    pub(crate) fn paused_at(&self) -> Option<Timestamp> {
         self.streams_rx.values().find_map(|s| s.paused_at())
     }
 
-    pub(crate) fn send_stream(&self) -> Option<Instant> {
+    pub(crate) fn send_stream(&self) -> Option<Timestamp> {
         if self.streams_tx.values().any(|s| s.need_timeout()) {
-            Some(already_happened())
+            Some(Timestamp::MIN)
         } else {
             None
         }
     }
 
-    pub(crate) fn pending_request(&self) -> Option<Instant> {
+    pub(crate) fn pending_request(&self) -> Option<Timestamp> {
         if self.streams_rx.values().any(|s| s.has_pending_request()) {
-            Some(already_happened())
+            Some(Timestamp::MIN)
         } else {
             None
         }
@@ -428,7 +452,7 @@ impl Streams {
 
     pub(crate) fn handle_timeout(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         sender_ssrc: Ssrc,
         do_nack: bool,
         medias: &[Media],
@@ -485,7 +509,7 @@ impl Streams {
 
         if now > self.rx_lookup_at() {
             self.rx_lookup
-                .retain(|_, l| now - l.last_used <= RX_LOOKUP_EXPIRY);
+                .retain(|_, l| now.saturating_duration_since(l.last_used) <= RX_LOOKUP_EXPIRY);
             self.last_rx_lookup_cleanup = now;
         }
     }
@@ -532,7 +556,7 @@ impl Streams {
         self.streams_tx.contains_key(&ssrc)
     }
 
-    pub(crate) fn handle_dlrr(&mut self, now: Instant, dlrr: DlrrItem) {
+    pub(crate) fn handle_dlrr(&mut self, now: Timestamp, dlrr: DlrrItem) {
         let is_default_ssrc = !self.default_ssrc_tx.is_probe() && dlrr.ssrc == self.default_ssrc_tx;
         if !is_default_ssrc && !self.has_stream_tx(dlrr.ssrc) {
             trace!("Ignoring DLRR for unknown local SSRC: {}", dlrr.ssrc);
@@ -636,7 +660,7 @@ impl Streams {
 
     pub(crate) fn send_queue_states(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         mut can_probe: impl FnMut(Mid, Pt) -> bool,
     ) -> impl Iterator<Item = QueueState> {
         // Snapshot each stream once, preferring media/RTX padding over the
@@ -765,7 +789,7 @@ impl Streams {
         self.streams_rx.values().any(|s| s.nack_enabled())
     }
 
-    fn rx_lookup_at(&self) -> Instant {
+    fn rx_lookup_at(&self) -> Timestamp {
         self.last_rx_lookup_cleanup + RX_LOOKUP_CLEANUP_INTERVAL
     }
 }

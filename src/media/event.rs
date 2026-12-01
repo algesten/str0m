@@ -1,7 +1,8 @@
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::time::Instant;
+
+use jiff::Timestamp;
 
 use crate::packet::MediaKind;
 use crate::rtp_::{Direction, ExtensionValues, MediaTime, Mid, Pt, Rid, SenderInfo, SeqNo, Ssrc};
@@ -244,7 +245,7 @@ pub struct MediaData {
     /// that caused this MediaData.
     ///
     /// In simple SFU setups this can be used as wallclock for [`Writer::write`][crate::media::Writer].
-    pub network_time: Instant,
+    pub network_time: Timestamp,
 
     /// The (RTP) sequence numbers that made up this data.
     pub seq_range: RangeInclusive<SeqNo>,
@@ -353,7 +354,7 @@ pub struct SenderFeedback {
     pub rid: Option<Rid>,
 
     /// When the RTCP packet containing the included [`SenderInfo`] was received.
-    pub received_at: Instant,
+    pub received_at: Timestamp,
 
     /// Information about the sender of this report.
     pub sender_info: SenderInfo,

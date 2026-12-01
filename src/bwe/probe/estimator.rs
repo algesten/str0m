@@ -1,11 +1,13 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::super::macros::log_probe_bitrate_estimate;
 use super::ProbeClusterConfig;
 use crate::rtp_::{Bitrate, DataSize, TwccClusterId, TwccSendRecord};
-use crate::util::not_happening;
+use crate::util::TimestampExt;
 
 /// Minimum ratio of packets we need to receive for a valid probe (80%).
 const MIN_RECEIVED_PROBES_RATIO: f64 = 0.80;
@@ -61,22 +63,22 @@ struct ProbeEstimatorState {
     config: ProbeClusterConfig,
 
     /// When this probe was created.
-    created_at: Instant,
+    created_at: Timestamp,
 
     /// When to erase this cluster's state (cluster history expiry).
-    finalize_at: Instant,
+    finalize_at: Timestamp,
 
     /// First (earliest) send time among packets included in this probe.
-    first_send_time: Option<Instant>,
+    first_send_time: Option<Timestamp>,
     /// Last (latest) send time among packets included in this probe.
-    last_send_time: Option<Instant>,
+    last_send_time: Option<Timestamp>,
     /// Size of the packet with the last send time (excluded from send-rate calculation).
     size_last_send: DataSize,
 
     /// First (earliest) receive time among packets included in this probe.
-    first_recv_time: Option<Instant>,
+    first_recv_time: Option<Timestamp>,
     /// Last (latest) receive time among packets included in this probe.
-    last_recv_time: Option<Instant>,
+    last_recv_time: Option<Timestamp>,
     /// Size of the packet with the first receive time (excluded from receive-rate calculation).
     size_first_receive: DataSize,
 
@@ -99,7 +101,7 @@ impl ProbeEstimator {
     /// Resets all accumulated state and begins watching for packets with the
     /// given cluster ID. Returns `true` if the probe was started, `false` if
     /// it was rejected due to too many active probes.
-    pub fn probe_start(&mut self, config: ProbeClusterConfig, now: Instant) -> bool {
+    pub fn probe_start(&mut self, config: ProbeClusterConfig, now: Timestamp) -> bool {
         // Under normal operation, we expect at most 2-4 active probes:
         // - Initial exponential probing: 2 probes (3×, 6×)
         // - Further probing: 1-2 additional probes
@@ -182,7 +184,7 @@ impl ProbeEstimator {
     /// The probe will continue collecting feedback during a cluster history
     /// period after the probe is finished. This period must be shorter than
     /// the time between probe clusters to avoid overlap.
-    pub fn end_probe(&mut self, now: Instant, cluster_id: TwccClusterId) {
+    pub fn end_probe(&mut self, now: Timestamp, cluster_id: TwccClusterId) {
         let maybe_state = self
             .states
             .iter_mut()
@@ -195,16 +197,16 @@ impl ProbeEstimator {
         state.end_probe(now);
     }
 
-    pub fn poll_timeout(&self) -> Instant {
+    pub fn poll_timeout(&self) -> Timestamp {
         self.states
             .iter()
             .map(|s| s.finalize_at)
             .min()
-            .unwrap_or(not_happening())
+            .unwrap_or(Timestamp::MAX)
     }
 
     /// Finalize probes that are ready.
-    pub fn handle_timeout(&mut self, now: Instant) {
+    pub fn handle_timeout(&mut self, now: Timestamp) {
         self.states.retain(|s| {
             let do_keep = now < s.finalize_at;
             if do_keep {
@@ -232,11 +234,11 @@ impl ProbeEstimator {
 }
 
 impl ProbeEstimatorState {
-    pub fn new(config: ProbeClusterConfig, now: Instant) -> Self {
+    pub fn new(config: ProbeClusterConfig, now: Timestamp) -> Self {
         Self {
             config,
             created_at: now,
-            finalize_at: not_happening(),
+            finalize_at: Timestamp::MAX,
             first_send_time: None,
             last_send_time: None,
             size_last_send: DataSize::ZERO,
@@ -395,7 +397,7 @@ impl ProbeEstimatorState {
         ProbeResult::Estimate(estimate)
     }
 
-    fn end_probe(&mut self, now: Instant) {
+    fn end_probe(&mut self, now: Timestamp) {
         self.finalize_at = now + Duration::from_secs(1);
     }
 }
@@ -471,22 +473,24 @@ mod test {
     use crate::bwe_::probe::ProbeKind;
     use crate::rtp_::{TwccPacketId, TwccSeq};
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn probe_estimator_starts_with_no_active_probe() {
         let estimator = ProbeEstimator::new();
-        assert_eq!(estimator.poll_timeout(), not_happening());
+        assert_eq!(estimator.poll_timeout(), Timestamp::MAX);
     }
 
     #[test]
     fn probe_estimator_lifecycle() {
         let mut estimator = ProbeEstimator::new();
-        let now = Instant::now();
+        let now = T0;
 
         // Start probe
         let config = ProbeClusterConfig::new(1.into(), Bitrate::mbps(2), ProbeKind::Initial);
         assert!(estimator.probe_start(config, now));
         assert!(estimator.states.len() == 1, "Should have one active probe");
-        assert_eq!(estimator.poll_timeout(), not_happening());
+        assert_eq!(estimator.poll_timeout(), Timestamp::MAX);
 
         // End probe with 1 second cluster history retention
         estimator.end_probe(now, config.cluster());
@@ -494,13 +498,13 @@ mod test {
         assert!(
             timeout > now && timeout <= now + Duration::from_secs(1),
             "Expected timeout between now and now+1s, got: {:?}",
-            timeout.duration_since(now)
+            timeout.saturating_duration_since(now)
         );
 
         // Handle timeout clears expired probes
         estimator.handle_timeout(now + Duration::from_secs(1));
         assert!(estimator.states.is_empty(), "All probes should be cleared");
-        assert_eq!(estimator.poll_timeout(), not_happening());
+        assert_eq!(estimator.poll_timeout(), Timestamp::MAX);
     }
 
     #[test]
@@ -509,7 +513,7 @@ mod test {
         let cluster: TwccClusterId = 7.into();
         let config = ProbeClusterConfig::new(cluster, Bitrate::mbps(2), ProbeKind::Initial);
 
-        let base = Instant::now();
+        let base = T0;
         let received = (0..5).map(|i| {
             let seq: TwccSeq = (1000 + i).into();
             let pid = TwccPacketId::with_cluster(seq, cluster);
@@ -568,7 +572,7 @@ mod test {
         let cluster: TwccClusterId = 9.into();
         let config = ProbeClusterConfig::new(cluster, Bitrate::mbps(2), ProbeKind::Initial);
 
-        let base = Instant::now();
+        let base = T0;
         // Make send times span 200ms, but receive times span only 1ms.
         // This yields receive_rate >> send_rate. WebRTC would reject this via ratio check.
         let records: Vec<_> = (0..5)
@@ -601,7 +605,7 @@ mod test {
         let cluster: TwccClusterId = 10.into();
         let config = ProbeClusterConfig::new(cluster, Bitrate::mbps(2), ProbeKind::Initial);
 
-        let base = Instant::now();
+        let base = T0;
         // All packets have the same send time -> send_interval == 0.
         let records: Vec<_> = (0..5)
             .map(|i| {
@@ -630,7 +634,7 @@ mod test {
     #[test]
     fn stale_probes_cleaned_up_at_capacity() {
         let mut estimator = ProbeEstimator::new();
-        let base = Instant::now();
+        let base = T0;
 
         // Fill up to MAX_ACTIVE_PROBES with probes created at `base`
         for i in 0..MAX_ACTIVE_PROBES {
@@ -665,7 +669,7 @@ mod test {
     #[test]
     fn non_stale_probes_preserved_during_cleanup() {
         let mut estimator = ProbeEstimator::new();
-        let base = Instant::now();
+        let base = T0;
 
         // Add some old probes
         for i in 0..15 {

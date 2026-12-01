@@ -1,7 +1,7 @@
 //! Tests for RTP sequence number and timing edge cases.
 
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::Instant;
 
 use str0m::media::{Direction, MediaKind};
 use str0m::rtp::{RtpWrite, Ssrc};
@@ -11,6 +11,8 @@ mod common;
 use common::{Peer, TestRtc, init_log, negotiate, progress};
 use common::{connect_l_r_with_rtc, init_crypto_default};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 /// Test handling of packets crossing the u16 sequence number boundary (65535 -> 0).
 #[test]
 fn rtp_sequence_number_near_boundary() -> Result<(), RtcError> {
@@ -18,7 +20,7 @@ fn rtp_sequence_number_near_boundary() -> Result<(), RtcError> {
     init_crypto_default();
 
     // Use RTP mode to control sequence numbers directly
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     let rtc2 = Rtc::builder().build(now);
 
@@ -132,7 +134,7 @@ fn rtp_reordering_buffer_audio() -> Result<(), RtcError> {
     init_crypto_default();
 
     // Sender uses RTP mode to control sequence numbers
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     // Receiver has reordering buffer enabled (default is 15 for audio)
     let rtc2 = Rtc::builder().set_reordering_size_audio(15).build(now);
@@ -232,7 +234,7 @@ fn rtp_reordering_buffer_video() -> Result<(), RtcError> {
     init_crypto_default();
 
     // Sender uses RTP mode to control sequence numbers
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     // Receiver has reordering buffer for video
     let rtc2 = Rtc::builder().set_reordering_size_video(30).build(now);
@@ -322,7 +324,7 @@ fn rtp_reordering_buffer_custom_size() -> Result<(), RtcError> {
     init_crypto_default();
 
     // Sender uses RTP mode
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     // Receiver has small reordering buffer (5 packets)
     let rtc2 = Rtc::builder().set_reordering_size_audio(5).build(now);
@@ -462,7 +464,7 @@ fn rtp_reordering_buffer_large() -> Result<(), RtcError> {
     init_crypto_default();
 
     // Sender uses RTP mode
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     // Receiver has large reordering buffer (50 packets)
     let rtc2 = Rtc::builder().set_reordering_size_audio(50).build(now);

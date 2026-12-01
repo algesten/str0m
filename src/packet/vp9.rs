@@ -833,6 +833,8 @@ impl Vp9Depacketizer {
 mod test {
     use super::*;
 
+    const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
+
     #[test]
     #[allow(clippy::erasing_op, clippy::identity_op)]
     fn test_vp9_packet_unmarshal() -> Result<(), PacketError> {
@@ -1488,11 +1490,10 @@ mod test {
     fn assert_every_frame_emitted(frames: impl IntoIterator<Item = Vec<Vec<u8>>>) {
         use crate::packet::{CodecDepacketizer, DepacketizingBuffer, RtpMeta};
         use crate::rtp_::{MediaTime, RtpHeader};
-        use std::time::Instant;
 
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp9(Vp9Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let mut seq = 0_u64;
 
         for (frame, packets) in frames.into_iter().enumerate() {

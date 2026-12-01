@@ -125,6 +125,8 @@ pub use str0m_proto::{Protocol, Sha1HmacProvider};
 
 #[cfg(test)]
 pub(crate) mod test {
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     use crate::agent::IceAgentStats;
     use crate::stun::{StunMessage, StunPacket};
     use crate::*;
@@ -135,7 +137,9 @@ pub(crate) mod test {
     use std::net::IpAddr;
     use std::net::SocketAddr;
     use std::ops::{Deref, DerefMut};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    use jiff::Timestamp;
 
     use tracing::Span;
     use tracing_subscriber::util::SubscriberInitExt;
@@ -347,10 +351,10 @@ pub(crate) mod test {
     }
 
     // str0m performs calculations on `now` internally
-    // To ensure that these never panic, we run a happy-path of `host-host` that uses a very early `Instant`.
+    // To ensure that these never panic, we run a happy-path of `host-host` that uses a very early `Timestamp`.
     #[test]
     pub fn happy_path_very_early_timestamp() {
-        let early_now = find_earliest_now();
+        let early_now = Timestamp::MIN;
 
         let mut a1 = TestAgent::new(info_span!("L"));
         a1.time = early_now;
@@ -404,7 +408,7 @@ pub(crate) mod test {
         assert!(a1.poll_transmit().is_none());
 
         a1.handle_packet(
-            Instant::now(),
+            T0,
             StunPacket {
                 proto: Protocol::Udp,
                 source: sock("2.2.2.2:1000"),
@@ -469,8 +473,8 @@ pub(crate) mod test {
             progress(&mut a1, &mut a2);
         }
 
-        assert!(a1.time.duration_since(a1_time) < a1.ice_timeout());
-        assert!(a2.time.duration_since(a2_time) < a2.ice_timeout());
+        assert!(a1.time < a1_time + a1.ice_timeout());
+        assert!(a2.time < a2_time + a2.ice_timeout());
     }
 
     #[test]
@@ -590,7 +594,7 @@ pub(crate) mod test {
             progress(&mut a1, &mut a2);
         }
 
-        assert!(a1.time - a1.start_time > Duration::from_secs(8));
+        assert!(a1.time > a1.start_time + Duration::from_secs(8));
 
         assert_eq!(
             a1.stats(),
@@ -1297,19 +1301,19 @@ pub(crate) mod test {
     }
 
     pub struct TestAgent {
-        pub start_time: Instant,
+        pub start_time: Timestamp,
         pub agent: IceAgent,
         pub span: Span,
         pub events: Vec<(Duration, IceAgentEvent)>,
         pub progress_count: u64,
-        pub time: Instant,
+        pub time: Timestamp,
         pub drop_sent_packets: bool,
         pub nat: Option<Nat>,
     }
 
     impl TestAgent {
         pub fn new(span: Span) -> Self {
-            let now = Instant::now();
+            let now = T0;
             TestAgent {
                 start_time: now,
                 agent: IceAgent::new(IceCreds::new()),
@@ -1487,7 +1491,8 @@ pub(crate) mod test {
                     f.agent.set_remote_credentials(v.clone())
                 }
             });
-            t.events.push((time - t.start_time, v));
+            t.events
+                .push((time.duration_since(t.start_time).unsigned_abs(), v));
         }
     }
 
@@ -1512,7 +1517,8 @@ pub(crate) mod test {
                     from.agent.set_remote_credentials(v.clone())
                 }
             });
-            to.events.push((time - to.start_time, v));
+            to.events
+                .push((time.duration_since(to.start_time).unsigned_abs(), v));
         }
     }
 
@@ -1551,28 +1557,6 @@ pub(crate) mod test {
         fn deref_mut(&mut self) -> &mut Self::Target {
             &mut self.agent
         }
-    }
-
-    /// Performs a binary search for the earliest possible `Instant`.
-    fn find_earliest_now() -> Instant {
-        const ONE_YEAR: Duration = Duration::from_secs(60 * 60 * 24 * 365);
-
-        let mut now = Instant::now();
-        let mut step = ONE_YEAR;
-
-        while step > Duration::from_secs(1) {
-            match now.checked_sub(step) {
-                Some(earlier) => {
-                    now = earlier;
-                    step *= 2; // Increase step-count to accelerate finding the earliest possible `Instant`.
-                }
-                None => {
-                    step /= 2; // Decrease step-count to narrow down on the earliest possible `Instant`.
-                }
-            }
-        }
-
-        now
     }
 
     pub fn sock(s: impl Into<String>) -> SocketAddr {

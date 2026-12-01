@@ -5,7 +5,9 @@ use std::io::ErrorKind;
 use std::net::UdpSocket;
 use std::process;
 use std::thread;
-use std::time::Instant;
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use rouille::Server;
 use rouille::{Request, Response};
@@ -63,7 +65,7 @@ fn web_request(request: &Request) -> Response {
     let offer: SdpOffer = serde_json::from_reader(&mut data).expect("serialized offer");
     let mut rtc = RtcConfig::new()
         // .set_ice_lite(true)
-        .build(Instant::now());
+        .build(Timestamp::now());
 
     let addr = util::select_host_address();
 
@@ -115,11 +117,12 @@ fn run(mut rtc: Rtc, socket: UdpSocket) -> Result<(), RtcError> {
             }
         };
 
-        let timeout = timeout - Instant::now();
+        let timeout = timeout.duration_since(Timestamp::now());
+        let timeout = Duration::try_from(timeout).unwrap_or_default();
 
         // socket.set_read_timeout(Some(0)) is not ok
         if timeout.is_zero() {
-            rtc.handle_input(Input::Timeout(Instant::now()))?;
+            rtc.handle_input(Input::Timeout(Timestamp::now()))?;
             continue;
         }
 
@@ -130,7 +133,7 @@ fn run(mut rtc: Rtc, socket: UdpSocket) -> Result<(), RtcError> {
             Ok((n, source)) => {
                 buf.truncate(n);
                 Input::Receive(
-                    Instant::now(),
+                    Timestamp::now(),
                     Receive {
                         proto: Protocol::Udp,
                         source,
@@ -142,7 +145,7 @@ fn run(mut rtc: Rtc, socket: UdpSocket) -> Result<(), RtcError> {
 
             Err(e) => match e.kind() {
                 // Expected error for set_read_timeout(). One for windows, one for the rest.
-                ErrorKind::WouldBlock | ErrorKind::TimedOut => Input::Timeout(Instant::now()),
+                ErrorKind::WouldBlock | ErrorKind::TimedOut => Input::Timeout(Timestamp::now()),
                 _ => return Err(e.into()),
             },
         };

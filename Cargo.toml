@@ -58,6 +58,7 @@ arrayvec = "0.7.6"
 serde = { version = "1.0.152", features = ["derive"] }
 dimpl = { version = "0.9.0", default-features = false }
 drv = { version = "0.4.3" }
+jiff = { version = "1", default-features = false, features = ["std"] }
 time = "0.3.47"
 base64ct = "1"
 
@@ -130,6 +131,7 @@ drv = ["dep:drv"]
 
 [dependencies]
 tracing.workspace = true
+jiff.workspace = true
 fastrand.workspace = true
 sctp-proto.workspace = true
 combine.workspace = true

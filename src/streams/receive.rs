@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::config_mod::RtcpReportIntervals;
 use crate::media::KeyframeRequestKind;
@@ -14,8 +16,8 @@ use crate::rtp_::{ReportBlock, ReportList, Rid, Rrtr, Rtcp};
 use crate::rtp_::{RtcpFb, RtpHeader, SenderInfo, SeqNo};
 use crate::rtp_::{SdesType, Ssrc};
 use crate::stats::{MediaIngressStats, RemoteEgressStats, StatsSnapshot};
-use crate::util::{InstantExt, SystemTimeExt};
-use crate::util::{already_happened, calculate_rtt};
+use crate::util::calculate_rtt;
+use crate::util::{SystemTimeExt, TimestampExt};
 
 use super::RtpPacket;
 use super::StreamPaused;
@@ -59,7 +61,7 @@ pub struct StreamRx {
     suppress_nack: bool,
 
     /// Timestamp when we got some indication of remote using this stream.
-    last_used: Instant,
+    last_used: Timestamp,
 
     /// Last seen pt and clock_rate in
     last_clock_rate: Option<(Pt, Frequency)>,
@@ -98,7 +100,10 @@ pub struct StreamRx {
     fir_seq_no: u8,
 
     /// Last time we produced regular feedback RR.
-    last_receiver_report: Instant,
+    last_receiver_report: Timestamp,
+
+    /// One hour before the `Rtc` start, the initial time of the last receiver report.
+    already_happened: Timestamp,
 
     /// Statistics of incoming data.
     stats: StreamRxStats,
@@ -106,7 +111,7 @@ pub struct StreamRx {
     /// When we need to evaluate the paused state.
     ///
     /// now + pause_threshold
-    check_paused_at: Option<Instant>,
+    check_paused_at: Option<Timestamp>,
 
     /// Whether we consider this StreamRx paused.
     ///
@@ -125,7 +130,7 @@ pub struct StreamRx {
 #[derive(Debug)]
 pub(crate) struct LastSenderInfo {
     /// When this SenderInfo was received.
-    received_at: Instant,
+    received_at: Timestamp,
     /// The sender info itself.
     info: SenderInfo,
     /// Whether we have emitted it yet via `poll_sender_info`
@@ -159,6 +164,7 @@ impl StreamRx {
         midrid: MidRid,
         suppress_nack: bool,
         pause_threshold: Duration,
+        already_happened: Timestamp,
     ) -> Self {
         debug!("Create StreamRx for SSRC: {}", ssrc);
 
@@ -169,7 +175,7 @@ impl StreamRx {
             midrid,
             cname: None,
             suppress_nack,
-            last_used: already_happened(),
+            last_used: Timestamp::MIN,
             last_clock_rate: None,
             sender_info: None,
             reset_roc: None,
@@ -180,12 +186,13 @@ impl StreamRx {
             pending_request_keyframe: None,
             pending_request_remb: None,
             fir_seq_no: 0,
-            last_receiver_report: already_happened(),
+            last_receiver_report: already_happened,
             stats: StreamRxStats::default(),
             check_paused_at: None,
             paused: true,
             need_paused_event: false,
             pause_threshold,
+            already_happened,
         }
     }
 
@@ -261,11 +268,11 @@ impl StreamRx {
         self.rtx.is_none() // this is maybe not correct, but it's all we got.
     }
 
-    pub(crate) fn receiver_report_at(&self, intervals: RtcpReportIntervals) -> Instant {
+    pub(crate) fn receiver_report_at(&self, intervals: RtcpReportIntervals) -> Timestamp {
         self.last_receiver_report + intervals.for_audio(self.is_audio())
     }
 
-    pub(crate) fn handle_rtcp(&mut self, now: Instant, fb: RtcpFb) {
+    pub(crate) fn handle_rtcp(&mut self, now: Timestamp, fb: RtcpFb) {
         use RtcpFb::*;
         match fb {
             SenderInfo(v) => {
@@ -301,7 +308,7 @@ impl StreamRx {
         }
     }
 
-    fn set_sender_info(&mut self, now: Instant, mut info: SenderInfo) {
+    fn set_sender_info(&mut self, now: Timestamp, mut info: SenderInfo) {
         // Extend the incoming time given our knowledge of last time.
         let extended = {
             let prev = self
@@ -329,13 +336,13 @@ impl StreamRx {
         });
     }
 
-    fn set_dlrr_item(&mut self, now: Instant, dlrr: DlrrItem) {
+    fn set_dlrr_item(&mut self, now: Timestamp, dlrr: DlrrItem) {
         let ntp_time = now.to_ntp_duration();
         let rtt = calculate_rtt(ntp_time, dlrr.last_rr_delay, dlrr.last_rr_time);
         self.stats.rtt = rtt;
     }
 
-    pub(crate) fn paused_at(&self) -> Option<Instant> {
+    pub(crate) fn paused_at(&self) -> Option<Timestamp> {
         self.check_paused_at
     }
 
@@ -343,7 +350,7 @@ impl StreamRx {
         self.pending_request_keyframe.is_some() || self.pending_request_remb.is_some()
     }
 
-    pub(crate) fn handle_timeout(&mut self, now: Instant) {
+    pub(crate) fn handle_timeout(&mut self, now: Timestamp) {
         // No scheduled paused check?
         if self.check_paused_at.is_none() {
             return;
@@ -510,7 +517,7 @@ impl StreamRx {
 
     pub(crate) fn update_register(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         header: &RtpHeader,
         clock_rate: Frequency,
         is_repair: bool,
@@ -585,7 +592,7 @@ impl StreamRx {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_rtp(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         header: RtpHeader,
         payload: Arc<[u8]>,
         seq_no: SeqNo,
@@ -607,7 +614,7 @@ impl StreamRx {
     /// bytes are already counted by `handle_rtp`).
     pub(crate) fn make_rtp_packet(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         header: RtpHeader,
         payload: Arc<[u8]>,
         seq_no: SeqNo,
@@ -711,7 +718,7 @@ impl StreamRx {
         x
     }
 
-    pub(crate) fn need_rr(&self, now: Instant, intervals: RtcpReportIntervals) -> bool {
+    pub(crate) fn need_rr(&self, now: Timestamp, intervals: RtcpReportIntervals) -> bool {
         if self.ssrc.is_probe() {
             return false;
         }
@@ -721,7 +728,7 @@ impl StreamRx {
 
     pub(crate) fn create_rr_and_update(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         sender_ssrc: Ssrc,
         feedback: &mut VecDeque<Rtcp>,
     ) {
@@ -746,7 +753,7 @@ impl StreamRx {
         self.last_receiver_report = now;
     }
 
-    fn create_receiver_report(&mut self, now: Instant) -> ReceiverReport {
+    fn create_receiver_report(&mut self, now: Timestamp) -> ReceiverReport {
         let Some(mut report) = self.register.as_mut().and_then(|r| r.reception_report()) else {
             return ReceiverReport {
                 sender_ssrc: 0.into(), // set one level up
@@ -774,7 +781,7 @@ impl StreamRx {
         // from SSRC_n, the DLSR field is set to zero.
         report.last_sr_delay = if let Some(l) = self.sender_info.as_ref() {
             let t = l.received_at;
-            let delay = now - t;
+            let delay = now.saturating_duration_since(t);
             ((delay.as_micros() * 65_536) / 1_000_000) as u32
         } else {
             0
@@ -786,7 +793,7 @@ impl StreamRx {
         }
     }
 
-    fn create_extended_receiver_report(&self, now: Instant, sender_ssrc: Ssrc) -> ExtendedReport {
+    fn create_extended_receiver_report(&self, now: Timestamp, sender_ssrc: Ssrc) -> ExtendedReport {
         // we only want to report our time to measure RTT,
         // the source will answer with Dlrr feedback, allowing us to calculate RTT
         let block = ReportBlock::Rrtr(Rrtr {
@@ -801,15 +808,15 @@ impl StreamRx {
     pub(crate) fn recovery_deadline(
         &self,
         range: std::ops::Range<SeqNo>,
-        received: Instant,
-    ) -> Option<Instant> {
+        received: Timestamp,
+    ) -> Option<Timestamp> {
         if !self.suppress_nack {
             if let Some(register) = &self.register {
                 return register.recovery_deadline(range, received, self.stats.rtt);
             }
         }
         let rtt = self.stats.rtt.unwrap_or(super::register_nack::DEFAULT_RTT);
-        received.checked_add(rtt.saturating_mul(3))
+        received.checked_add(rtt.saturating_mul(3)).ok()
     }
 
     /// Whether this stream should keep its NACK timer active.
@@ -835,7 +842,7 @@ impl StreamRx {
 
     pub(crate) fn maybe_create_nack(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         sender_ssrc: Ssrc,
         feedback: &mut VecDeque<Rtcp>,
     ) -> Option<()> {
@@ -860,7 +867,7 @@ impl StreamRx {
         Some(())
     }
 
-    pub(crate) fn visit_stats(&self, snapshot: &mut StatsSnapshot, now: Instant) {
+    pub(crate) fn visit_stats(&self, snapshot: &mut StatsSnapshot, now: Timestamp) {
         if self.ssrc.is_probe() {
             return;
         }
@@ -896,7 +903,7 @@ impl StreamRx {
     }
 
     /// Poll the most recent sender info and when it was received
-    pub(crate) fn poll_sender_info(&mut self) -> Option<(SenderInfo, Instant)> {
+    pub(crate) fn poll_sender_info(&mut self) -> Option<(SenderInfo, Timestamp)> {
         let i = self.sender_info.as_mut()?;
         if i.emitted {
             return None;
@@ -944,7 +951,7 @@ impl StreamRx {
         self.last_time = None;
         self.last_clock_rate = None;
         self.sender_info = None;
-        self.last_receiver_report = already_happened();
+        self.last_receiver_report = self.already_happened;
         self.fir_seq_no = 0;
         self.pending_request_keyframe = None;
         self.pending_request_remb = None;
@@ -1013,7 +1020,7 @@ impl StreamRxStats {
         snapshot: &mut StatsSnapshot,
         midrid: MidRid,
         sender_info: Option<&LastSenderInfo>,
-        now: Instant,
+        now: Timestamp,
     ) {
         if self.bytes == 0 {
             return;
@@ -1059,14 +1066,17 @@ pub(crate) struct RegisterUpdateReceipt {
 mod tests {
     use super::*;
 
+    const T0: Timestamp = Timestamp::constant(1_700_000_000, 0);
+
     #[test]
     fn paused_timestamp_repair_moves_time_forward() {
-        let now = already_happened();
+        let now = Timestamp::MIN;
         let mut stream = StreamRx::new(
             7.into(),
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
         let previous_time = 1;
         stream.last_time = Some(MediaTime::new(previous_time, Frequency::NINETY_KHZ));
@@ -1093,12 +1103,13 @@ mod tests {
 
     /// Feed packets `(seq, rtp_time)` into a fresh stream, as received on the wire.
     fn stream_with(packets: &[(u16, u32)]) -> StreamRx {
-        let now = already_happened();
+        let now = Timestamp::MIN;
         let mut stream = StreamRx::new(
             7.into(),
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
         for (seq, ts) in packets {
             let header = RtpHeader {
@@ -1123,13 +1134,14 @@ mod tests {
 
     #[test]
     fn dlrr_for_local_ssrc_updates_receive_streams() {
-        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let mut streams =
+            crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
         for (ssrc, mid) in [(7, "video"), (8, "audio")] {
             streams.expect_stream_rx(ssrc.into(), None, MidRid(mid.into(), None), false);
         }
         let default_ssrc = streams.first_ssrc_local();
         streams.declare_stream_tx(9.into(), None, MidRid("send".into(), None));
-        let now = Instant::now();
+        let now = T0;
         let last_rr_time = ((now - Duration::from_millis(250))
             .to_system_time()
             .as_ntp_64()
@@ -1171,7 +1183,7 @@ mod tests {
         for rtt in [Duration::from_millis(20), Duration::from_millis(250)] {
             let mut stream = stream_with(&[(10, 0), (12, 1920)]);
             stream.stats.rtt = Some(rtt);
-            let now = Instant::now();
+            let now = T0;
             let mut feedback = VecDeque::new();
             assert!(
                 stream
@@ -1260,7 +1272,7 @@ mod tests {
     #[test]
     fn red_locate_seq_rejects_known_and_recovered_frames() {
         let mut stream = stream_with(&[(10, 0), (14, 3840)]);
-        let now = Instant::now();
+        let now = T0;
         let mut feedback = VecDeque::new();
         assert!(
             stream
@@ -1314,8 +1326,9 @@ mod tests {
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
-        let now = Instant::now();
+        let now = T0;
         stream.last_receiver_report = now;
 
         assert_eq!(
@@ -1348,7 +1361,7 @@ mod tests {
         let mut feedback = VecDeque::new();
         assert!(
             stream
-                .maybe_create_nack(Instant::now(), 1.into(), &mut feedback)
+                .maybe_create_nack(T0, 1.into(), &mut feedback)
                 .is_none()
         );
         assert!(feedback.is_empty());
@@ -1423,6 +1436,7 @@ mod tests {
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
         stream.maybe_reset_rtx(8.into());
         stream
@@ -1434,7 +1448,7 @@ mod tests {
         assert_eq!(extended, seq.into());
         assert!(stream.is_new_packet(true, extended));
         let receipt = stream.update_register(
-            already_happened(),
+            Timestamp::MIN,
             &header,
             Frequency::NINETY_KHZ,
             true,

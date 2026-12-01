@@ -1,5 +1,5 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::Instant;
 
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::media::{Direction, KeyframeRequestKind, MediaKind, Mid};
@@ -10,7 +10,7 @@ mod common;
 use common::{Peer, PendingPacket, TestRtc, init_crypto_default, init_log, negotiate, progress};
 
 /// L sends video to a receive-only R whose stream has NACK suppressed.
-fn setup() -> Result<(TestRtc, TestRtc, Mid, Instant), RtcError> {
+fn setup() -> Result<(TestRtc, TestRtc, Mid, Timestamp), RtcError> {
     init_log();
     init_crypto_default();
 
@@ -52,7 +52,7 @@ fn setup() -> Result<(TestRtc, TestRtc, Mid, Instant), RtcError> {
 }
 
 /// Polls without handling any input. Returns transmits and the next timeout.
-fn poll(rtc: &mut TestRtc) -> Result<(Vec<PendingPacket>, Instant), RtcError> {
+fn poll(rtc: &mut TestRtc) -> Result<(Vec<PendingPacket>, Timestamp), RtcError> {
     let mut packets = Vec::new();
 
     loop {
@@ -69,12 +69,12 @@ fn poll(rtc: &mut TestRtc) -> Result<(Vec<PendingPacket>, Instant), RtcError> {
     }
 }
 
-fn drain(rtc: &mut TestRtc, now: Instant) -> Result<(Vec<PendingPacket>, Instant), RtcError> {
+fn drain(rtc: &mut TestRtc, now: Timestamp) -> Result<(Vec<PendingPacket>, Timestamp), RtcError> {
     rtc.rtc.handle_input(Input::Timeout(now))?;
     poll(rtc)
 }
 
-fn deliver(rtc: &mut TestRtc, now: Instant, packets: Vec<PendingPacket>) -> Result<(), RtcError> {
+fn deliver(rtc: &mut TestRtc, now: Timestamp, packets: Vec<PendingPacket>) -> Result<(), RtcError> {
     for p in packets {
         let input = Input::Receive(
             now,

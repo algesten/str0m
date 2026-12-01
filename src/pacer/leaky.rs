@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::Pacer;
 use super::PaddingRequest;
@@ -11,6 +13,7 @@ use crate::bwe_::{log_pacer_media_debt, log_pacer_padding_debt};
 use crate::pacer::PacerReason;
 use crate::rtp_::{Bitrate, DataSize, MidRid, TwccClusterId};
 use crate::util::Soonest;
+use crate::util::TimestampExt;
 
 const MAX_BITRATE: Bitrate = Bitrate::gbps(10);
 const MAX_DEBT_IN_TIME: Duration = Duration::from_millis(500);
@@ -29,11 +32,11 @@ pub struct LeakyBucketPacer {
     /// The bitrate at which to send padding packets when the pacing rate isn't being achieved.
     padding_bitrate: Bitrate,
     /// The last time we refreshed media debt and potentially adjusted the bitrate.
-    last_handle_time: Option<Instant>,
+    last_handle_time: Option<Timestamp>,
     /// The last time we indicated that a packet should be sent.
-    last_emitted: Option<Instant>,
+    last_emitted: Option<Timestamp>,
     /// The next time we should send a queued packet.
-    next_poll_time: Option<(Instant, PacerReason)>,
+    next_poll_time: Option<(Timestamp, PacerReason)>,
     /// The current media debt.
     media_debt: DataSize,
     /// The current padding debt.
@@ -65,7 +68,7 @@ impl Pacer for LeakyBucketPacer {
         // bitrate will be updated on next handle_timeout().
     }
 
-    fn poll_timeout(&self) -> (Option<Instant>, Reason) {
+    fn poll_timeout(&self) -> (Option<Timestamp>, Reason) {
         let next_handle_time = self.last_handle_time.map(|lh| lh + PACING);
 
         let poll_at = self
@@ -78,7 +81,7 @@ impl Pacer for LeakyBucketPacer {
 
     fn handle_timeout(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         iter: impl Iterator<Item = QueueState>,
     ) -> Option<PaddingRequest> {
         // Clear the gate when time advances
@@ -140,7 +143,7 @@ impl Pacer for LeakyBucketPacer {
         Some((next, cluster_id))
     }
 
-    fn register_send(&mut self, now: Instant, packet_size: DataSize, _from: MidRid) {
+    fn register_send(&mut self, now: Timestamp, packet_size: DataSize, _from: MidRid) {
         self.last_emitted = Some(now);
 
         self.media_debt += packet_size;
@@ -201,7 +204,7 @@ impl LeakyBucketPacer {
     }
 
     /// Check if the active probe is complete and should be finished.
-    pub(crate) fn check_probe_complete(&mut self, now: Instant) -> Option<TwccClusterId> {
+    pub(crate) fn check_probe_complete(&mut self, now: Timestamp) -> Option<TwccClusterId> {
         // Check if we have a completed probe from a previous call
         if let Some(cluster_id) = self.completed_probe.take() {
             return Some(cluster_id);
@@ -212,7 +215,7 @@ impl LeakyBucketPacer {
     }
 
     /// Internal method to check if probe is complete (doesn't consume completed_probe)
-    fn check_probe_complete_internal(&mut self, now: Instant) -> Option<TwccClusterId> {
+    fn check_probe_complete_internal(&mut self, now: Timestamp) -> Option<TwccClusterId> {
         let probe = self.probe_queue.front()?;
 
         if probe.is_complete(now) {
@@ -224,14 +227,14 @@ impl LeakyBucketPacer {
         None
     }
 
-    fn update_handle_time_and_get_elapsed(&mut self, now: Instant) -> Duration {
+    fn update_handle_time_and_get_elapsed(&mut self, now: Timestamp) -> Duration {
         // Due the calling code this also happens when a packet is queued in any upstream queue.
         let Some(previous_handle_time) = self.last_handle_time else {
             self.last_handle_time = Some(now);
             return Duration::ZERO;
         };
 
-        let elapsed = now - previous_handle_time;
+        let elapsed = now.saturating_duration_since(previous_handle_time);
         self.last_handle_time = Some(now);
 
         elapsed
@@ -248,7 +251,7 @@ impl LeakyBucketPacer {
         log_pacer_padding_debt!(self.padding_debt.as_bytes_usize());
     }
 
-    fn next_poll(&self, now: Instant) -> Option<((Instant, PacerReason), Option<&QueueState>)> {
+    fn next_poll(&self, now: Timestamp) -> Option<((Timestamp, PacerReason), Option<&QueueState>)> {
         // If we have never sent before, do so immediately on an arbitrary non-empty queue.
         if self.last_emitted.is_none() {
             let mut queues = self
@@ -352,7 +355,7 @@ impl LeakyBucketPacer {
         Some(((padding_at, PacerReason::Padding), None))
     }
 
-    fn maybe_update_adjusted_bitrate(&mut self, now: Instant) {
+    fn maybe_update_adjusted_bitrate(&mut self, now: Timestamp) {
         // Use probe's target bitrate if actively probing, otherwise use pacing bitrate
         self.adjusted_bitrate = if let Some(probe) = self.probe_queue.front() {
             probe.config().target_bitrate()
@@ -399,7 +402,7 @@ impl LeakyBucketPacer {
     ///
     /// Returns `Some(PaddingRequest)` if padding is enabled and the current queue state
     /// allows padding, otherwise returns `None`.
-    fn maybe_create_padding_request(&mut self, now: Instant) -> Option<PaddingRequest> {
+    fn maybe_create_padding_request(&mut self, now: Timestamp) -> Option<PaddingRequest> {
         // Queues must be empty.
         let all_queues_empty = self
             .queue_states
@@ -466,7 +469,7 @@ impl LeakyBucketPacer {
 
     fn request_immediate_timeout(&mut self) {
         // Request timeout at the next microsecond to ensure time advances between packets.
-        // We can't use already_happened() because that would cause the test harness to
+        // We can't use Timestamp::MIN because that would cause the test harness to
         // set a very old timestamp, and while lib.rs prevents last_now from going backwards,
         // it doesn't force it to advance, so all packets would get the same timestamp.
         const MINIMAL_DELTA: Duration = Duration::from_micros(1);
@@ -486,13 +489,17 @@ mod test {
     use super::*;
     use crate::rtp_::{DataSize, Mid, RtpHeader};
     use queue::{PacketKind, Queue, QueuedPacket};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
     #[test]
     fn probe_deadline_without_media_or_regular_padding() {
         use crate::bwe_::ProbeKind;
 
-        let now = Instant::now();
+        let now = T0;
         let mut pacer = LeakyBucketPacer::new(Bitrate::kbps(300));
         let queue = QueueState {
             midrid: MidRid("probe".into(), None),
@@ -526,7 +533,7 @@ mod test {
 
     #[test]
     fn test_typical_behavior() {
-        let now = Instant::now();
+        let now = T0;
         let mut queue = Queue::default();
         // 2,000 bits per second, 10 bytes per pacing interval(40ms)
         let mut pacer = LeakyBucketPacer::new((10 * 200).into());
@@ -678,7 +685,7 @@ mod test {
 
     #[test]
     fn test_queue_drain() {
-        let now = Instant::now();
+        let now = T0;
         let mut queue = Queue::default();
         // 2,000 bits per second, 10 bytes per pacing interval(40ms)
         let mut pacer = LeakyBucketPacer::new((10 * 200).into());
@@ -794,7 +801,7 @@ mod test {
 
     #[test]
     fn test_padding_fill_in() {
-        let now = Instant::now();
+        let now = T0;
         let mut queue = Queue::default();
         let mut pacer = LeakyBucketPacer::new((10 * 200).into());
         // 2,000 bits per second, 10 bytes per pacing interval(40ms) with padding at 3,000 bits per
@@ -910,7 +917,7 @@ mod test {
 
     #[test]
     fn test_queue_state_merge() {
-        let now = Instant::now();
+        let now = T0;
 
         let mut state = QueueState {
             midrid: MidRid(Mid::from("001"), None),
@@ -1002,7 +1009,7 @@ mod test {
     /// Returns the number of bytes released in that burst and how long after the burst the
     /// pacer wants to be polled again.
     fn measure_burst(bitrate: Bitrate, size: usize, count: u16) -> (DataSize, Duration) {
-        let now = Instant::now();
+        let now = T0;
         let mut queue = Queue::default();
         let mut pacer = LeakyBucketPacer::new(bitrate);
         handle_timeout_noisy(&mut pacer, &mut queue, now);
@@ -1024,7 +1031,7 @@ mod test {
         assert!(!queue.is_empty(), "The burst should be cut short by pacing");
 
         let next_poll = pacer.poll_timeout().0.unwrap();
-        (burst, next_poll - at)
+        (burst, next_poll.saturating_duration_since(at))
     }
 
     #[test]
@@ -1037,10 +1044,10 @@ mod test {
     fn assert_poll_success<F>(
         pacer: &mut impl Pacer,
         queue: &mut Queue,
-        now: Instant,
+        now: Timestamp,
         msg: &str,
         do_asserts: F,
-    ) -> Instant
+    ) -> Timestamp
     where
         F: Fn(QueuedPacket),
     {
@@ -1071,7 +1078,7 @@ mod test {
         seq_no: u16,
         size: usize,
         kind: PacketKind,
-        now: Instant,
+        now: Timestamp,
     ) {
         let (header, payload_len, kind) = make_packet(seq_no, size, kind);
 
@@ -1088,7 +1095,7 @@ mod test {
         handle_timeout_noisy(pacer, queue, now);
     }
 
-    fn handle_timeout_noisy(pacer: &mut impl Pacer, queue: &mut Queue, now: Instant) {
+    fn handle_timeout_noisy(pacer: &mut impl Pacer, queue: &mut Queue, now: Timestamp) {
         queue.update_average_queue_time(now);
         if let Some(padding_request) = pacer.handle_timeout(now, queue.queue_state(now)) {
             queue.generate_padding(padding_request.padding, now);
@@ -1151,7 +1158,7 @@ mod test {
             frame_pacing,
         } = config;
 
-        let base = Instant::now();
+        let base = T0;
         let mut queue = Queue::default();
         let mut pacer = LeakyBucketPacer::new(media_rate);
         pacer.set_pacing_rate(padding_rate);
@@ -1162,7 +1169,7 @@ mod test {
         let mut padding_sent = DataSize::ZERO;
         let mut elapsed = Duration::ZERO;
 
-        let generate_padding = |queue: &mut Queue, now: Instant, request: PaddingRequest| {
+        let generate_padding = |queue: &mut Queue, now: Timestamp, request: PaddingRequest| {
             let rand: f32 = fastrand::f32();
             let overshoot_factor: f32 = rand * max_overshoot_factor;
             let final_size = ((request.padding as f32) * (1.0 + overshoot_factor).round()) as usize;
@@ -1199,11 +1206,11 @@ mod test {
 
             let sleep_until_poll = timeout
                 .0
-                .map(|t| t.duration_since(base + elapsed))
+                .map(|t| t.saturating_duration_since(base + elapsed))
                 .unwrap_or(Duration::ZERO);
 
-            let sleep_until_media =
-                frame_pacing.saturating_sub((base + elapsed).duration_since(last_media_at));
+            let sleep_until_media = frame_pacing
+                .saturating_sub((base + elapsed).saturating_duration_since(last_media_at));
 
             if sleep_until_poll < sleep_until_media {
                 elapsed += sleep_until_poll;
@@ -1251,7 +1258,9 @@ mod test {
     /// A packet queue for use in tests of the pacer.
     mod queue {
         use std::collections::VecDeque;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
+
+        use jiff::Timestamp;
 
         use crate::rtp_::{DataSize, RtpHeader};
 
@@ -1268,7 +1277,7 @@ mod test {
         }
 
         pub(super) struct QueuedPacket {
-            pub(super) queued_at: Instant,
+            pub(super) queued_at: Timestamp,
             pub(super) header: RtpHeader,
             pub(super) payload_len: usize,
             pub(super) kind: PacketKind,
@@ -1286,7 +1295,7 @@ mod test {
                 self.audio_queue.is_empty() && self.video_queue.is_empty()
             }
 
-            pub(super) fn update_average_queue_time(&mut self, now: Instant) {
+            pub(super) fn update_average_queue_time(&mut self, now: Timestamp) {
                 self.audio_queue.update_average_queue_time(now);
                 self.video_queue.update_average_queue_time(now);
             }
@@ -1306,7 +1315,7 @@ mod test {
                 }
             }
 
-            pub(super) fn queue_state(&self, now: Instant) -> impl Iterator<Item = QueueState> {
+            pub(super) fn queue_state(&self, now: Timestamp) -> impl Iterator<Item = QueueState> {
                 vec![
                     self.audio_queue.queue_state(now),
                     self.video_queue.queue_state(now),
@@ -1315,7 +1324,7 @@ mod test {
                 .into_iter()
             }
 
-            pub(super) fn register_send(&mut self, midrid: MidRid, now: Instant) {
+            pub(super) fn register_send(&mut self, midrid: MidRid, now: Timestamp) {
                 if self.video_queue.midrid == midrid {
                     self.video_queue.last_emitted = Some(now);
                 } else if self.audio_queue.midrid == midrid {
@@ -1330,7 +1339,7 @@ mod test {
                 }
             }
 
-            pub(super) fn generate_padding(&mut self, mut pad_size: usize, now: Instant) {
+            pub(super) fn generate_padding(&mut self, mut pad_size: usize, now: Timestamp) {
                 while pad_size > 0 {
                     let final_packet_size = pad_size.min(1200);
                     let final_packet_size = DataSize::bytes(final_packet_size as i64);
@@ -1387,11 +1396,11 @@ mod test {
 
         struct Inner {
             midrid: MidRid,
-            last_emitted: Option<Instant>,
+            last_emitted: Option<Timestamp>,
             queue: VecDeque<QueuedPacket>,
             packet_count: u32,
             total_time_spent_queued: Duration,
-            last_update: Option<Instant>,
+            last_update: Option<Timestamp>,
             is_audio: bool,
             priority: QueuePriority,
         }
@@ -1420,7 +1429,7 @@ mod test {
 
                 let time_spent_queued = self
                     .last_update
-                    .map(|last_update| last_update - packet.queued_at)
+                    .map(|last_update| last_update.saturating_duration_since(packet.queued_at))
                     .unwrap_or(Duration::ZERO);
                 self.total_time_spent_queued = self
                     .total_time_spent_queued
@@ -1434,18 +1443,18 @@ mod test {
                 self.queue.is_empty()
             }
 
-            fn update_average_queue_time(&mut self, now: Instant) {
+            fn update_average_queue_time(&mut self, now: Timestamp) {
                 let Some(last_update) = self.last_update else {
                     self.last_update = Some(now);
                     return;
                 };
 
-                let elapsed = now - last_update;
+                let elapsed = now.saturating_duration_since(last_update);
                 self.total_time_spent_queued += elapsed * self.packet_count;
                 self.last_update = Some(now);
             }
 
-            fn queue_state(&self, now: Instant) -> QueueState {
+            fn queue_state(&self, now: Timestamp) -> QueueState {
                 QueueState {
                     midrid: self.midrid,
                     unpaced: self.is_audio,

@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::NetemConfig;
 use str0m::{Event, IceConnectionState, RtcConfig, RtcError};
@@ -8,6 +9,8 @@ use tracing::info_span;
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 pub fn ice_lite_premature_disconnect() -> Result<(), RtcError> {
     init_log();
@@ -15,7 +18,7 @@ pub fn ice_lite_premature_disconnect() -> Result<(), RtcError> {
 
     let mut l = TestRtc::new(Peer::Left);
 
-    let rtc = RtcConfig::new().set_ice_lite(true).build(Instant::now());
+    let rtc = RtcConfig::new().set_ice_lite(true).build(T0);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc);
 
     r.set_netem(NetemConfig::new().latency(Duration::from_millis(5)));

@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::{NetemConfig, Probability, RandomLoss};
 use str0m::change::SdpOffer;
@@ -14,7 +15,7 @@ use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
 /// Build a `TestRtc` whose `Rtc` has RFC 2198 RED enabled, honouring the per-peer crypto
 /// provider env vars like `TestRtc::new` does.
 fn rtc_with_red(peer: Peer, stats: bool) -> TestRtc {
-    let now = Instant::now();
+    let now = T0;
     let mut builder = Rtc::builder().enable_opus(true, true);
     if stats {
         builder = builder.set_stats_interval(Some(Duration::from_millis(100)));
@@ -368,7 +369,7 @@ pub fn red_send_toggle_no_renegotiation() {
 
     let mut l = rtc_with_red(Peer::Left, false); // frame mode, RED on: wraps outgoing Opus
 
-    let now = Instant::now();
+    let now = T0;
     let mut r_builder = Rtc::builder().set_rtp_mode(true).enable_opus(true, true);
     if let Some(crypto) = Peer::Right.crypto_provider() {
         r_builder = r_builder.set_crypto_provider(crypto);
@@ -452,7 +453,7 @@ pub fn red_rtp_mode_passthrough() {
 
     let mut l = rtc_with_red(Peer::Left, false); // frame mode, RED on: wraps outgoing Opus
 
-    let now = Instant::now();
+    let now = T0;
     let mut r_builder = Rtc::builder().set_rtp_mode(true).enable_opus(true, true);
     if let Some(crypto) = Peer::Right.crypto_provider() {
         r_builder = r_builder.set_crypto_provider(crypto);
@@ -539,6 +540,8 @@ mod raw {
     use str0m::rtp::rtcp::Rtcp;
     use str0m::rtp::{RawPacket, RedEncoder, RedundantBlock, RtpWrite, SeqNo, Ssrc};
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     pub const BASE_SEQ: u64 = 47_000;
     pub const BASE_TS: u32 = 10_000;
     pub const FRAME: u32 = 960; // Opus 20 ms @ 48 kHz
@@ -557,7 +560,7 @@ mod raw {
     pub fn connect(r_reordering: Option<usize>) -> RawRed {
         init_log();
         init_crypto_default();
-        let now = Instant::now();
+        let now = T0;
 
         let mut lb = Rtc::builder()
             .set_rtp_mode(true)
@@ -708,6 +711,8 @@ mod raw {
 }
 
 use raw::{BASE_SEQ, FRAME};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// A remote sender is not bound by our `set_red_distances` sanitiser. With a `[2, 4]` pattern and
 /// no main-1 block, the receiver must not assume the closest block is one packet back: after

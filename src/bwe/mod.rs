@@ -15,11 +15,14 @@
 
 use std::cmp::Ordering;
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::Reason;
 use crate::rtp_::{Bitrate, DataSize, TwccClusterId, TwccSendRecord, TwccSeq};
 use crate::util::Soonest;
+use crate::util::TimestampExt;
 
 mod alr_detector;
 pub(crate) mod api;
@@ -71,7 +74,7 @@ impl Bwe {
         }
     }
 
-    pub fn handle_timeout(&mut self, now: Instant, do_probe: bool) -> Option<ProbeClusterConfig> {
+    pub fn handle_timeout(&mut self, now: Timestamp, do_probe: bool) -> Option<ProbeClusterConfig> {
         let result = self.bwe.handle_timeout(self.desired_bitrate, do_probe, now);
         if let Some(estimate) = self.bwe.last_estimate() {
             self.smoother.record(now, estimate);
@@ -79,11 +82,11 @@ impl Bwe {
         result
     }
 
-    pub fn start_probe(&mut self, config: ProbeClusterConfig, now: Instant) -> bool {
+    pub fn start_probe(&mut self, config: ProbeClusterConfig, now: Timestamp) -> bool {
         self.bwe.start_probe(config, now)
     }
 
-    pub fn end_probe(&mut self, now: Instant, cluster_id: TwccClusterId) {
+    pub fn end_probe(&mut self, now: Timestamp, cluster_id: TwccClusterId) {
         self.bwe.end_probe(now, cluster_id);
     }
 
@@ -94,7 +97,7 @@ impl Bwe {
     pub fn update<'t>(
         &mut self,
         records: impl Iterator<Item = &'t crate::rtp_::TwccSendRecord>,
-        now: Instant,
+        now: Timestamp,
     ) {
         self.bwe.update(records, now);
     }
@@ -103,7 +106,7 @@ impl Bwe {
         self.smoother.poll(smoothing)
     }
 
-    pub fn poll_timeout(&self) -> (Option<Instant>, Reason) {
+    pub fn poll_timeout(&self) -> (Option<Timestamp>, Reason) {
         self.bwe.poll_timeout()
     }
 
@@ -111,14 +114,14 @@ impl Bwe {
         self.bwe.last_estimate()
     }
 
-    pub fn on_media_sent(&mut self, payload_size: DataSize, is_padding: bool, now: Instant) {
+    pub fn on_media_sent(&mut self, payload_size: DataSize, is_padding: bool, now: Timestamp) {
         if !is_padding {
             // Update ALR detector with media bytes sent
             self.bwe.on_media_sent(payload_size, now);
         }
     }
 
-    pub fn on_twcc_packet_sent(&mut self, now: Instant) {
+    pub fn on_twcc_packet_sent(&mut self, now: Timestamp) {
         self.bwe.rtt_backoff.on_packet_sent(now);
     }
 
@@ -144,7 +147,7 @@ struct SendSideBandwidthEstimator {
     probe_control: ProbeControl,
     probe_estimator: ProbeEstimator,
     // First nonempty transport feedback; starts loss estimation and enables ALR probing.
-    started_at: Option<Instant>,
+    started_at: Option<Timestamp>,
     alr_detector: AlrDetector,
     link_capacity_estimator: LinkCapacityEstimator,
     last_updated_estimate: Option<Bitrate>,
@@ -154,20 +157,20 @@ struct SendSideBandwidthEstimator {
 struct RttBasedBackoff {
     // For each acknowledged packet, send time plus time pending at the receiver.
     // The latest such instant gives the minimum propagation RTT in the report.
-    propagation_origin: Option<Instant>,
-    last_feedback: Option<Instant>,
-    last_sent: Option<Instant>,
-    last_decrease: Option<Instant>,
+    propagation_origin: Option<Timestamp>,
+    last_feedback: Option<Timestamp>,
+    last_sent: Option<Timestamp>,
+    last_decrease: Option<Timestamp>,
     target: Option<Bitrate>,
 }
 
 impl RttBasedBackoff {
-    fn on_packet_sent(&mut self, now: Instant) {
+    fn on_packet_sent(&mut self, now: Timestamp) {
         self.propagation_origin.get_or_insert(now);
         self.last_sent = Some(now);
     }
 
-    fn on_feedback(&mut self, sorted_packets: &[AckedPacket], now: Instant) {
+    fn on_feedback(&mut self, sorted_packets: &[AckedPacket], now: Timestamp) {
         let Some(last) = sorted_packets.last() else {
             return;
         };
@@ -175,7 +178,9 @@ impl RttBasedBackoff {
         self.propagation_origin = sorted_packets
             .iter()
             .map(|packet| {
-                let pending = last.remote_recv_time - packet.remote_recv_time;
+                let pending = last
+                    .remote_recv_time
+                    .saturating_duration_since(packet.remote_recv_time);
                 packet.local_send_time + pending
             })
             .max();
@@ -184,7 +189,7 @@ impl RttBasedBackoff {
 
     fn update(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         current_target: Option<Bitrate>,
         delay_limit: Option<Bitrate>,
     ) {
@@ -205,7 +210,7 @@ impl RttBasedBackoff {
         let floor = Bitrate::kbps(5);
         let interval_elapsed = self
             .last_decrease
-            .is_none_or(|last| now - last >= Duration::from_secs(1));
+            .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1));
         if target > floor && interval_elapsed {
             target = (target * 0.8).max(floor);
             self.last_decrease = Some(now);
@@ -254,12 +259,16 @@ impl SendSideBandwidthEstimator {
     ///
     /// Should be called for media packets (not padding/probes).
     /// This is typically called from the session's packet sending logic.
-    pub fn on_media_sent(&mut self, bytes: DataSize, now: Instant) {
+    pub fn on_media_sent(&mut self, bytes: DataSize, now: Timestamp) {
         self.alr_detector.on_bytes_sent(bytes, now);
     }
 
     /// Record a packet from a TWCC report.
-    pub fn update<'t>(&mut self, records: impl Iterator<Item = &'t TwccSendRecord>, now: Instant) {
+    pub fn update<'t>(
+        &mut self,
+        records: impl Iterator<Item = &'t TwccSendRecord>,
+        now: Timestamp,
+    ) {
         let send_records: Vec<_> = records.collect();
         if send_records.is_empty() {
             return;
@@ -352,7 +361,7 @@ impl SendSideBandwidthEstimator {
         self.propagate_estimate();
     }
 
-    pub fn poll_timeout(&self) -> (Option<Instant>, Reason) {
+    pub fn poll_timeout(&self) -> (Option<Timestamp>, Reason) {
         let delay_timeout = Some(self.delay_controller.poll_timeout());
         let probe_timeout = Some(self.probe_control.poll_timeout());
         let probe_estimator_timeout = Some(self.probe_estimator.poll_timeout());
@@ -366,7 +375,7 @@ impl SendSideBandwidthEstimator {
         &mut self,
         desired_bitrate: Bitrate,
         do_probe: bool,
-        now: Instant,
+        now: Timestamp,
     ) -> Option<ProbeClusterConfig> {
         let current_target = self.last_estimate();
         self.delay_controller
@@ -481,7 +490,7 @@ impl SendSideBandwidthEstimator {
     /// This should be called when the pacer starts sending a probe cluster,
     /// to tell the estimator which cluster to watch for in TWCC feedback.
     /// Returns `true` if the probe was started, `false` if rejected.
-    pub fn start_probe(&mut self, config: ProbeClusterConfig, now: Instant) -> bool {
+    pub fn start_probe(&mut self, config: ProbeClusterConfig, now: Timestamp) -> bool {
         self.probe_estimator.probe_start(config, now)
     }
 
@@ -490,7 +499,7 @@ impl SendSideBandwidthEstimator {
     /// This should be called when the pacer finishes sending a probe cluster.
     /// The estimator will continue collecting feedback for a cluster history period
     /// to allow late-arriving TWCC reports to refine the estimate.
-    pub fn end_probe(&mut self, now: Instant, cluster_id: TwccClusterId) {
+    pub fn end_probe(&mut self, now: Timestamp, cluster_id: TwccClusterId) {
         self.probe_estimator.end_probe(now, cluster_id);
     }
 
@@ -507,19 +516,20 @@ pub struct AckedPacket {
     /// The size of the packets in bytes.
     size: DataSize,
     /// When we sent the packet
-    local_send_time: Instant,
-    /// When the packet was received at the remote, note this Instant is only usable with other
+    local_send_time: Timestamp,
+    /// When the packet was received at the remote, note this Timestamp is only usable with other
     /// instants of the same type i.e. those that represent a TWCC reported receive time for this
     /// session.
-    remote_recv_time: Instant,
+    remote_recv_time: Timestamp,
     /// The local time when received confirmation that the other side received the seq i.e. when we
     /// received the TWCC report for this packet.
-    local_recv_time: Instant,
+    local_recv_time: Timestamp,
 }
 
 impl AckedPacket {
     fn rtt(&self) -> Duration {
-        self.local_recv_time - self.local_send_time
+        self.local_recv_time
+            .saturating_duration_since(self.local_send_time)
     }
 
     fn order_by_receive_time(lhs: &Self, rhs: &Self) -> Ordering {
@@ -534,9 +544,9 @@ impl AckedPacket {
 }
 
 // NB: Extracted for lifetime reasons
-fn in_startup_phase(started_at: Option<Instant>, now: Instant) -> bool {
+fn in_startup_phase(started_at: Option<Timestamp>, now: Timestamp) -> bool {
     started_at
-        .map(|s| now.duration_since(s) <= STARTUP_PHASE)
+        .map(|s| now.saturating_duration_since(s) <= STARTUP_PHASE)
         .unwrap_or(false)
 }
 
@@ -583,9 +593,11 @@ mod test {
     use super::*;
     use crate::rtp_::TwccPacketId;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn rtt_backoff_tracks_sends_during_feedback_silence_and_recovers() {
-        let start = Instant::now();
+        let start = T0;
         let at = |ms| start + Duration::from_millis(ms);
         let mut bwe = Bwe::new(Bitrate::kbps(100));
         bwe.on_twcc_packet_sent(start);
@@ -617,7 +629,7 @@ mod test {
 
     #[test]
     fn rtt_backoff_subtracts_receiver_wait_and_applies_target_limits() {
-        let start = Instant::now();
+        let start = T0;
         let at = |ms| start + Duration::from_millis(ms);
         let mut bwe = Bwe::new(Bitrate::kbps(100));
         let ack = |id, sent, received| {
@@ -647,7 +659,7 @@ mod test {
 
     #[test]
     fn alr_probing_waits_for_nonempty_transport_feedback() {
-        let start = Instant::now();
+        let start = T0;
         let desired = Bitrate::mbps(3);
         let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(300));
 

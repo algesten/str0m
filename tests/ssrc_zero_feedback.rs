@@ -1,8 +1,11 @@
-use std::time::{Duration, Instant};
+use jiff::Timestamp;
+use std::time::Duration;
 use str0m::media::{MediaKind, Mid};
 use str0m::{Input, Output, Reason, Rtc, RtcConfig};
 
-fn next_timeout(rtc: &mut Rtc) -> (Instant, Reason) {
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
+fn next_timeout(rtc: &mut Rtc) -> (Timestamp, Reason) {
     for _ in 0..32 {
         if let Output::Timeout(deadline) = rtc.poll_output().unwrap() {
             return (deadline, rtc.last_timeout_reason());
@@ -11,7 +14,7 @@ fn next_timeout(rtc: &mut Rtc) -> (Instant, Reason) {
     panic!("str0m did not finish draining outputs within 32 polls");
 }
 
-fn receiver(ssrc: u32, now: Instant) -> Rtc {
+fn receiver(ssrc: u32, now: Timestamp) -> Rtc {
     let mut rtc = RtcConfig::new()
         .set_rtp_mode(true)
         .set_stats_interval(None)
@@ -30,7 +33,7 @@ fn receiver(ssrc: u32, now: Instant) -> Rtc {
 
 #[test]
 fn ordinary_receiver_advances_feedback_deadline() {
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = receiver(1234, now);
     let expected = now + Duration::from_secs(1);
     let mut timeout = now;
@@ -49,7 +52,7 @@ fn ordinary_receiver_advances_feedback_deadline() {
 
 #[test]
 fn ssrc_zero_probe_does_not_rearm_immediate_feedback_forever() {
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = receiver(0, now);
     let mut due_timeouts = Vec::new();
     for _ in 0..3 {

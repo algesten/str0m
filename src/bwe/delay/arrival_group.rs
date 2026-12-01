@@ -1,10 +1,11 @@
 use std::mem;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::rtp_::TwccSeq;
 
 use super::super::AckedPacket;
 use super::super::time::{TimeDelta, Timestamp};
+use crate::util::TimestampExt;
 
 const BURST_TIME_INTERVAL: Duration = Duration::from_millis(5);
 const SEND_TIME_GROUP_LENGTH: Duration = Duration::from_millis(5);
@@ -12,10 +13,10 @@ const MAX_BURST_DURATION: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Default)]
 pub struct ArrivalGroup {
-    first: Option<(TwccSeq, Instant, Instant)>,
+    first: Option<(TwccSeq, jiff::Timestamp, jiff::Timestamp)>,
     last_seq_no: Option<TwccSeq>,
-    last_local_send_time: Option<Instant>,
-    last_remote_recv_time: Option<Instant>,
+    last_local_send_time: Option<jiff::Timestamp>,
+    last_remote_recv_time: Option<jiff::Timestamp>,
     size: usize,
 }
 
@@ -71,7 +72,10 @@ impl ArrivalGroup {
         let propagation_delta = arrival_time_delta - send_time_delta;
         if propagation_delta < TimeDelta::ZERO
             && arrival_time_delta <= BURST_TIME_INTERVAL
-            && packet.remote_recv_time - first_remote_recv_time < MAX_BURST_DURATION
+            && packet
+                .remote_recv_time
+                .saturating_duration_since(first_remote_recv_time)
+                < MAX_BURST_DURATION
         {
             Belongs::Yes
         } else if first_send_delta > SEND_TIME_GROUP_LENGTH {
@@ -94,7 +98,7 @@ impl ArrivalGroup {
     /// The local send time i.e. departure time, for the group.
     ///
     /// Panics if the group doesn't have at least one packet.
-    fn local_send_time(&self) -> Instant {
+    fn local_send_time(&self) -> jiff::Timestamp {
         self.last_local_send_time
             .expect("local_send_time to only be called on non-empty groups")
     }
@@ -102,7 +106,7 @@ impl ArrivalGroup {
     /// The remote receive time i.e. arrival time, for the group.
     ///
     /// Panics if the group doesn't have at least one packet.
-    fn remote_recv_time(&self) -> Instant {
+    fn remote_recv_time(&self) -> jiff::Timestamp {
         self.last_remote_recv_time
             .expect("remote_recv_time to only be called on non-empty groups")
     }
@@ -128,7 +132,7 @@ impl Belongs {
 
 #[derive(Debug, Default)]
 pub struct ArrivalGroupAccumulator {
-    send_time_origin: Option<Instant>,
+    send_time_origin: Option<jiff::Timestamp>,
     previous_group: Option<ArrivalGroup>,
     current_group: ArrivalGroup,
 }
@@ -205,20 +209,22 @@ pub struct InterGroupDelayDelta {
     /// The delta between the remote arrival times of the two groups.
     pub arrival_delta: TimeDelta,
     /// The reported receive time for the last packet in the first arrival group.
-    pub last_remote_recv_time: Instant,
+    pub last_remote_recv_time: jiff::Timestamp,
 }
 
 #[cfg(test)]
 mod test {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use crate::rtp_::DataSize;
 
     use super::{AckedPacket, ArrivalGroup, ArrivalGroupAccumulator, Belongs, TimeDelta};
 
+    const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
+
     #[test]
     fn send_timestamps_round_to_nearest_millisecond() {
-        let now = Instant::now();
+        let now = T0;
         let mut groups = ArrivalGroupAccumulator::default();
         for (seq, send_us, rounded_ms) in [
             (0, 0, 0),
@@ -243,7 +249,7 @@ mod test {
 
     #[test]
     fn compressed_burst_ignores_submillisecond_send_gaps() {
-        let now = Instant::now();
+        let now = T0;
         let mut groups = ArrivalGroupAccumulator::default();
         let packet = |seq: u64, send_us, receive_us| AckedPacket {
             seq_no: seq.into(),
@@ -278,7 +284,7 @@ mod test {
 
     #[test]
     fn millisecond_send_origin_is_shared_between_groups() {
-        let now = Instant::now();
+        let now = T0;
         let mut groups = ArrivalGroupAccumulator::default();
         let mut delta = None;
 
@@ -304,7 +310,7 @@ mod test {
 
     #[test]
     fn test_arrival_group_all_packets_belong_to_empty_group() {
-        let now = Instant::now();
+        let now = T0;
         let group = ArrivalGroup::default();
 
         assert_eq!(
@@ -322,7 +328,7 @@ mod test {
 
     #[test]
     fn test_arrival_group_all_packets_sent_within_burst_interval_belong() {
-        let now = Instant::now();
+        let now = T0;
         #[allow(clippy::vec_init_then_push)]
         let packets = {
             let mut packets = vec![];
@@ -385,7 +391,7 @@ mod test {
 
     #[test]
     fn test_arrival_group_out_order_arrival_ignored() {
-        let now = Instant::now();
+        let now = T0;
         #[allow(clippy::vec_init_then_push)]
         let packets = {
             let mut packets = vec![];
@@ -457,7 +463,7 @@ mod test {
 
     #[test]
     fn test_arrival_group_arrival_membership() {
-        let now = Instant::now();
+        let now = T0;
         #[allow(clippy::vec_init_then_push)]
         let packets = {
             let mut packets = vec![];
@@ -523,7 +529,7 @@ mod test {
             ),
         ];
 
-        let now = Instant::now();
+        let now = T0;
         let mut aga = ArrivalGroupAccumulator::default();
 
         for ((local_send_time, remote_recv_time), deltas) in data {
@@ -532,7 +538,7 @@ mod test {
                 size: Default::default(),
                 local_send_time: now + local_send_time,
                 remote_recv_time: now + remote_recv_time,
-                local_recv_time: Instant::now(), // does not matter
+                local_recv_time: T0, // does not matter
             });
 
             assert_eq!(group_delta.map(|d| (d.send_delta, d.arrival_delta)), deltas);

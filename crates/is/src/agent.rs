@@ -4,7 +4,9 @@ use std::net::SocketAddr;
 use std::ops::RangeInclusive;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +30,7 @@ pub struct IceAgent {
     /// Last time handle_timeout run (paced by timing_advance).
     ///
     /// This drives the state forward.
-    last_now: Option<Instant>,
+    last_now: Option<Timestamp>,
 
     /// Timing advance (Ta) value.
     ///
@@ -144,7 +146,7 @@ where
 
 #[derive(Debug)]
 struct StunRequest {
-    now: Instant,
+    now: Timestamp,
     proto: Protocol,
     source: SocketAddr,
     destination: SocketAddr,
@@ -188,7 +190,7 @@ const REMOTE_PEER_REFLEXIVE_TEMP_FOUNDATION: &str = "tmp_prflx";
 /// default, every 3s (`StunTiming::max_rto`).
 ///
 /// [1]: https://webrtc.googlesource.com/src/+/66c2e6ecd8/p2p/base/p2p_constants.h#83
-const RECENT_NOMINATION: Duration = Duration::from_secs(6);
+const RECENT_NOMINATION: SignedDuration = SignedDuration::from_secs(6);
 
 /// States the ICE connection can be in.
 ///
@@ -1179,7 +1181,7 @@ impl IceAgent {
     /// Handles an incoming STUN message.
     ///
     /// Will not be used if [`IceAgent::accepts_message`] returns false.
-    pub fn handle_packet(&mut self, now: Instant, packet: StunPacket) -> bool {
+    pub fn handle_packet(&mut self, now: Timestamp, packet: StunPacket) -> bool {
         trace!("Handle receive: {:?}", &packet.message);
 
         // We can't reply to such an address, nor use it as a peer-reflexive candidate.
@@ -1220,7 +1222,7 @@ impl IceAgent {
     ///
     /// Typically, you will want to call [`IceAgent::poll_timeout`] and "wake-up"
     /// the agent once that time is reached.
-    pub fn handle_timeout(&mut self, now: Instant) {
+    pub fn handle_timeout(&mut self, now: Timestamp) {
         // This happens exactly once because evaluate_state() below will
         // switch away from New -> Checking.
         if self.state == IceConnectionState::New {
@@ -1235,7 +1237,7 @@ impl IceAgent {
 
             // No need hanging on to very old requests.
             while let Some(peek) = queue.front() {
-                if now - peek.now >= self.timing_config.timeout() {
+                if now >= peek.now + self.timing_config.timeout() {
                     let r = queue.pop_front();
                     trace!("Drop too old enqueued STUN request: {:?}", r.unwrap());
                 } else {
@@ -1330,7 +1332,7 @@ impl IceAgent {
     /// For example, after you call [`IceAgent::add_local_candidate`] or [`IceAgent::add_remote_candidate`].
     ///
     /// Returns `None` until the first ever `handle_timeout` is called.
-    pub fn poll_timeout(&mut self) -> Option<Instant> {
+    pub fn poll_timeout(&mut self) -> Option<Timestamp> {
         // if we never called handle_timeout, there will be no current time.
         let last_now = self.last_now?;
 
@@ -1374,7 +1376,7 @@ impl IceAgent {
         Some(next)
     }
 
-    fn ice_lite_nomination_timeout(&self, now: Instant) -> Option<Instant> {
+    fn ice_lite_nomination_timeout(&self, now: Timestamp) -> Option<Timestamp> {
         let last = self.nominated_pair()?.remote_nomination_time()?;
         let expiry = last + RECENT_NOMINATION;
         if expiry <= now {
@@ -1419,7 +1421,7 @@ impl IceAgent {
         x
     }
 
-    fn stun_server_handle_message(&mut self, now: Instant, packet: &StunPacket) {
+    fn stun_server_handle_message(&mut self, now: Timestamp, packet: &StunPacket) {
         let message = &packet.message;
         let prio = message
             .prio()
@@ -1781,7 +1783,7 @@ impl IceAgent {
         self.candidate_pairs.sort();
     }
 
-    fn stun_client_binding_request(&mut self, now: Instant, pair_idx: usize) {
+    fn stun_client_binding_request(&mut self, now: Timestamp, pair_idx: usize) {
         let (username, password) = self.stun_credentials(false);
 
         let pair = &mut self.candidate_pairs[pair_idx];
@@ -1872,7 +1874,7 @@ impl IceAgent {
         self.switch_role(!self.controlling);
     }
 
-    fn stun_client_handle_response(&mut self, now: Instant, message: StunMessage<'_>) {
+    fn stun_client_handle_response(&mut self, now: Timestamp, message: StunMessage<'_>) {
         // Find the candidate pair that this trans_id was sent for.
         let trans_id = message.trans_id();
         let maybe_pair = self
@@ -1978,7 +1980,7 @@ impl IceAgent {
         self.evaluate_state(now);
     }
 
-    fn evaluate_nomination(&mut self, now: Instant) {
+    fn evaluate_nomination(&mut self, now: Timestamp) {
         if self.ice_lite && !self.controlling {
             self.evaluate_ice_lite_nomination(now);
             return;
@@ -2030,7 +2032,7 @@ impl IceAgent {
         }
     }
 
-    fn evaluate_ice_lite_nomination(&mut self, now: Instant) {
+    fn evaluate_ice_lite_nomination(&mut self, now: Timestamp) {
         // libWebRTC sends USE-CANDIDATE on its selected path, including after
         // switching paths without the ICE restart required by RFC 8445 §8.1.1.
         // Prefer recent nominations so a new path can take over even while the
@@ -2039,7 +2041,7 @@ impl IceAgent {
         let rank = |pair: &CandidatePair| {
             let last = pair.remote_nomination_time();
             match last {
-                Some(t) if now.saturating_duration_since(t) < RECENT_NOMINATION => {
+                Some(t) if now.duration_since(t) < RECENT_NOMINATION => {
                     (true, None, pair.prio(), last)
                 }
                 // Once all nominations are stale, keep favoring the last one.
@@ -2146,7 +2148,7 @@ impl IceAgent {
         }
     }
 
-    fn evaluate_state(&mut self, now: Instant) {
+    fn evaluate_state(&mut self, now: Timestamp) {
         use IceConnectionState::*;
 
         let mut any_nomination = false;
@@ -2225,6 +2227,8 @@ impl fmt::Debug for LocalPreferenceHolder {
 
 #[cfg(test)]
 mod test {
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     use super::*;
     use crate::DefaultSha1HmacProvider;
     use std::{iter, net::SocketAddr};
@@ -2660,7 +2664,7 @@ mod test {
 
         assert_eq!(agent.pair_indexes(), [(0, 0)]);
 
-        let now = Instant::now();
+        let now = T0;
         agent.candidate_pairs[0].nominate(true);
         agent.candidate_pairs[0].increase_remote_binding_requests(now);
 
@@ -2718,18 +2722,18 @@ mod test {
             .unwrap();
         agent.add_remote_candidate(Candidate::host(ipv4_3(), "udp").unwrap());
 
-        let now1 = Instant::now();
+        let now1 = T0;
         agent.handle_timeout(now1);
         let now2 = agent.poll_timeout().unwrap();
 
-        assert!(now2 - now1 == Duration::from_millis(50));
+        assert!(now2 == now1 + Duration::from_millis(50));
     }
 
     #[test]
     fn no_disconnect_before_remote_candidates() {
         let mut agent = new_test_agent();
 
-        let now = Instant::now();
+        let now = T0;
         agent.handle_timeout(now);
 
         while let Some(ev) = agent.poll_event() {
@@ -2758,7 +2762,7 @@ mod test {
             .add_local_candidate(Candidate::host(ipv4_1(), "udp").unwrap())
             .unwrap();
         agent.add_remote_candidate(remote_candidate);
-        agent.handle_timeout(Instant::now());
+        agent.handle_timeout(T0);
 
         let payload = Vec::from(agent.poll_transmit().unwrap().contents);
         let stun_message = StunMessage::parse(&payload).unwrap();
@@ -2822,7 +2826,7 @@ mod test {
         // Should not be dropped
         assert!(agent.accepts_message(&binding_req));
         agent.handle_packet(
-            Instant::now(),
+            T0,
             StunPacket {
                 message: binding_req,
                 source: ipv4_3(),
@@ -2832,11 +2836,11 @@ mod test {
         );
 
         // Should not yet get a response
-        agent.handle_timeout(Instant::now());
+        agent.handle_timeout(T0);
         assert!(agent.poll_transmit().is_none());
 
         agent.set_remote_credentials(remote_creds.clone());
-        agent.handle_timeout(Instant::now());
+        agent.handle_timeout(T0);
 
         // Now should have a response
         let payload = Vec::from(agent.poll_transmit().unwrap().contents);
@@ -2864,7 +2868,7 @@ mod test {
         agent.add_remote_candidate(remote_candidate);
 
         // Drive one binding request out — recorded as `controlling=true`.
-        agent.handle_timeout(Instant::now());
+        agent.handle_timeout(T0);
         let req_payload = Vec::from(agent.poll_transmit().unwrap().contents);
         let trans_id = StunMessage::parse(&req_payload).unwrap().trans_id();
 
@@ -2876,7 +2880,7 @@ mod test {
         // sent as controlling, but we are no longer controlling.
         let reply = make_role_conflict_reply(trans_id, &remote_creds.pass);
         agent.handle_packet(
-            Instant::now(),
+            T0,
             StunPacket {
                 proto: Protocol::Udp,
                 source: ipv4_3(),
@@ -2901,7 +2905,7 @@ mod test {
             make_serialized_binding_request(&agent.local_credentials, &remote_creds, false, 0);
 
         agent.handle_packet(
-            Instant::now(),
+            T0,
             StunPacket {
                 proto: Protocol::Udp,
                 source: ipv4_1(),
@@ -2934,7 +2938,7 @@ mod test {
 
             assert_eq!(agent.remote_candidates().count(), 0, "{addr}");
             assert_eq!(agent.num_candidate_pairs(), 0, "{addr}");
-            agent.handle_timeout(Instant::now());
+            agent.handle_timeout(T0);
             assert!(agent.poll_transmit().is_none(), "{addr}");
         }
     }
@@ -2964,7 +2968,7 @@ mod test {
             );
 
             agent.handle_packet(
-                Instant::now(),
+                T0,
                 StunPacket {
                     proto: Protocol::Udp,
                     source: source.parse().unwrap(),
@@ -2985,8 +2989,8 @@ mod test {
         agent.set_remote_credentials(IceCreds::new().clone());
 
         agent.add_remote_candidate(host("1.1.1.1:1000", "udp"));
-        agent.handle_timeout(Instant::now());
-        agent.handle_timeout(Instant::now() + Duration::from_millis(100));
+        agent.handle_timeout(T0);
+        agent.handle_timeout(T0 + Duration::from_millis(100));
 
         let events = iter::from_fn(|| agent.poll_event()).collect::<Vec<_>>();
         assert!(!events.contains(&IceAgentEvent::IceConnectionStateChange(
@@ -3048,7 +3052,7 @@ mod test {
         );
         let binding_req = StunMessage::parse(&serialized_req).unwrap();
 
-        let now = Instant::now();
+        let now = T0;
         assert!(agent.handle_packet(
             now,
             StunPacket {
@@ -3085,7 +3089,7 @@ mod test {
             remote.prio() - 1,
         );
         assert!(agent.handle_packet(
-            Instant::now(),
+            T0,
             StunPacket {
                 message: StunMessage::parse(&serialized).unwrap(),
                 source: ipv4_3(),
@@ -3133,7 +3137,7 @@ mod test {
         let binding_req = StunMessage::parse(&serialized_req).unwrap();
 
         assert!(agent.handle_packet(
-            Instant::now(),
+            T0,
             StunPacket {
                 message: binding_req,
                 source: ipv4_3(),
@@ -3181,7 +3185,7 @@ mod test {
         agent.add_remote_candidate(dead);
         agent.add_remote_candidate(alive);
 
-        let nominate = |agent: &mut IceAgent, now: Instant, source: SocketAddr, prio: u32| {
+        let nominate = |agent: &mut IceAgent, now: Timestamp, source: SocketAddr, prio: u32| {
             let username = format!("{}:{}", agent.local_credentials.ufrag, remote_creds.ufrag);
             let req = StunMessage::binding_request(&username, TransId::new(), true, 0, prio, true);
             let req = serialize_stun_msg(req, &agent.local_credentials.pass);
@@ -3197,7 +3201,7 @@ mod test {
         };
 
         // Answer our checks toward `alive` only; drop everything else.
-        let answer_alive = |agent: &mut IceAgent, now: Instant| {
+        let answer_alive = |agent: &mut IceAgent, now: Timestamp| {
             let mut replies = vec![];
             while let Some(t) = agent.poll_transmit() {
                 let msg = StunMessage::parse(&t.contents).unwrap();
@@ -3232,7 +3236,7 @@ mod test {
             v
         };
 
-        let mut now = Instant::now();
+        let mut now = T0;
         agent.handle_timeout(now);
 
         nominate(&mut agent, now, ipv4_3(), dead_prio);
@@ -3281,7 +3285,7 @@ mod test {
         let check_interval = Duration::from_millis(2500);
         let rebind_at = Duration::from_secs(30);
 
-        let check = |agent: &mut IceAgent, now: Instant, source: SocketAddr| {
+        let check = |agent: &mut IceAgent, now: Timestamp, source: SocketAddr| {
             let username = format!("{}:{}", agent.local_credentials.ufrag, remote_creds.ufrag);
             let req = StunMessage::binding_request(&username, TransId::new(), true, 0, prio, true);
             let req = serialize_stun_msg(req, &agent.local_credentials.pass);
@@ -3298,7 +3302,7 @@ mod test {
             assert_eq!(reply.destination, source);
         };
 
-        let start = Instant::now();
+        let start = T0;
         let mut since_start = Duration::ZERO;
         let mut next_check = Duration::ZERO;
         let mut nominated_sends = vec![];
@@ -3338,7 +3342,7 @@ mod test {
         // nominates a TURN relay pair. Media must follow to the relay.
         let (mut agent, peer) = ice_lite_agent_with_host_and_relay();
 
-        let start = Instant::now();
+        let start = T0;
         let host_dies = start + Duration::from_secs(5);
         let relay_nominated = start + Duration::from_secs(7);
         let mut now = start;
@@ -3346,7 +3350,7 @@ mod test {
         agent.handle_timeout(now);
 
         while now < relay_nominated + Duration::from_secs(4) {
-            if (now - start).as_millis().is_multiple_of(2000) {
+            if now.duration_since(start).as_millis() % 2000 == 0 {
                 peer.check(&mut agent, now, ipv4_3(), now < host_dies);
                 if now >= relay_nominated {
                     peer.check(&mut agent, now, ipv4_4(), true);
@@ -3377,7 +3381,7 @@ mod test {
     #[test]
     fn ice_lite_wakes_when_host_nomination_expires() {
         let (mut agent, peer) = ice_lite_agent_with_host_and_relay();
-        let start = Instant::now();
+        let start = T0;
 
         peer.check(&mut agent, start, ipv4_3(), true);
         agent.handle_timeout(start);
@@ -3406,7 +3410,7 @@ mod test {
     #[test]
     fn ice_lite_nomination_expiry_can_wake_before_timing_advance() {
         let (mut agent, peer) = ice_lite_agent_with_host_and_relay();
-        let start = Instant::now();
+        let start = T0;
         let timing_advance = Duration::from_millis(50);
         agent.set_timing_advance(timing_advance);
 
@@ -3434,13 +3438,13 @@ mod test {
         // them.
         let (mut agent, peer) = ice_lite_agent_with_host_and_relay();
 
-        let start = Instant::now();
+        let start = T0;
         let mut now = start;
         let mut sends = vec![];
         agent.handle_timeout(now);
 
         while now < start + Duration::from_secs(60) {
-            if (now - start).as_millis().is_multiple_of(2000) {
+            if now.duration_since(start).as_millis() % 2000 == 0 {
                 peer.check(&mut agent, now, ipv4_4(), true);
                 peer.check(&mut agent, now, ipv4_3(), true);
             }
@@ -3465,7 +3469,7 @@ mod test {
     }
 
     impl ControllingPeer {
-        fn check(&self, agent: &mut IceAgent, now: Instant, source: SocketAddr, nominate: bool) {
+        fn check(&self, agent: &mut IceAgent, now: Timestamp, source: SocketAddr, nominate: bool) {
             let prio = if source == ipv4_3() {
                 self.host_prio
             } else {

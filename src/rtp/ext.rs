@@ -8,12 +8,12 @@ use std::hash::Hasher;
 use std::panic::UnwindSafe;
 use std::str::from_utf8;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
-use crate::util::InstantExt;
+use jiff::Timestamp;
+
 use crate::util::SystemTimeExt;
-use crate::util::already_happened;
-use crate::util::epoch_to_beginning;
+use crate::util::TimestampExt;
 
 use crate::rtp_::Frequency;
 
@@ -633,7 +633,7 @@ impl Extension {
                 // 24 bit fixed point 6 bits for seconds, 18 for the decimals.
                 // wraps around at 64 seconds.
 
-                // We assume the Instant is absolute.
+                // We assume the Timestamp is absolute.
                 let time_abs = ev.abs_send_time?;
 
                 // This should be a 64 second offset from unix epoch.
@@ -777,11 +777,11 @@ impl Extension {
                     .numer();
 
                 // This should be the duration in 0-64 seconds from a fixed 64 second offset
-                // from UNIX EPOCH. For now, we must save this as offset from _something else_ and
-                // fix the correct value when we have the exact Instant::now() to relate it to.
+                // from UNIX EPOCH. For now, we save this as offset from UNIX EPOCH and
+                // fix the correct value when we have the exact `now` to relate it to.
                 let time_dur = Duration::from_micros(time_micros);
 
-                let time_tmp = already_happened() + time_dur;
+                let time_tmp = Timestamp::UNIX_EPOCH + time_dur;
                 ev.abs_send_time = Some(time_tmp);
             }
             // 8 or 16
@@ -921,7 +921,7 @@ pub struct ExtensionValues {
     #[doc(hidden)]
     pub tx_time_offs: Option<u32>,
     #[doc(hidden)]
-    pub abs_send_time: Option<Instant>,
+    pub abs_send_time: Option<Timestamp>,
     #[doc(hidden)]
     pub abs_capture_time: Option<AbsCaptureTime>,
     #[doc(hidden)]
@@ -950,13 +950,13 @@ pub struct ExtensionValues {
     pub user_values: UserExtensionValues,
 }
 impl ExtensionValues {
-    pub(crate) fn update_absolute_send_time(&mut self, now: Instant) {
+    pub(crate) fn update_absolute_send_time(&mut self, now: Timestamp) {
         let Some(v) = self.abs_send_time else {
             return;
         };
 
         // This should be 0-64 seconds, or we are not working with a newly parsed value.
-        let relative_64_secs = v - already_happened();
+        let relative_64_secs = v.to_unix_duration();
         assert!(relative_64_secs <= Duration::from_secs(64));
 
         let now_since_epoch = now.to_unix_duration();
@@ -965,9 +965,7 @@ impl ExtensionValues {
             now_since_epoch.as_micros() as u64 % 64_000_000,
         ));
 
-        let since_beginning = closest_64.saturating_sub(epoch_to_beginning());
-
-        let mut offset = already_happened() + since_beginning;
+        let mut offset = Timestamp::UNIX_EPOCH + closest_64;
 
         if offset + relative_64_secs > now {
             offset = offset
@@ -1442,9 +1440,11 @@ impl Eq for Extension {}
 mod test {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn abs_send_time() {
-        let now = Instant::now() + Duration::from_secs(1000);
+        let now = T0 + Duration::from_secs(1000);
 
         let mut exts = ExtensionMap::empty();
         exts.set(4, Extension::AbsoluteSendTime);
@@ -1464,14 +1464,14 @@ mod test {
 
         let now2 = ev2.abs_send_time.unwrap();
 
-        let abs = if now > now2 { now - now2 } else { now2 - now };
+        let abs = now.duration_since(now2).unsigned_abs();
 
         assert!(abs < Duration::from_millis(1));
     }
 
     #[test]
     fn abs_send_time_two_byte_form() {
-        let now = Instant::now() + Duration::from_secs(1000);
+        let now = T0 + Duration::from_secs(1000);
 
         let mut exts = ExtensionMap::empty();
         exts.set(16, Extension::AbsoluteSendTime);
@@ -1492,7 +1492,7 @@ mod test {
 
         let now2 = ev2.abs_send_time.unwrap();
 
-        let abs = if now > now2 { now - now2 } else { now2 - now };
+        let abs = now.duration_since(now2).unsigned_abs();
 
         assert!(abs < Duration::from_millis(1));
     }

@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::super::macros::{log_bitrate_estimate, log_delay_variation};
 use super::super::{AckedPacket, BandwidthUsage, MIN_BITRATE};
@@ -7,7 +9,8 @@ use super::arrival_group::ArrivalGroupAccumulator;
 use super::rate_control::RateControl;
 use super::trendline::TrendlineEstimator;
 use crate::rtp_::Bitrate;
-use crate::util::{MovingAverage, already_happened};
+use crate::util::MovingAverage;
+use crate::util::TimestampExt;
 
 const MAX_RTT_HISTORY_WINDOW: usize = 32;
 const UPDATE_INTERVAL: Duration = Duration::from_millis(25);
@@ -34,9 +37,9 @@ pub struct DelayController {
     max_rtt_history: VecDeque<Duration>,
 
     /// The next time we should poll.
-    next_timeout: Instant,
+    next_timeout: Timestamp,
     /// The last time we ingested a TWCC report.
-    last_twcc_report: Instant,
+    last_twcc_report: Timestamp,
 }
 
 impl DelayController {
@@ -48,8 +51,8 @@ impl DelayController {
             last_estimate: Some(initial_bitrate),
             smoothed_rtt: MovingAverage::new(RTT_SMOOTHING_FACTOR),
             max_rtt_history: VecDeque::default(),
-            next_timeout: already_happened(),
-            last_twcc_report: already_happened(),
+            next_timeout: Timestamp::MIN,
+            last_twcc_report: Timestamp::MIN,
         }
     }
 
@@ -59,7 +62,7 @@ impl DelayController {
         acked: &[AckedPacket],
         acked_bitrate: Option<Bitrate>,
         probe_bitrate: Option<Bitrate>,
-        now: Instant,
+        now: Timestamp,
     ) -> Option<Bitrate> {
         let mut max_rtt = None;
 
@@ -105,11 +108,11 @@ impl DelayController {
         self.last_estimate
     }
 
-    pub fn poll_timeout(&self) -> Instant {
+    pub fn poll_timeout(&self) -> Timestamp {
         self.next_timeout
     }
 
-    pub fn handle_timeout(&mut self, acked_bitrate: Option<Bitrate>, now: Instant) {
+    pub fn handle_timeout(&mut self, acked_bitrate: Option<Bitrate>, now: Timestamp) {
         if now < self.next_timeout {
             return;
         }
@@ -188,7 +191,7 @@ impl DelayController {
         observed_bitrate: Option<Bitrate>,
         probe_bitrate: Option<Bitrate>,
         mean_max_rtt: Option<Duration>,
-        now: Instant,
+        now: Timestamp,
     ) {
         // WebRTC's logic from delay_based_bwe.cc MaybeUpdateEstimate():
         // - If we have a probe result, apply it directly and skip delay-based updates
@@ -219,8 +222,8 @@ impl DelayController {
     }
 
     /// Whether the current trendline hypothesis is valid i.e. not too old.
-    fn trendline_hypothesis_valid(&self, now: Instant) -> bool {
-        now.duration_since(self.last_twcc_report)
+    fn trendline_hypothesis_valid(&self, now: Timestamp) -> bool {
+        now.saturating_duration_since(self.last_twcc_report)
             <= self
                 .get_smoothed_rtt()
                 .map(|rtt| rtt * 2)
@@ -233,9 +236,11 @@ impl DelayController {
 mod tests {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn periodic_updates_respect_their_deadline() {
-        let start = Instant::now();
+        let start = T0;
         let mut controller = DelayController::new(Bitrate::kbps(300));
         let throughput = Some(Bitrate::mbps(1));
         let estimate = controller.update(&[], throughput, None, start);

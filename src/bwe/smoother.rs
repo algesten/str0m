@@ -1,12 +1,15 @@
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::rtp_::Bitrate;
+use crate::util::TimestampExt;
 
 /// Time window for averaging estimate changes.
 const ESTIMATE_WINDOW: Duration = Duration::from_secs(3);
 
-type TimeBitrate = (Instant, Bitrate);
+type TimeBitrate = (Timestamp, Bitrate);
 
 const TOLERANCE: f64 = 0.05;
 
@@ -27,7 +30,7 @@ impl EstimateSmoother {
     }
 
     /// Record a new estimate and update the smoothed average.
-    pub fn record(&mut self, now: Instant, estimate: Bitrate) {
+    pub fn record(&mut self, now: Timestamp, estimate: Bitrate) {
         // Did value change from previous?
         let do_update = self.estimates.back().map(|b| b.1) != Some(estimate);
 
@@ -38,7 +41,7 @@ impl EstimateSmoother {
 
         // Remove entries older than the window.
         while let Some((time, _)) = self.estimates.front() {
-            if now.duration_since(*time) > ESTIMATE_WINDOW {
+            if now.saturating_duration_since(*time) > ESTIMATE_WINDOW {
                 // Keep last entry
                 if self.estimates.len() == 1 {
                     break;
@@ -100,9 +103,11 @@ fn in_tolerance(b1: Bitrate, b2: Bitrate) -> bool {
 mod test {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     fn emitted(smoothing: bool, steps: &[(u64, u64)]) -> Vec<Option<Bitrate>> {
         let mut smoother = EstimateSmoother::new();
-        let now = Instant::now();
+        let now = T0;
         steps
             .iter()
             .map(|&(ms, kbps)| {

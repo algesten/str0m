@@ -7,8 +7,9 @@
     feature = "apple-crypto",
 ))]
 
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::config::DtlsVersion;
 use str0m::net::{Protocol, Receive};
@@ -17,10 +18,12 @@ use str0m::{Input, Output, Reason, Rtc, RtcError};
 mod common;
 use common::init_crypto_default;
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 fn rejected_client_hello_still_exposes_new_handshake_deadline() {
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = Rtc::builder()
         .set_dtls_version(DtlsVersion::Dtls12)
         .build(now);

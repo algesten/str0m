@@ -5,9 +5,10 @@
 //! incorrectly used this value):
 //! <https://en.wikipedia.org/wiki/RTP_payload_formats#cite_note-55>
 
+use jiff::Timestamp;
 use std::collections::VecDeque;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::format::Codec;
 use str0m::media::{Direction, Frequency, MediaKind, MediaTime};
@@ -16,6 +17,8 @@ use str0m::{Event, Rtc, RtcError};
 
 mod common;
 use common::{Peer, TestRtc, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// G722 is a 16 kHz codec, but per RFC 3551 §4.5.2 its RTP timestamp clock runs at
 /// 8000 Hz. In the media (samples/frame) API str0m presents G722 as 16 kHz both
@@ -115,7 +118,7 @@ pub fn g722_media_mode_is_16khz_both_ways() -> Result<(), RtcError> {
     Ok(())
 }
 
-fn rtp_mode_g722(peer: Peer, now: Instant) -> Rtc {
+fn rtp_mode_g722(peer: Peer, now: Timestamp) -> Rtc {
     let mut b = Rtc::builder()
         .set_rtp_mode(true)
         .enable_raw_packets(true)
@@ -136,7 +139,7 @@ pub fn g722_rtp_mode_is_8khz_both_ways() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let (mut l, mut r) = connect_l_r_with_rtc(
         rtp_mode_g722(Peer::Left, now),
         rtp_mode_g722(Peer::Right, now),
@@ -227,7 +230,7 @@ pub fn g722_sample_send_to_rtp_receive() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     // L writes via the sample/frame API (16 kHz media time).
     let rtc_l = Rtc::builder()
         .clear_codecs()
@@ -323,7 +326,7 @@ pub fn g722_rtp_send_to_sample_receive() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     // L writes raw RTP at the 8 kHz wire clock.
     let rtc_l = Rtc::builder()
         .set_rtp_mode(true)

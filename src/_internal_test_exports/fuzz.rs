@@ -3,7 +3,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use base64ct::{Base64, Encoding};
 use is::stun::{StunMessage, StunMessageBuilder, StunPacket, TransId};
@@ -35,6 +37,8 @@ use super::Rng;
 #[allow(unused)]
 use super::setup::{random_config, random_depacketizer, random_extmap};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 pub fn rtx_buffer(data: &[u8]) {
     if data.len() < 4 {
         return;
@@ -44,7 +48,7 @@ pub fn rtx_buffer(data: &[u8]) {
     let max_age = data[2] as u64;
     let max_size = data[3] as usize;
     let mut buf = EvictingBuffer::new(buf_size as usize, Duration::from_secs(max_age), max_size);
-    let mut now = Instant::now();
+    let mut now = T0;
     let mut pos = 0;
 
     for d in &data[4..] {
@@ -120,7 +124,7 @@ pub fn depack(data: &[u8]) -> Option<()> {
 
     let exts = random_extmap(&mut rng, 10)?;
 
-    let start = Instant::now();
+    let start = T0;
 
     loop {
         let do_push = rng.bool()?;
@@ -149,7 +153,7 @@ pub fn depack(data: &[u8]) -> Option<()> {
 pub fn receive_register(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
     let mut rr = ReceiverRegister::new(None);
-    let start = Instant::now();
+    let start = T0;
     loop {
         match rng.u8(2)? {
             0 => {
@@ -177,7 +181,7 @@ pub fn receive_register(data: &[u8]) -> Option<()> {
 pub fn receive(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
 
-    let base = Instant::now();
+    let base = T0;
     let mut rtc = Rtc::new(base);
 
     let source = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 5000);
@@ -226,7 +230,7 @@ pub fn stun(data: &[u8]) -> Option<()> {
 pub fn rtcp(data: &[u8]) -> Option<()> {
     let mut feedback = VecDeque::new();
     Rtcp::read_packet(data, &mut feedback);
-    let now = Instant::now();
+    let now = T0;
     for feedback in RtcpFb::from_rtcp(feedback) {
         if let RtcpFb::Twcc(report) = feedback {
             let base = u64::from(report.base_seq).into();
@@ -244,7 +248,7 @@ pub fn rtcp(data: &[u8]) -> Option<()> {
 pub fn twcc(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
 
-    let start = Instant::now();
+    let start = T0;
     let mut now = start;
 
     let mut send = TwccSendRegister::new(rng.usize(2000)? + 1);
@@ -468,7 +472,7 @@ pub fn ice_agent(data: &[u8]) -> Option<()> {
         }
     }
 
-    let start = Instant::now();
+    let start = T0;
     let mut now = start;
     let mut outstanding: VecDeque<(TransId, Protocol, SocketAddr, SocketAddr)> = VecDeque::new();
 
@@ -691,7 +695,7 @@ fn signed_stun(
 
 fn ice_handle(
     agent: &mut IceAgent,
-    now: Instant,
+    now: Timestamp,
     proto: Protocol,
     source: SocketAddr,
     destination: SocketAddr,
@@ -760,7 +764,7 @@ pub fn candidate(data: &[u8]) -> Option<()> {
     });
     agent.add_remote_candidate(c);
 
-    let mut now = Instant::now();
+    let mut now = T0;
     for _ in 0..4 {
         agent.handle_timeout(now);
         while agent.poll_transmit().is_some() {}
@@ -930,7 +934,7 @@ const MEDIA_RIDS: [&str; 2] = ["l", "h"];
 struct MediaPeer {
     rtc: Rtc,
     remote: SrtpContext,
-    now: Instant,
+    now: Timestamp,
     mids: [Mid; 2],
     /// Next sequence number of our audio and video send streams.
     tx_seq: [u64; 2],
@@ -952,7 +956,7 @@ impl MediaPeer {
     fn new(rng: &mut Rng) -> Option<Self> {
         // SSRCs, ids and tie breakers come from fastrand.
         fastrand::seed(0);
-        let now = Instant::now();
+        let now = T0;
 
         let red = rng.bool()?;
         let rtp_mode = rng.bool()?;
@@ -1372,7 +1376,7 @@ impl MediaPeer {
 pub fn sdp_accept_offer(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
     fastrand::seed(0);
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = sdp_rtc(&mut rng, now)?;
 
     let sdp = if rng.bool()? {
@@ -1399,7 +1403,7 @@ pub fn sdp_accept_offer(data: &[u8]) -> Option<()> {
 pub fn sdp_accept_answer(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
     fastrand::seed(0);
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = sdp_rtc(&mut rng, now)?;
 
     let mut api = rtc.sdp_api();
@@ -1422,7 +1426,7 @@ pub fn sdp_accept_answer(data: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn sdp_rtc(rng: &mut Rng, now: Instant) -> Option<Rtc> {
+fn sdp_rtc(rng: &mut Rng, now: Timestamp) -> Option<Rtc> {
     let mut config = RtcConfig::new()
         .set_ice_lite(rng.u8(7)? == 0)
         .enable_opus(true, rng.bool()?)
@@ -1688,7 +1692,7 @@ fn sdp_line(rng: &mut Rng) -> Option<String> {
 
 /// Drive a freshly negotiated `Rtc` for a while: DTLS, ICE checks against the remote
 /// candidates, SCTP.
-fn run_negotiated(rtc: &mut Rtc, mut now: Instant) {
+fn run_negotiated(rtc: &mut Rtc, mut now: Timestamp) {
     for _ in 0..5 {
         for _ in 0..100 {
             match rtc.poll_output() {

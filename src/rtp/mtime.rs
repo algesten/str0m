@@ -4,7 +4,8 @@ use std::num::NonZeroU32;
 use std::ops::{Add, AddAssign, Sub, SubAssign};
 use std::str::FromStr;
 use std::time::Duration;
-use std::time::Instant;
+
+use jiff::Timestamp;
 
 use serde::{Deserialize, Serialize};
 
@@ -389,15 +390,15 @@ impl SubAssign for MediaTime {
     }
 }
 
-impl Sub<MediaTime> for Instant {
-    type Output = Instant;
+impl Sub<MediaTime> for Timestamp {
+    type Output = Timestamp;
 
     fn sub(self, rhs: MediaTime) -> Self::Output {
         self - Duration::from(rhs)
     }
 }
 
-impl SubAssign<MediaTime> for Instant {
+impl SubAssign<MediaTime> for Timestamp {
     fn sub_assign(&mut self, rhs: MediaTime) {
         *self = *self - rhs;
     }
@@ -409,15 +410,15 @@ impl AddAssign for MediaTime {
     }
 }
 
-impl Add<MediaTime> for Instant {
-    type Output = Instant;
+impl Add<MediaTime> for Timestamp {
+    type Output = Timestamp;
 
     fn add(self, rhs: MediaTime) -> Self::Output {
         self + Duration::from(rhs)
     }
 }
 
-impl AddAssign<MediaTime> for Instant {
+impl AddAssign<MediaTime> for Timestamp {
     fn add_assign(&mut self, rhs: MediaTime) {
         *self = *self + rhs;
     }

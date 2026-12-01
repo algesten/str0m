@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::format::Codec;
 use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt, Rid};
@@ -9,6 +10,8 @@ use tracing::info;
 
 mod common;
 use common::{TestRtc, connect_l_r, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 fn send_frame(
     l: &mut TestRtc,
@@ -41,7 +44,7 @@ fn received_frame(r: &TestRtc, pt: Pt, seq: u64) -> bool {
 #[test]
 fn ssrc_change_resets_every_payload_type_on_the_stream() -> Result<(), RtcError> {
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let (mut l, mut r) = connect_l_r_with_rtc(
         Rtc::builder().set_rtp_mode(true).build(now),
         Rtc::builder().build(now),

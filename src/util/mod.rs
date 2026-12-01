@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 mod bit_pattern;
 
@@ -7,8 +9,7 @@ pub(crate) use bit_pattern::BitPattern;
 pub(crate) mod value_history;
 
 mod time_tricks;
-pub(crate) use time_tricks::{InstantExt, SystemTimeExt, not_happening};
-pub(crate) use time_tricks::{already_happened, epoch_to_beginning};
+pub(crate) use time_tricks::{InstantEpoch, SystemTimeExt, TimestampExt};
 
 mod average;
 pub(crate) use average::MovingAverage;
@@ -17,7 +18,7 @@ pub(crate) trait Soonest {
     fn soonest(self, other: Self) -> Self;
 }
 
-impl<T: Default> Soonest for (Option<Instant>, T) {
+impl<T: Default> Soonest for (Option<Timestamp>, T) {
     fn soonest(self, other: Self) -> Self {
         match (self, other) {
             ((Some(v1), s1), (Some(v2), s2)) => {

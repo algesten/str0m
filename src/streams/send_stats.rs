@@ -1,10 +1,12 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::rtp::SeqNo;
 use crate::rtp_::{ReceptionReport, extend_u32};
 use crate::stats::{MediaEgressStats, RemoteIngressStats, StatsSnapshot};
 use crate::util::value_history::ValueHistory;
-use crate::util::{InstantExt, calculate_rtt};
+use crate::util::{TimestampExt, calculate_rtt};
 
 use super::MidRid;
 
@@ -89,7 +91,7 @@ impl StreamTxStats {
         self.rtt
     }
 
-    pub fn update_with_rr(&mut self, now: Instant, last_sent_seq_no: SeqNo, r: ReceptionReport) {
+    pub fn update_with_rr(&mut self, now: Timestamp, last_sent_seq_no: SeqNo, r: ReceptionReport) {
         let ntp_time = now.to_ntp_duration();
         let rtt = calculate_rtt(ntp_time, r.last_sr_delay, r.last_sr_time);
         self.rtt = rtt;
@@ -103,7 +105,7 @@ impl StreamTxStats {
             .push((*ext_seq, r.fraction_lost as f32 / u8::MAX as f32));
     }
 
-    pub(crate) fn fill(&mut self, snapshot: &mut StatsSnapshot, midrid: MidRid, now: Instant) {
+    pub(crate) fn fill(&mut self, snapshot: &mut StatsSnapshot, midrid: MidRid, now: Timestamp) {
         if self.bytes == 0 {
             return;
         }

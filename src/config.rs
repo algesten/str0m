@@ -1,7 +1,9 @@
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::Rtc;
 use crate::config::DtlsCert;
@@ -20,12 +22,12 @@ use crate::rtp_::{Bitrate, Extension, ExtensionMap};
 ///
 /// ```
 /// # #[cfg(feature = "openssl")] {
-/// use std::time::Instant;
+/// use jiff::Timestamp;
 /// use str0m::RtcConfig;
 ///
 /// let rtc = RtcConfig::new()
 ///     .set_ice_lite(true)
-///     .build(Instant::now());
+///     .build(Timestamp::now());
 /// # }
 /// ```
 ///
@@ -176,7 +178,7 @@ impl RtcConfig {
     ///
     /// ```
     /// use std::net::SocketAddr;
-    /// use std::time::Instant;
+    /// use jiff::Timestamp;
     /// use str0m::{Candidate, Rtc};
     ///
     /// // This host has sockets bound on two interfaces. Prefer the first.
@@ -191,7 +193,7 @@ impl RtcConfig {
     ///             65534
     ///         }
     ///     })
-    ///     .build(Instant::now());
+    ///     .build(Timestamp::now());
     ///
     /// rtc.add_local_candidate(Candidate::host(preferred, "udp").unwrap());
     /// rtc.add_local_candidate(Candidate::host(secondary, "udp").unwrap());
@@ -276,14 +278,14 @@ impl RtcConfig {
     ///
     /// ```
     /// # #[cfg(feature = "openssl")] {
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::RtcConfig;
     /// // For the session to use only OPUS and VP8.
     /// let mut rtc = RtcConfig::default()
     ///     .clear_codecs()
     ///     .enable_opus(true, false)
     ///     .enable_vp8(true)
-    ///     .build(Instant::now());
+    ///     .build(Timestamp::now());
     /// # }
     /// ```
     pub fn clear_codecs(mut self) -> Self {
@@ -949,7 +951,7 @@ impl RtcConfig {
     }
 
     /// Create a [`Rtc`] from the configuration.
-    pub fn build(self, start: Instant) -> Rtc {
+    pub fn build(self, start: Timestamp) -> Rtc {
         Rtc::new_from_config(self, start).expect("Failed to create Rtc from config")
     }
 }

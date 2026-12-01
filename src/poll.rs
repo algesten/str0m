@@ -240,10 +240,12 @@ mod tests {
     use crate::crypto::dtls::{KeyingMaterial, SrtpProfile};
     use crate::media::MediaKind;
     use crate::{Input, Output};
-    use std::time::Instant;
+    use jiff::Timestamp;
+
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
     fn idle_rtc() -> Rtc {
-        let now = Instant::now();
+        let now = T0;
         let mut rtc = Rtc::builder()
             .enable_bwe(Some(Bitrate::kbps(300)))
             .build(now);

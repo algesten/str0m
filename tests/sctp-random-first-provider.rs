@@ -1,14 +1,16 @@
+use jiff::Timestamp;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
 
 use str0m::Rtc;
 use str0m::crypto::{CryptoError, CryptoProvider, SecureRandom, from_feature_flags};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 // sctp-proto holds one random source per process, so this is the only test in this file.
 #[test]
 fn only_the_selected_provider_is_called() {
-    let now = Instant::now();
+    let now = T0;
     let _first = Rtc::builder().build(now);
     let mut second = Rtc::builder()
         .set_crypto_provider(Arc::new(CryptoProvider {

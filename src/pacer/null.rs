@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::time::Instant;
+
+use jiff::Timestamp;
 
 use super::Pacer;
 use super::PaddingRequest;
@@ -11,13 +12,13 @@ use crate::rtp_::{Bitrate, DataSize, MidRid, TwccClusterId};
 /// A null pacer that doesn't pace.
 #[derive(Debug, Default)]
 pub struct NullPacer {
-    last_sends: HashMap<MidRid, Instant>,
+    last_sends: HashMap<MidRid, Timestamp>,
     /// Snapshots from the last `handle_timeout`. `poll_queue` counts off
     /// each packet it hands out.
     queue_states: Vec<QueueState>,
     /// Set when `poll_queue` hands out a queue that `register_send` never confirms:
     /// the stream had nothing to send after all, so the snapshot is stale.
-    unsent_since: Option<Instant>,
+    unsent_since: Option<Timestamp>,
 }
 
 impl Pacer for NullPacer {
@@ -28,7 +29,7 @@ impl Pacer for NullPacer {
     fn set_padding_rate(&mut self, _padding_bitrate: Bitrate) {
         // We don't care
     }
-    fn poll_timeout(&self) -> (Option<Instant>, Reason) {
+    fn poll_timeout(&self) -> (Option<Timestamp>, Reason) {
         // Only a poll that sent nothing needs a fresh snapshot: other queued packets go
         // out on the next poll. New media requests a timeout, and receiving a NACK
         // refreshes the snapshot through Rtc::handle_input before polling resumes.
@@ -37,7 +38,7 @@ impl Pacer for NullPacer {
 
     fn handle_timeout(
         &mut self,
-        _now: Instant,
+        _now: Timestamp,
         iter: impl Iterator<Item = QueueState>,
     ) -> Option<PaddingRequest> {
         self.unsent_since = None;
@@ -61,7 +62,7 @@ impl Pacer for NullPacer {
         Some((queue.midrid, None))
     }
 
-    fn register_send(&mut self, now: Instant, _packet_size: DataSize, from: MidRid) {
+    fn register_send(&mut self, now: Timestamp, _packet_size: DataSize, from: MidRid) {
         self.unsent_since = None;
         let e = self.last_sends.entry(from).or_insert(now);
         *e = now;
@@ -73,7 +74,9 @@ mod test {
     use super::*;
     use crate::pacer::QueueSnapshot;
 
-    fn queue(mid: &str, packet_count: u32, now: Instant) -> QueueState {
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
+    fn queue(mid: &str, packet_count: u32, now: Timestamp) -> QueueState {
         QueueState {
             midrid: MidRid(mid.into(), None),
             unpaced: true,
@@ -88,7 +91,7 @@ mod test {
 
     #[test]
     fn drains_every_queue_without_another_timeout() {
-        let now = Instant::now();
+        let now = T0;
         let mut pacer = NullPacer::default();
         let queues = [queue("a", 2, now), queue("b", 1, now), queue("c", 0, now)];
         pacer.handle_timeout(now, queues.into_iter());
@@ -108,7 +111,7 @@ mod test {
 
     #[test]
     fn unsent_poll_asks_for_a_fresh_snapshot() {
-        let now = Instant::now();
+        let now = T0;
         let mut pacer = NullPacer::default();
         pacer.handle_timeout(now, [queue("a", 1, now), queue("b", 1, now)].into_iter());
 
@@ -126,7 +129,7 @@ mod test {
 
     #[test]
     fn round_robin_by_least_recently_sent() {
-        let now = Instant::now();
+        let now = T0;
         let mut pacer = NullPacer::default();
         pacer.register_send(now, DataSize::bytes(100), MidRid("a".into(), None));
         let later = now + std::time::Duration::from_millis(1);

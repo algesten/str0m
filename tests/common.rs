@@ -1,10 +1,11 @@
 #![allow(unused)]
+use jiff::{SignedDuration, Timestamp};
 use std::cell::{Cell, RefCell};
 use std::io::Cursor;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Once};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::{Input as NetemInput, Netem, NetemConfig, Output as NetemOutput};
 
@@ -21,6 +22,8 @@ use str0m::rtp::RtpHeader;
 use str0m::{Event, Input, Output, Rtc, RtcConfig, RtcError};
 use tracing::Span;
 use tracing::info_span;
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Peer for test peers - Left or Right.
 /// Used to determine which crypto provider to use based on environment variables.
@@ -73,16 +76,16 @@ impl AsRef<[u8]> for PendingPacket {
 pub struct TestRtc {
     pub span: Span,
     pub rtc: Rtc,
-    pub start: Instant,
-    pub last: Instant,
-    pub events: Vec<(Instant, Event)>,
+    pub start: Timestamp,
+    pub last: Timestamp,
+    pub events: Vec<(Timestamp, Event)>,
     pub pending: Netem<PendingPacket>,
     pub forced_time_advance: Duration,
 }
 
 impl TestRtc {
     pub fn new(peer: Peer) -> Self {
-        let now = Instant::now();
+        let now = T0;
         let rtc = if let Some(crypto) = peer.crypto_provider() {
             Rtc::builder().set_crypto_provider(crypto).build(now)
         } else {
@@ -95,7 +98,7 @@ impl TestRtc {
     /// Like [`TestRtc::new`], but lets the caller customise the `RtcConfig`
     /// builder — e.g. to enable a non-default codec such as H.266.
     pub fn new_with_config(peer: Peer, f: impl FnOnce(RtcConfig) -> RtcConfig) -> Self {
-        let now = Instant::now();
+        let now = T0;
         let builder = Rtc::builder();
         let builder = if let Some(crypto) = peer.crypto_provider() {
             builder.set_crypto_provider(crypto)
@@ -107,7 +110,7 @@ impl TestRtc {
     }
 
     pub fn new_with_rtc(span: Span, rtc: Rtc) -> Self {
-        let now = Instant::now();
+        let now = T0;
         TestRtc {
             span,
             rtc,
@@ -141,7 +144,7 @@ impl TestRtc {
     }
 
     pub fn duration(&self) -> Duration {
-        self.last - self.start
+        Duration::try_from(self.last.duration_since(self.start)).unwrap()
     }
 
     pub fn params_opus(&self) -> PayloadParams {
@@ -237,8 +240,8 @@ pub fn progress(l: &mut TestRtc, r: &mut TestRtc) -> Result<(), RtcError> {
         if let Some(first_time) = first_time {
             // The idea is that we try to advance all the components that might be
             // within some distance of each other.
-            let elapsed = time.saturating_duration_since(first_time);
-            if elapsed >= Duration::from_millis(5) {
+            let elapsed = time.duration_since(first_time);
+            if elapsed >= SignedDuration::from_millis(5) {
                 break;
             }
         } else {
@@ -282,7 +285,7 @@ pub fn capture_rtp_profiles(l: &mut TestRtc, r: &mut TestRtc) -> Result<Vec<u16>
 fn progress_one(
     l: &mut TestRtc,
     r: &mut TestRtc,
-    time: Instant,
+    time: Timestamp,
     is_l: bool,
     is_netem: bool,
 ) -> Result<(), RtcError> {
@@ -307,7 +310,7 @@ fn progress_one(
 /// Deliver one packet from rtc.pending to rtc. No timeout processing.
 fn netem_to_rtc(
     rtc: &mut TestRtc,
-    time: Instant,
+    time: Timestamp,
     other_netem: &mut Netem<PendingPacket>,
 ) -> Result<(), RtcError> {
     rtc.pending.handle_input(NetemInput::Timeout(time));
@@ -335,7 +338,7 @@ fn netem_to_rtc(
 /// Process rtc timeout and poll until next timeout, queueing transmits in other_netem.
 pub(crate) fn rtc_timeout(
     rtc: &mut TestRtc,
-    time: Instant,
+    time: Timestamp,
     other_netem: &mut Netem<PendingPacket>,
 ) -> Result<(), RtcError> {
     rtc.span
@@ -348,7 +351,7 @@ pub(crate) fn rtc_timeout(
 
 fn rtc_poll_to_timeout(
     rtc: &mut TestRtc,
-    time: Instant,
+    time: Timestamp,
     other_netem: &mut Netem<PendingPacket>,
 ) -> Result<(), RtcError> {
     loop {
@@ -532,13 +535,16 @@ pub fn connect_l_r() -> (TestRtc, TestRtc) {
         rtc2_builder = rtc2_builder.set_crypto_provider(crypto);
     }
 
-    let now = Instant::now();
+    let now = T0;
     connect_l_r_with_rtc(rtc1_builder.build(now), rtc2_builder.build(now))
 }
 
 pub fn connect_l_r_with_rtc(rtc1: Rtc, rtc2: Rtc) -> (TestRtc, TestRtc) {
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc1);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc2);
+    // Offset R so the two sides' timeouts don't tie.
+    r.start += Duration::from_micros(1);
+    r.last = r.start;
 
     let host1 = Candidate::host((Ipv4Addr::new(1, 1, 1, 1), 1000).into(), "udp").unwrap();
     let host2 = Candidate::host((Ipv4Addr::new(2, 2, 2, 2), 2000).into(), "udp").unwrap();

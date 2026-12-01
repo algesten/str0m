@@ -1,5 +1,6 @@
 use std::time::Duration;
-use std::time::Instant;
+
+use jiff::Timestamp;
 
 use crate::io::DATAGRAM_MAX_PACKET_SIZE;
 use crate::rtp_::SeqNo;
@@ -24,7 +25,7 @@ pub(crate) struct RtxCache {
 #[derive(Debug)]
 pub(crate) struct CachedPacket {
     pub packet: RtpPacket,
-    pub last_resend: Option<Instant>,
+    pub last_resend: Option<Timestamp>,
 }
 
 impl RtxCache {
@@ -35,7 +36,7 @@ impl RtxCache {
         }
     }
 
-    pub fn cache_sent_packet(&mut self, packet: RtpPacket, now: Instant) {
+    pub fn cache_sent_packet(&mut self, packet: RtpPacket, now: Timestamp) {
         assert!(packet.nackable);
         let seq_no = packet.seq_no;
         let quantized_size = packet.payload.len() / RTX_CACHE_SIZE_QUANTIZER;
@@ -65,7 +66,7 @@ impl RtxCache {
         Some(&mut self.get_cached_packet_by_seq_no(*seq_no)?.packet)
     }
 
-    fn remove_old_packets(&mut self, now: Instant) {
+    fn remove_old_packets(&mut self, now: Timestamp) {
         self.packet_by_seq_no.maybe_evict(now);
     }
 
@@ -96,7 +97,9 @@ mod test {
 
     use super::*;
 
-    fn packet(now: Instant, seq_no: u64, millis: u64) -> RtpPacket {
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
+    fn packet(now: Timestamp, seq_no: u64, millis: u64) -> RtpPacket {
         RtpPacket {
             header: RtpHeader::default(),
             seq_no: seq_no.into(),
@@ -109,13 +112,13 @@ mod test {
         }
     }
 
-    fn after(now: Instant, millis: u64) -> Instant {
+    fn after(now: Timestamp, millis: u64) -> Timestamp {
         now + Duration::from_millis(millis)
     }
 
     #[test]
     fn resend_history_follows_cache_eviction_and_reset() {
-        let now = Instant::now();
+        let now = T0;
         let mut cache = RtxCache::new(10, Duration::from_secs(3));
         cache.cache_sent_packet(packet(now, 1, 0), now);
         cache
@@ -141,7 +144,7 @@ mod test {
 
     #[test]
     fn resend_history_is_retained_for_every_cached_packet() {
-        let now = Instant::now();
+        let now = T0;
         let mut cache = RtxCache::new(5000, Duration::from_secs(3));
         for seq in 0..5000 {
             cache.cache_sent_packet(packet(now, seq, 0), now);
@@ -161,7 +164,7 @@ mod test {
 
     #[test]
     fn rtx_cache_0_sized() {
-        let now = Instant::now();
+        let now = T0;
         let mut rtx_cache = RtxCache::new(0, Duration::from_secs(3));
         rtx_cache.cache_sent_packet(packet(now, 1, 10), after(now, 10));
         assert_eq!(
@@ -178,7 +181,7 @@ mod test {
 
     #[test]
     fn rtx_cache_0_duration() {
-        let now = Instant::now();
+        let now = T0;
         let mut rtx_cache = RtxCache::new(10, Duration::from_secs(0));
         rtx_cache.cache_sent_packet(packet(now, 1, 10), after(now, 10));
         assert_eq!(
@@ -192,7 +195,7 @@ mod test {
 
     #[test]
     fn rtx_cache_1_sized() {
-        let now = Instant::now();
+        let now = T0;
         let mut rtx_cache = RtxCache::new(1, Duration::from_secs(3));
         rtx_cache.cache_sent_packet(packet(now, 1, 10), after(now, 10));
         assert_eq!(
@@ -221,7 +224,7 @@ mod test {
 
     #[test]
     fn rtx_cache_100_sized_backwards() {
-        let now = Instant::now();
+        let now = T0;
         let mut rtx_cache = RtxCache::new(100, Duration::from_secs(3));
 
         for i in 1..=200 {
@@ -253,7 +256,7 @@ mod test {
 
     #[test]
     fn rtx_cache_eviction() {
-        let now = Instant::now();
+        let now = T0;
         // Cache can take all entries
         let mut rtx_cache = RtxCache::new(400, Duration::from_secs(1));
         for i in 1..=200 {

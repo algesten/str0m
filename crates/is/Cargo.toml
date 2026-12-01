@@ -18,6 +18,7 @@ _internal_test_exports = ["str0m-proto/_internal_test_exports"]
 [dependencies]
 str0m-proto = { workspace = true, default-features = false }
 tracing.workspace = true
+jiff.workspace = true
 serde.workspace = true
 crc.workspace = true
 subtle.workspace = true

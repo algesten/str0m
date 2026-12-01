@@ -1,7 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::Event;
 use crate::bwe::BweKind;
@@ -39,7 +41,8 @@ use crate::rtp_::{SrtpContext, Ssrc};
 use crate::rtp_::{TwccRecvRegister, TwccSendRegister};
 use crate::stats::StatsSnapshot;
 use crate::streams::{RtpPacket, StreamTimeoutConfig, Streams};
-use crate::util::{Soonest, SystemTimeExt, already_happened, not_happening};
+use crate::util::TimestampExt;
+use crate::util::{Soonest, SystemTimeExt};
 use crate::{Reason, net};
 use crate::{RtcConfig, RtcError};
 
@@ -94,8 +97,8 @@ pub(crate) struct Session {
 
     srtp_rx: Option<SrtpContext>,
     srtp_tx: Option<SrtpContext>,
-    last_nack: Instant,
-    last_twcc: Instant,
+    last_nack: Timestamp,
+    last_twcc: Timestamp,
     twcc: u64,
     twcc_rx_register: TwccRecvRegister,
     twcc_tx_register: TwccSendRegister,
@@ -163,7 +166,7 @@ struct LastRrtr {
     /// Middle 32 bits of the RRTR NTP timestamp (compact NTP / LRR).
     lrr: u32,
     /// When the RRTR arrived locally.
-    received_at: Instant,
+    received_at: Timestamp,
 }
 
 #[derive(Clone, Copy)]
@@ -174,7 +177,7 @@ pub(crate) struct Application {
 }
 
 impl Session {
-    pub fn new(config: &RtcConfig) -> Self {
+    pub fn new(config: &RtcConfig, start: Timestamp) -> Self {
         let mut id = SessionId::new();
         // Max 2^62 - 1: https://bugzilla.mozilla.org/show_bug.cgi?id=861895
         const MAX_ID: u64 = 2_u64.pow(62) - 1;
@@ -195,7 +198,12 @@ impl Session {
         Session {
             id,
             medias: vec![],
-            streams: Streams::new(enable_stats, *config.mtu.end(), config.pause_threshold),
+            streams: Streams::new(
+                enable_stats,
+                *config.mtu.end(),
+                config.pause_threshold,
+                start,
+            ),
             app: None,
             reordering_size_audio: config.reordering_size_audio,
             reordering_size_video: config.reordering_size_video,
@@ -212,8 +220,8 @@ impl Session {
 
             srtp_rx: None,
             srtp_tx: None,
-            last_nack: already_happened(),
-            last_twcc: already_happened(),
+            last_nack: Timestamp::MIN,
+            last_twcc: Timestamp::MIN,
             twcc: 0,
             twcc_rx_register: TwccRecvRegister::new(100),
             twcc_tx_register: TwccSendRegister::new(1000),
@@ -289,7 +297,7 @@ impl Session {
         self.srtp_tx = Some(SrtpContext::new(crypto, srtp_profile, &mat, left));
     }
 
-    pub fn handle_timeout(&mut self, now: Instant, wake: &mut Wake) -> Result<(), RtcError> {
+    pub fn handle_timeout(&mut self, now: Timestamp, wake: &mut Wake) -> Result<(), RtcError> {
         if self.rtp_closing {
             // Closing only drains previously queued BYEs; this timeout changes nothing.
             wake.no_events();
@@ -302,7 +310,7 @@ impl Session {
 
         let sender_ssrc = self.streams.first_ssrc_local();
 
-        let do_nack = now >= self.nack_at().unwrap_or(not_happening());
+        let do_nack = now >= self.nack_at().unwrap_or(Timestamp::MAX);
 
         self.streams.handle_timeout(
             now,
@@ -364,7 +372,7 @@ impl Session {
         Ok(())
     }
 
-    fn handle_timeout_bwe(&mut self, now: Instant) -> Option<(Mid, Pt)> {
+    fn handle_timeout_bwe(&mut self, now: Timestamp) -> Option<(Mid, Pt)> {
         self.bwe.as_ref()?;
 
         // We can request probes once SRTP keys are available and a non-stopped,
@@ -394,7 +402,7 @@ impl Session {
         probe_media
     }
 
-    fn update_queue_state(&mut self, now: Instant, probe_media: Option<(Mid, Pt)>) {
+    fn update_queue_state(&mut self, now: Timestamp, probe_media: Option<(Mid, Pt)>) {
         // Do not make unsendable media/padding ready before DTLS supplies keys.
         // Otherwise an immediate pacer deadline can starve the application's I/O.
         if self.srtp_tx.is_none() {
@@ -455,7 +463,7 @@ impl Session {
             .map(|p| p.pt())
     }
 
-    fn create_twcc_feedback(&mut self, sender_ssrc: Ssrc, now: Instant) -> Option<()> {
+    fn create_twcc_feedback(&mut self, sender_ssrc: Ssrc, now: Timestamp) -> Option<()> {
         self.last_twcc = now;
         let mut twcc = self.twcc_rx_register.build_report(self.mtu() - 100)?;
 
@@ -497,7 +505,7 @@ impl Session {
         }));
     }
 
-    pub fn handle_rtp_receive(&mut self, now: Instant, message: &[u8], wake: &mut Wake) {
+    pub fn handle_rtp_receive(&mut self, now: Timestamp, message: &[u8], wake: &mut Wake) {
         let Some(header) = RtpHeader::parse(message, &self.exts) else {
             // Parsing has not touched stream state. Later rejection paths can have.
             wake.no_events();
@@ -509,7 +517,7 @@ impl Session {
         self.handle_rtp(now, header, message);
     }
 
-    pub fn handle_rtcp_receive(&mut self, now: Instant, message: &[u8], wake: &mut Wake) {
+    pub fn handle_rtcp_receive(&mut self, now: Timestamp, message: &[u8], wake: &mut Wake) {
         // According to spec, the outer enclosing SRTCP packet should always be a SR or RR,
         // even if it's irrelevant and empty.
         // In practice I'm not sure that is happening, because libWebRTC hates empty packets.
@@ -520,7 +528,11 @@ impl Session {
         }
     }
 
-    fn mid_and_ssrc_for_header(&mut self, now: Instant, header: &RtpHeader) -> Option<(Mid, Ssrc)> {
+    fn mid_and_ssrc_for_header(
+        &mut self,
+        now: Timestamp,
+        header: &RtpHeader,
+    ) -> Option<(Mid, Ssrc)> {
         let ssrc_header = header.ssrc;
 
         // SSRC 0 is used for non-media BWE probes from libwebrtc.
@@ -624,7 +636,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn handle_rtp(&mut self, now: Instant, mut header: RtpHeader, buf: &[u8]) {
+    pub(crate) fn handle_rtp(&mut self, now: Timestamp, mut header: RtpHeader, buf: &[u8]) {
         // Rewrite absolute-send-time (if present) to be relative to now.
         header.ext_vals.update_absolute_send_time(now);
 
@@ -925,7 +937,7 @@ impl Session {
         header.has_padding && header.ext_vals.rid.is_none() && has_rtx && is_expected_rid
     }
 
-    fn handle_rtcp(&mut self, now: Instant, buf: &[u8], wake: &mut Wake) -> Option<()> {
+    fn handle_rtcp(&mut self, now: Timestamp, buf: &[u8], wake: &mut Wake) -> Option<()> {
         let srtp: &mut SrtpContext = self.srtp_rx.as_mut()?;
         let unprotected = srtp.unprotect_rtcp(buf)?;
 
@@ -1124,7 +1136,7 @@ impl Session {
                 let deadline = buf.recovery_candidate().and_then(|(range, received)| {
                     match self.streams.stream_rx_by_midrid(MidRid(mid, rid)) {
                         Some(stream) => stream.recovery_deadline(range, received),
-                        None => received.checked_add(Duration::from_millis(300)),
+                        None => received.checked_add(Duration::from_millis(300)).ok(),
                     }
                 });
                 buf.set_recovery_deadline(deadline);
@@ -1132,7 +1144,7 @@ impl Session {
         }
     }
 
-    pub fn poll_event_fallible(&mut self, now: Instant) -> Result<Option<Event>, RtcError> {
+    pub fn poll_event_fallible(&mut self, now: Timestamp) -> Result<Option<Event>, RtcError> {
         // Not relevant in rtp_mode, where the packets are picked up by poll_event().
         if self.rtp_mode {
             return Ok(None);
@@ -1154,9 +1166,9 @@ impl Session {
         self.srtp_rx.is_some() && self.srtp_tx.is_some()
     }
 
-    pub fn poll_datagram(&mut self, now: Instant) -> Option<net::DatagramSend> {
+    pub fn poll_datagram(&mut self, now: Timestamp) -> Option<net::DatagramSend> {
         // Time must have progressed forward from start value.
-        if now == already_happened() {
+        if now == Timestamp::MIN {
             return None;
         }
 
@@ -1250,7 +1262,7 @@ impl Session {
         }
     }
 
-    fn poll_packet(&mut self, now: Instant) -> Option<DatagramSend> {
+    fn poll_packet(&mut self, now: Timestamp) -> Option<DatagramSend> {
         let srtp_tx = self.srtp_tx.as_mut()?;
 
         // Figure out which, if any, queue to poll
@@ -1324,12 +1336,12 @@ impl Session {
         Some(protected.into())
     }
 
-    pub fn poll_timeout(&mut self) -> (Option<Instant>, Reason) {
+    pub fn poll_timeout(&mut self) -> (Option<Timestamp>, Reason) {
         if self.rtp_closing {
             return if self.feedback_tx.is_empty() {
                 (None, Reason::NotHappening)
             } else {
-                (Some(already_happened()), Reason::Feedback)
+                (Some(Timestamp::MIN), Reason::Feedback)
             };
         }
 
@@ -1372,15 +1384,15 @@ impl Session {
         self.medias.iter().any(|m| m.mid() == mid) || self.app.is_some_and(|app| app.mid == mid)
     }
 
-    fn regular_feedback_at(&self) -> Option<Instant> {
+    fn regular_feedback_at(&self) -> Option<Timestamp> {
         self.streams.regular_feedback_at(self.intervals)
     }
 
-    fn paused_at(&self) -> Option<Instant> {
+    fn paused_at(&self) -> Option<Timestamp> {
         self.streams.paused_at()
     }
 
-    fn nack_at(&self) -> Option<Instant> {
+    fn nack_at(&self) -> Option<Timestamp> {
         // Paused streams stop counting as NACK-enabled once their pending retries finish,
         // so an idle session doesn't wake every NACK_MIN_INTERVAL for as long as it lives.
         if !self.streams.any_nack_enabled() {
@@ -1390,7 +1402,7 @@ impl Session {
         Some(self.last_nack + NACK_MIN_INTERVAL)
     }
 
-    fn twcc_at(&self) -> Option<Instant> {
+    fn twcc_at(&self) -> Option<Timestamp> {
         // Early RTX padding can create transport receipts before any receive stream exists.
         // Scheduling by pending receipts ensures that padding still receives timely feedback.
         if self.enable_twcc_feedback && self.twcc_rx_register.has_unreported() {
@@ -1407,7 +1419,7 @@ impl Session {
         }
     }
 
-    pub fn visit_stats(&mut self, now: Instant, snapshot: &mut StatsSnapshot) {
+    pub fn visit_stats(&mut self, now: Timestamp, snapshot: &mut StatsSnapshot) {
         for stream in self.streams.streams_tx() {
             stream.visit_stats(snapshot, now);
         }
@@ -1495,7 +1507,7 @@ impl Session {
         self.medias.iter_mut().find(|m| m.mid() == mid)
     }
 
-    fn do_payload(&mut self, now: Instant) -> Result<(), RtcError> {
+    fn do_payload(&mut self, now: Timestamp) -> Result<(), RtcError> {
         let mtu = self.mtu();
         for m in &mut self.medias {
             m.do_payload(
@@ -1642,8 +1654,10 @@ mod tests {
     use crate::poll::Readiness;
     use crate::rtp_::RtcpPacket;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     fn keyed_session() -> Session {
-        let mut session = Session::new(&RtcConfig::default());
+        let mut session = Session::new(&RtcConfig::default(), T0);
         let crypto = crate::crypto::test_default_provider();
         let profile = SrtpProfile::AEAD_AES_128_GCM;
         let mat = KeyingMaterial::new(&vec![0; profile.keying_material_len()]);
@@ -1653,7 +1667,7 @@ mod tests {
 
     #[test]
     fn readiness_closed_session_timeout_preserves_pending_bye() {
-        let now = Instant::now();
+        let now = T0;
         let mut session = keyed_session();
         session
             .streams
@@ -1677,7 +1691,7 @@ mod tests {
         let mut session = keyed_session();
         let before = session.poll_timeout();
         let mut readiness = Readiness::idle();
-        session.handle_rtp_receive(Instant::now(), &[0x80], &mut readiness.wake());
+        session.handle_rtp_receive(T0, &[0x80], &mut readiness.wake());
         assert!(!readiness.wants_events());
         assert!(!readiness.wants_timeout());
         assert_eq!(session.poll_timeout(), before);
@@ -1686,11 +1700,11 @@ mod tests {
 
     #[test]
     fn readiness_valid_rtp_header_keeps_wake_even_without_keys() {
-        let mut session = Session::new(&RtcConfig::default());
+        let mut session = Session::new(&RtcConfig::default(), T0);
         let mut readiness = Readiness::idle();
         // SSRC 0 creates a probe receive stream before the missing-key check.
         let packet = [0x80, 96, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
-        session.handle_rtp_receive(Instant::now(), &packet, &mut readiness.wake());
+        session.handle_rtp_receive(T0, &packet, &mut readiness.wake());
         assert!(session.streams.has_stream_rx(0.into()));
         assert!(readiness.wants_events());
         assert!(readiness.wants_timeout());
@@ -1698,10 +1712,10 @@ mod tests {
 
     #[test]
     fn readiness_rejected_rtcp_does_not_wake() {
-        for mut session in [Session::new(&RtcConfig::default()), keyed_session()] {
+        for mut session in [Session::new(&RtcConfig::default(), T0), keyed_session()] {
             let before = session.poll_timeout();
             let mut readiness = Readiness::idle();
-            session.handle_rtcp_receive(Instant::now(), &[0; 32], &mut readiness.wake());
+            session.handle_rtcp_receive(T0, &[0; 32], &mut readiness.wake());
             assert!(!readiness.wants_events());
             assert!(!readiness.wants_timeout());
             assert_eq!(session.poll_timeout(), before);
@@ -1712,7 +1726,7 @@ mod tests {
     #[test]
     fn readiness_rtcp_app_feedback_only_wakes_events() {
         for mixed in [false, true] {
-            let now = Instant::now();
+            let now = T0;
             let mut session = keyed_session();
             let before = session.poll_timeout();
             let feedback = crate::rtp_::AppSpecificFeedback {
@@ -1766,7 +1780,7 @@ mod tests {
             .unwrap()
             .protect_rtcp(&[0x80, 201, 0, 1, 0, 0, 0, 1], Vec::new());
         let mut readiness = Readiness::idle();
-        session.handle_rtcp_receive(Instant::now(), &packet, &mut readiness.wake());
+        session.handle_rtcp_receive(T0, &packet, &mut readiness.wake());
         assert!(readiness.wants_events());
         assert!(!readiness.wants_timeout());
         assert!(matches!(session.poll_event(), Some(Event::RawPacket(_))));
@@ -1776,11 +1790,11 @@ mod tests {
     #[test]
     fn session_mtu_matches_config() {
         let cfg = RtcConfig::default();
-        let s = Session::new(&cfg);
+        let s = Session::new(&cfg, T0);
         assert_eq!(s.mtu(), DATAGRAM_MTU_TARGET);
 
         let cfg = RtcConfig::default().set_mtu(900..=1280);
-        let s = Session::new(&cfg);
+        let s = Session::new(&cfg, T0);
         assert_eq!(s.mtu(), 900);
     }
 

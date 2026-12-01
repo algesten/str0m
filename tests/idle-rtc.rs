@@ -1,7 +1,10 @@
-use std::time::{Duration, Instant};
+use jiff::Timestamp;
+use std::time::Duration;
 
 use is::IceConnectionState;
 use str0m::{Event, Input, Output, Rtc, RtcError};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Create an RTC instance, but only update its time, without feeding it any input.
 /// It should not create any output, busy-loop, or error out.
@@ -11,7 +14,7 @@ pub fn idle_rtc_instance() -> Result<(), RtcError> {
     const SPIN_THRESHOLD: usize = 2;
     const MAX_ADVANCE: Duration = Duration::from_secs(60 * 10);
 
-    let mut next_time = Instant::now();
+    let mut next_time = T0;
     let mut spin_count = 0;
     let mut rtc = Rtc::new(next_time);
 
@@ -35,7 +38,8 @@ pub fn idle_rtc_instance() -> Result<(), RtcError> {
                     // Don't advance time too far.
                     // We're especially mindful of the `not_happening()` timeout, although we can't
                     // access that from this test.
-                    let to_next = t.saturating_duration_since(next_time);
+                    let to_next =
+                        Duration::try_from(t.duration_since(next_time)).unwrap_or_default();
                     next_time = if to_next > MAX_ADVANCE {
                         next_time + MAX_ADVANCE
                     } else {

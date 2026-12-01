@@ -1,4 +1,4 @@
-use std::time::Instant;
+use jiff::Timestamp;
 
 mod common;
 use common::TestRtc;
@@ -18,6 +18,8 @@ use str0m::media::Mid;
 use str0m::media::Pt;
 use tracing::Span;
 use tracing::info_span;
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 #[test]
 pub fn stop_media_then_remote_recycles_slot() {
@@ -294,7 +296,7 @@ pub fn recycling_with_media_type_change() {
             None,
             FormatParams::default(),
         );
-        TestRtc::new_with_rtc(span, b.build(Instant::now()))
+        TestRtc::new_with_rtc(span, b.build(T0))
     };
     let mut l = build(info_span!("L"));
     let mut r = build(info_span!("R"));
@@ -517,7 +519,7 @@ fn build_params(span: Span, params: &[PayloadParams]) -> TestRtc {
             p.spec().format,
         );
     }
-    TestRtc::new_with_rtc(span, b.build(Instant::now()))
+    TestRtc::new_with_rtc(span, b.build(T0))
 }
 
 fn vp8(pt: u8) -> PayloadParams {

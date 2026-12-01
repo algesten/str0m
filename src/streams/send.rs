@@ -2,7 +2,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
+
+use jiff::Timestamp;
 
 use crate::config_mod::RtcpReportIntervals;
 use crate::format::CodecConfig;
@@ -24,8 +25,8 @@ use crate::rtp_::{Pt, Rid, RtcpFb, SenderInfo, SenderReport, Ssrc};
 use crate::rtp_::{SRTP_BLOCK_SIZE, SeqNo};
 use crate::session::PacketReceipt;
 use crate::stats::StatsSnapshot;
+use crate::util::TimestampExt;
 use crate::util::value_history::ValueHistory;
-use crate::util::{InstantExt, already_happened, not_happening};
 
 use super::RtpPacket;
 use super::register_nack::DEFAULT_RTT;
@@ -49,7 +50,7 @@ pub trait StreamTxQueueInfo {
     /// When this queue information was sampled.
     ///
     /// Compare this value between reads to determine whether str0m has computed a new sample.
-    fn created_at(&self) -> Instant;
+    fn created_at(&self) -> Timestamp;
 
     /// Total number of bytes in the queue.
     fn byte_size(&self) -> usize;
@@ -58,11 +59,11 @@ pub trait StreamTxQueueInfo {
     fn packet_count(&self) -> usize;
 
     /// When the first packet still in the queue was enqueued.
-    fn first_unsent(&self) -> Option<Instant>;
+    fn first_unsent(&self) -> Option<Timestamp>;
 }
 
 impl StreamTxQueueInfo for QueueSnapshot {
-    fn created_at(&self) -> Instant {
+    fn created_at(&self) -> Timestamp {
         self.created_at
     }
 
@@ -74,7 +75,7 @@ impl StreamTxQueueInfo for QueueSnapshot {
         self.packet_count as usize
     }
 
-    fn first_unsent(&self) -> Option<Instant> {
+    fn first_unsent(&self) -> Option<Timestamp> {
         self.first_unsent
     }
 }
@@ -115,10 +116,10 @@ pub struct StreamTx {
     last_sent_seq_no: SeqNo,
 
     /// When we last sent something for this encoded stream, packet or RTCP.
-    last_used: Instant,
+    last_used: Timestamp,
 
     /// Last written media + wallclock time.
-    rtp_and_wallclock: Option<(u32, Instant)>,
+    rtp_and_wallclock: Option<(u32, Timestamp)>,
 
     /// Queue of packets to send.
     ///
@@ -151,7 +152,10 @@ pub struct StreamTx {
     rtx_ratio_cap: Option<f32>,
 
     /// Last time we produced a SR.
-    last_sender_report: Instant,
+    last_sender_report: Timestamp,
+
+    /// One hour before the `Rtc` start, the initial time of the last sender report.
+    already_happened: Timestamp,
 
     /// If we have a pending incoming keyframe request.
     pending_request_keyframe: Option<KeyframeRequestKind>,
@@ -165,7 +169,7 @@ pub struct StreamTx {
     stats: StreamTxStats,
 
     // downsampled rtx ratio (value, last calculation)
-    rtx_ratio: (f32, Instant),
+    rtx_ratio: (f32, Timestamp),
 
     // The _main_ PT to use for padding. This is main PT, since the poll_packet() loop
     // figures out the param.resend() RTX PT using main.
@@ -194,7 +198,7 @@ pub struct RtpWrite {
     pt: Pt,
     seq_no: SeqNo,
     time: u32,
-    wallclock: Instant,
+    wallclock: Timestamp,
     marker: bool,
     ext_vals: ExtensionValues,
     nackable: bool,
@@ -250,10 +254,10 @@ impl RtpWrite {
     /// On the sender, the extended sequence number determines the ROC:
     ///
     /// ```
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::media::Pt;
     /// # use str0m::rtp::{RtpWrite, SeqNo, StreamTx};
-    /// # fn send(stream: &mut StreamTx, pt: Pt, wallclock: Instant, payload: &[u8]) {
+    /// # fn send(stream: &mut StreamTx, pt: Pt, wallclock: Timestamp, payload: &[u8]) {
     /// let seq_no: SeqNo = 100_000.into();
     /// assert_eq!(seq_no.roc(), 1);
     /// assert_eq!(seq_no.as_u16(), 34_464);
@@ -292,7 +296,7 @@ impl RtpWrite {
         pt: Pt,
         seq_no: SeqNo,
         time: u32,
-        wallclock: Instant,
+        wallclock: Timestamp,
         payload: impl Into<Arc<[u8]>>,
     ) -> Self {
         Self {
@@ -360,6 +364,7 @@ impl StreamTx {
         midrid: MidRid,
         enable_stats: bool,
         mtu_warn: usize,
+        already_happened: Timestamp,
     ) -> Self {
         debug!("Create StreamTx for SSRC: {}", ssrc);
 
@@ -373,7 +378,7 @@ impl StreamTx {
             seq_no: SeqNo::default(),
             seq_no_rtx: SeqNo::default(),
             last_sent_seq_no: SeqNo::default(),
-            last_used: already_happened(),
+            last_used: Timestamp::MIN,
             rtp_and_wallclock: None,
             send_queue: SendQueue::new(),
             queue_info: None,
@@ -383,25 +388,27 @@ impl StreamTx {
             blank_packet: RtpPacket::blank(),
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
             rtx_ratio_cap: DEFAULT_RTX_RATIO_CAP,
-            last_sender_report: already_happened(),
+            last_sender_report: already_happened,
             pending_request_keyframe: None,
             pending_request_remb: None,
             stats: StreamTxStats::new(enable_stats),
-            rtx_ratio: (0.0, already_happened()),
+            rtx_ratio: (0.0, already_happened),
             pt_for_padding: None,
             remote_acked_ssrc: false,
             remote_acked_rtx_ssrc: false,
             mtu_warn,
+            already_happened,
         }
     }
 
-    pub(crate) fn new_probe(mtu_warn: usize) -> Self {
+    pub(crate) fn new_probe(mtu_warn: usize, already_happened: Timestamp) -> Self {
         let mut stream = Self::new(
             0.into(),
             None,
             MidRid(crate::media::MID_PROBE, None),
             false,
             mtu_warn,
+            already_happened,
         );
         stream.unpaced = Some(false);
         stream
@@ -548,7 +555,7 @@ impl StreamTx {
             // Instead we set a future timestamp here. When time moves forward in the "regular way",
             // in handle_timeout() we delegate to self.send_queue.handle_timeout() to mark the enqueued
             // timestamp of all packets that are about to be sent.
-            timestamp: not_happening(),
+            timestamp: Timestamp::MAX,
 
             // This is only relevant for incoming RTP packets.
             last_sender_info: None,
@@ -563,7 +570,7 @@ impl StreamTx {
 
     pub(crate) fn poll_packet(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         exts: &ExtensionMap,
         twcc: Option<&mut u64>,
         params: &[PayloadParams],
@@ -780,7 +787,7 @@ impl StreamTx {
                 }
             };
 
-            if let Some(delay) = queued_at.map(|i| now.duration_since(i)) {
+            if let Some(delay) = queued_at.map(|i| now.saturating_duration_since(i)) {
                 crate::log_stat!("QUEUE_DELAY", header.ssrc, delay.as_secs_f64() * 1000.0);
             }
         }
@@ -826,7 +833,7 @@ impl StreamTx {
         })
     }
 
-    fn rtx_ratio_downsampled(&mut self, now: Instant) -> f32 {
+    fn rtx_ratio_downsampled(&mut self, now: Timestamp) -> f32 {
         assert!(
             self.stats.bytes_transmitted.is_some(),
             "rtx_ratio_cap must be enabled"
@@ -837,7 +844,7 @@ impl StreamTx {
         );
 
         let (value, ts) = self.rtx_ratio;
-        if now - ts < Duration::from_millis(50) {
+        if now.saturating_duration_since(ts) < Duration::from_millis(50) {
             // not worth re-evaluating, return the old value
             return value;
         }
@@ -862,7 +869,7 @@ impl StreamTx {
         ratio
     }
 
-    fn poll_packet_resend(&mut self, now: Instant) -> Option<NextPacket<'_>> {
+    fn poll_packet_resend(&mut self, now: Timestamp) -> Option<NextPacket<'_>> {
         if let Some(ratio_cap) = self.rtx_ratio_cap {
             let ratio = self.rtx_ratio_downsampled(now);
 
@@ -913,7 +920,7 @@ impl StreamTx {
         })
     }
 
-    fn poll_packet_regular(&mut self, now: Instant) -> Option<NextPacket<'_>> {
+    fn poll_packet_regular(&mut self, now: Timestamp) -> Option<NextPacket<'_>> {
         // exit via ? here is ok since that means there is nothing to send.
         // The packet remains in the head of the send queue until we
         // finish poll_packet, at which point we move it to the cache.
@@ -934,7 +941,7 @@ impl StreamTx {
         })
     }
 
-    fn poll_packet_padding(&mut self, _now: Instant) -> Option<NextPacket> {
+    fn poll_packet_padding(&mut self, _now: Timestamp) -> Option<NextPacket> {
         if !self.padding_enabled() {
             self.padding = 0;
             return None;
@@ -1003,10 +1010,10 @@ impl StreamTx {
         self.kind.is_some_and(|kind| kind.is_audio())
     }
 
-    pub(crate) fn sender_report_at(&self, intervals: RtcpReportIntervals) -> Instant {
+    pub(crate) fn sender_report_at(&self, intervals: RtcpReportIntervals) -> Timestamp {
         if self.kind.is_none() {
             // First handle_timeout sets the kind. No sender report until then.
-            return not_happening();
+            return Timestamp::MAX;
         }
         self.last_sender_report + intervals.for_audio(self.is_audio())
     }
@@ -1019,7 +1026,7 @@ impl StreamTx {
         self.pending_request_remb.take()
     }
 
-    pub(crate) fn handle_rtcp(&mut self, now: Instant, fb: RtcpFb) {
+    pub(crate) fn handle_rtcp(&mut self, now: Timestamp, fb: RtcpFb) {
         use RtcpFb::*;
         match fb {
             ReceptionReport(r) => {
@@ -1059,7 +1066,7 @@ impl StreamTx {
     pub(crate) fn handle_nack(
         &mut self,
         entries: impl Iterator<Item = NackEntry>,
-        now: Instant,
+        now: Timestamp,
     ) -> Option<()> {
         // Turning NackEntry into SeqNo we need to know a SeqNo "close by" to lengthen the 16 bit
         // sequence number into the 64 bit we have in SeqNo.
@@ -1094,11 +1101,11 @@ impl StreamTx {
         Some(())
     }
 
-    pub(crate) fn need_sr(&self, now: Instant, intervals: RtcpReportIntervals) -> bool {
+    pub(crate) fn need_sr(&self, now: Timestamp, intervals: RtcpReportIntervals) -> bool {
         now >= self.sender_report_at(intervals)
     }
 
-    pub(crate) fn create_sr_and_update(&mut self, now: Instant, feedback: &mut VecDeque<Rtcp>) {
+    pub(crate) fn create_sr_and_update(&mut self, now: Timestamp, feedback: &mut VecDeque<Rtcp>) {
         let sr = self.create_sender_report(now);
 
         trace!("Created feedback SR: {:?}", sr);
@@ -1112,7 +1119,7 @@ impl StreamTx {
         self.last_sender_report = now;
     }
 
-    fn create_sender_report(&self, now: Instant) -> SenderReport {
+    fn create_sender_report(&self, now: Timestamp) -> SenderReport {
         SenderReport {
             sender_info: self.sender_info(now),
             reports: ReportList::new(),
@@ -1136,7 +1143,7 @@ impl StreamTx {
         Some(d)
     }
 
-    fn sender_info(&self, now: Instant) -> SenderInfo {
+    fn sender_info(&self, now: Timestamp) -> SenderInfo {
         let rtp_time = self.current_rtp_time(now).unwrap_or(MediaTime::ZERO);
 
         SenderInfo {
@@ -1148,7 +1155,7 @@ impl StreamTx {
         }
     }
 
-    fn current_rtp_time(&self, now: Instant) -> Option<MediaTime> {
+    fn current_rtp_time(&self, now: Timestamp) -> Option<MediaTime> {
         // This is the RTP time and the wallclock from the last written media.
         // We use that as an offset to current time (now), to calculate the
         // current RTP time.
@@ -1159,11 +1166,11 @@ impl StreamTx {
 
         // Wallclock needs to be in the past.
         if w > now {
-            let delta = w - now;
+            let delta = w.saturating_duration_since(now);
             debug!("write_rtp wallclock is in the future: {:?}", delta);
             return None;
         }
-        let offset = now - w;
+        let offset = now.saturating_duration_since(w);
 
         // This might be in the wrong base.
         let rtp_time = t + offset.into();
@@ -1183,11 +1190,11 @@ impl StreamTx {
         }
     }
 
-    pub(crate) fn visit_stats(&mut self, snapshot: &mut StatsSnapshot, now: Instant) {
+    pub(crate) fn visit_stats(&mut self, snapshot: &mut StatsSnapshot, now: Timestamp) {
         self.stats.fill(snapshot, self.midrid, now);
     }
 
-    pub(crate) fn queue_state(&mut self, now: Instant) -> QueueState {
+    pub(crate) fn queue_state(&mut self, now: Timestamp) -> QueueState {
         // The unpaced flag is set to a default value on first handle_timeout. The
         // default is to not pace audio. We unwrap default to "true" here to not
         // apply any pacing until we know what kind of content we are sending.
@@ -1216,7 +1223,7 @@ impl StreamTx {
         }
     }
 
-    fn queue_state_resend(&self, now: Instant) -> Option<QueueSnapshot> {
+    fn queue_state_resend(&self, now: Timestamp) -> Option<QueueSnapshot> {
         if self.resends.is_empty() {
             return None;
         }
@@ -1226,7 +1233,7 @@ impl StreamTx {
             .resends
             .iter()
             .fold(QueueSnapshot::default(), |mut snapshot, r| {
-                snapshot.total_queue_time_origin += now.duration_since(r.queued_at);
+                snapshot.total_queue_time_origin += now.saturating_duration_since(r.queued_at);
                 snapshot.byte_size += r.payload_size;
                 snapshot.packet_count += 1;
                 snapshot.first_unsent = snapshot
@@ -1242,7 +1249,7 @@ impl StreamTx {
         Some(snapshot)
     }
 
-    fn queue_state_padding(&self, now: Instant) -> Option<QueueSnapshot> {
+    fn queue_state_padding(&self, now: Timestamp) -> Option<QueueSnapshot> {
         if self.padding == 0 {
             return None;
         }
@@ -1253,7 +1260,7 @@ impl StreamTx {
                 byte_size: self.padding,
                 packet_count: self.padding.div_ceil(MAX_BLANK_PADDING_PAYLOAD_SIZE) as u32,
                 first_unsent: Some(now),
-                last_emitted: (self.last_used != already_happened()).then_some(self.last_used),
+                last_emitted: (self.last_used != Timestamp::MIN).then_some(self.last_used),
                 priority: QueuePriority::Padding,
                 ..Default::default()
             });
@@ -1294,7 +1301,7 @@ impl StreamTx {
 
     pub(crate) fn handle_timeout<'a>(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         get_media: impl FnOnce() -> (&'a Media, &'a CodecConfig),
     ) {
         // If kind is None, this is the first time we ever get a handle_timeout.
@@ -1355,9 +1362,9 @@ impl StreamTx {
         self.seq_no_rtx = SeqNo::default();
 
         // Reset timing related fields
-        self.last_used = already_happened();
+        self.last_used = Timestamp::MIN;
         self.rtp_and_wallclock = None;
-        self.last_sender_report = already_happened();
+        self.last_sender_report = self.already_happened;
 
         // Reset blank packet's SSRC
         self.blank_packet.header.ssrc = new_ssrc;
@@ -1369,7 +1376,7 @@ impl StreamTx {
         // Reset all statistics - preserve whether stats tracking is enabled
         let stats_enabled = self.stats.bytes_transmitted.is_some();
         self.stats = StreamTxStats::new(stats_enabled);
-        self.rtx_ratio = (0.0, already_happened());
+        self.rtx_ratio = (0.0, self.already_happened);
         self.remote_acked_ssrc = false;
 
         // Clear all buffers
@@ -1397,7 +1404,7 @@ enum NextPacketKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Resend {
     seq_no: SeqNo,
-    queued_at: Instant,
+    queued_at: Timestamp,
     payload_size: usize,
 }
 
@@ -1467,6 +1474,8 @@ mod test {
 
     use super::*;
 
+    const T0: Timestamp = Timestamp::constant(1_700_000_000, 0);
+
     #[test]
     fn resends_lookup_follows_the_queue() {
         let now = Instant::now();
@@ -1503,12 +1512,13 @@ mod test {
 
     #[test]
     fn regular_padding_does_not_search_probe_negotiation() {
-        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let mut streams =
+            crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
         let stream =
             streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
         stream.pt_for_padding = Some(96.into());
         let queues: Vec<_> = streams
-            .send_queue_states(Instant::now(), |_, _| {
+            .send_queue_states(T0, |_, _| {
                 panic!("ordinary padding must not check probe negotiation")
             })
             .collect();
@@ -1518,7 +1528,7 @@ mod test {
 
     #[test]
     fn probe_absolute_send_time_follows_negotiated_extensions() {
-        let now = Instant::now();
+        let now = T0;
         let codecs = CodecConfig::new_with_defaults();
         for negotiated in [false, true] {
             let mut exts = ExtensionMap::empty();
@@ -1527,7 +1537,7 @@ mod test {
             if negotiated {
                 exts.set(2, Extension::AbsoluteSendTime);
             }
-            let mut stream = StreamTx::new_probe(1200);
+            let mut stream = StreamTx::new_probe(1200, Timestamp::MIN);
             stream.set_probe_media("aud".into(), 111.into());
             stream.generate_padding(240);
             let mut twcc = 42;
@@ -1554,7 +1564,7 @@ mod test {
             Some(Duration::from_millis(20)),
             Some(Duration::from_millis(250)),
         ] {
-            let start = Instant::now();
+            let start = T0;
             let codecs = CodecConfig::new_with_defaults();
             let pt = codecs
                 .params()
@@ -1564,7 +1574,7 @@ mod test {
                 .pt();
             let exts = ExtensionMap::standard();
             let mut streams =
-                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
             let stream =
                 streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
             stream.set_rtx_cache(100, Duration::from_secs(3), None);
@@ -1597,7 +1607,7 @@ mod test {
                     .poll_packet(start, &exts, None, codecs.params(), &mut buf)
                     .expect("a queued packet to send");
             }
-            let nack = |stream: &mut StreamTx, at: Instant| {
+            let nack = |stream: &mut StreamTx, at: Timestamp| {
                 stream.handle_nack([NackEntry { pid: 3, blp: 0 }].into_iter(), at);
             };
 
@@ -1639,11 +1649,12 @@ mod test {
 
     #[test]
     fn queue_time_counts_only_unsent_packets_while_the_queue_never_empties() {
-        let start = Instant::now();
+        let start = T0;
         let codecs = CodecConfig::new_with_defaults();
         let pt = codecs.params()[0].pt();
         let exts = ExtensionMap::standard();
-        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let mut streams =
+            crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
         let stream = streams.declare_stream_tx(42.into(), None, MidRid("vid".into(), None));
         let mut buf = vec![];
         let mut now = start;
@@ -1665,8 +1676,8 @@ mod test {
 
     #[test]
     fn padding_accounting_and_sequence_rollover() {
-        let now = Instant::now();
-        let mut sender = StreamTx::new_probe(1200);
+        let now = T0;
+        let mut sender = StreamTx::new_probe(1200, Timestamp::MIN);
         sender.set_probe_media("aud".into(), 111.into());
         sender.seq_no = 65_535.into();
         let codecs = CodecConfig::new_with_defaults();
@@ -1704,8 +1715,8 @@ mod test {
         use crate::rtp_::MidRid;
         use crate::streams::Streams;
 
-        let now = Instant::now();
-        let mut streams = Streams::new(false, 1200, Duration::from_millis(1500));
+        let now = T0;
+        let mut streams = Streams::new(false, 1200, Duration::from_millis(1500), T0);
         let queue = MidRid(MID_PROBE, None);
         let mut twcc = 0;
         let mut buf = vec![];
@@ -1744,11 +1755,18 @@ mod test {
 
     #[test]
     fn queue_info_is_cached_on_queue_state_update() {
-        let mut stream = StreamTx::new(42.into(), None, MidRid(Mid::from("0"), None), false, 1200);
+        let mut stream = StreamTx::new(
+            42.into(),
+            None,
+            MidRid(Mid::from("0"), None),
+            false,
+            1200,
+            Timestamp::MIN,
+        );
 
         assert!(stream.queue_info().is_none());
 
-        let now = Instant::now();
+        let now = T0;
         let first_unsent = now - Duration::from_millis(10);
         stream.resends.push_back(Resend {
             seq_no: 7.into(),
@@ -1769,11 +1787,18 @@ mod test {
 
     #[test]
     fn sub_average_padding_is_visible_to_the_pacer() {
-        let mut stream = StreamTx::new(42.into(), None, MidRid(Mid::from("0"), None), false, 1200);
+        let mut stream = StreamTx::new(
+            42.into(),
+            None,
+            MidRid(Mid::from("0"), None),
+            false,
+            1200,
+            Timestamp::MIN,
+        );
         stream.padding = 240;
 
         let snapshot = stream
-            .queue_state_padding(Instant::now())
+            .queue_state_padding(T0)
             .expect("nonzero padding must produce a queue snapshot");
 
         assert_eq!(snapshot.byte_size, 240);
@@ -1782,8 +1807,15 @@ mod test {
 
     #[test]
     fn sender_report_uses_supplied_intervals() {
-        let mut stream = StreamTx::new(42.into(), None, MidRid(Mid::from("0"), None), false, 1200);
-        let now = Instant::now();
+        let mut stream = StreamTx::new(
+            42.into(),
+            None,
+            MidRid(Mid::from("0"), None),
+            false,
+            1200,
+            Timestamp::MIN,
+        );
+        let now = T0;
         stream.kind = Some(MediaKind::Audio);
         stream.last_sender_report = now;
 
@@ -1798,7 +1830,7 @@ mod test {
 
     #[test]
     fn resend_history_is_retired_with_reset_buffers_and_ssrc() {
-        let start = Instant::now();
+        let start = T0;
         let codecs = CodecConfig::new_with_defaults();
         let pt = codecs
             .params()
@@ -1810,7 +1842,7 @@ mod test {
         let mut results = Vec::new();
         for change_ssrc in [false, true] {
             let mut streams =
-                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
             let stream =
                 streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
             stream.set_rtx_cache(100, Duration::from_secs(3), None);

@@ -1,4 +1,4 @@
-use std::time::Instant;
+use jiff::Timestamp;
 
 use crate::Reason;
 use crate::bwe_::ProbeClusterConfig;
@@ -47,7 +47,7 @@ impl PacerImpl {
         }
     }
 
-    pub fn check_probe_complete(&mut self, now: Instant) -> Option<TwccClusterId> {
+    pub fn check_probe_complete(&mut self, now: Timestamp) -> Option<TwccClusterId> {
         match self {
             PacerImpl::Null(_) => None,
             PacerImpl::LeakyBucket(v) => v.check_probe_complete(now),
@@ -70,7 +70,7 @@ impl Pacer for PacerImpl {
         }
     }
 
-    fn poll_timeout(&self) -> (Option<Instant>, Reason) {
+    fn poll_timeout(&self) -> (Option<Timestamp>, Reason) {
         match self {
             PacerImpl::Null(v) => v.poll_timeout(),
             PacerImpl::LeakyBucket(v) => v.poll_timeout(),
@@ -79,7 +79,7 @@ impl Pacer for PacerImpl {
 
     fn handle_timeout(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         iter: impl Iterator<Item = QueueState>,
     ) -> Option<PaddingRequest> {
         match self {
@@ -95,7 +95,7 @@ impl Pacer for PacerImpl {
         }
     }
 
-    fn register_send(&mut self, now: Instant, packet_size: DataSize, from: MidRid) {
+    fn register_send(&mut self, now: Timestamp, packet_size: DataSize, from: MidRid) {
         match self {
             PacerImpl::Null(v) => v.register_send(now, packet_size, from),
             PacerImpl::LeakyBucket(v) => v.register_send(now, packet_size, from),
@@ -116,12 +116,12 @@ pub trait Pacer {
     fn set_padding_rate(&mut self, padding_bitrate: Bitrate);
 
     /// Poll for a timeout.
-    fn poll_timeout(&self) -> (Option<Instant>, Reason);
+    fn poll_timeout(&self) -> (Option<Timestamp>, Reason);
 
     /// Handle time moving forward, should be called periodically as indicated by [`Pacer::poll_timeout`].
     fn handle_timeout(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         iter: impl Iterator<Item = QueueState>,
     ) -> Option<PaddingRequest>;
 
@@ -133,7 +133,7 @@ pub trait Pacer {
     /// Register a packet having been sent.
     ///
     /// **MUST** be called each time [`Pacer::poll_queue`] produces a mid.
-    fn register_send(&mut self, now: Instant, packet_size: DataSize, from: MidRid);
+    fn register_send(&mut self, now: Timestamp, packet_size: DataSize, from: MidRid);
 }
 
 /// The sub-reason for the [`Reason::Pacer`][crate::Reason::Pacer].

@@ -1452,7 +1452,7 @@ fn advance_with_empty_audio(
     r: &mut TestRtc,
     mid: Mid,
     audio_pt: Pt,
-    start: std::time::Instant,
+    start: jiff::Timestamp,
     rtp_start: MediaTime,
     duration_ms: u64,
 ) -> Result<(), RtcError> {

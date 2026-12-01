@@ -2,8 +2,9 @@
 
 //! Common utilities for Bandwidth Estimation (BWE) integration tests.
 
+use jiff::Timestamp;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::NetemConfig;
 use str0m::_internal_test_exports::ProbeClusterConfig;
@@ -17,11 +18,13 @@ use tracing::info;
 
 #[path = "../common.rs"]
 mod test_common;
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 pub use test_common::*;
 
 /// Helper to create two connected peers with BWE enabled on the sender.
 pub fn connect_with_bwe(initial_bitrate: Bitrate, desired_bitrate: Bitrate) -> (TestRtc, TestRtc) {
-    let start = Instant::now();
+    let start = T0;
 
     // Only sender (L) needs BWE enabled
     let rtc1 = Rtc::builder()

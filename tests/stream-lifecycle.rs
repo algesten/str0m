@@ -1,8 +1,8 @@
 //! Tests for stream pause/resume and lifecycle events.
 
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
 use std::time::Duration;
-use std::time::Instant;
 
 use str0m::format::Codec;
 use str0m::media::{Direction, MediaKind};
@@ -311,7 +311,7 @@ fn advance_both(l: &mut TestRtc, r: &mut TestRtc, duration: Duration) -> Result<
     advance_until(l, r, until)
 }
 
-fn advance_until(l: &mut TestRtc, r: &mut TestRtc, until: Instant) -> Result<(), RtcError> {
+fn advance_until(l: &mut TestRtc, r: &mut TestRtc, until: Timestamp) -> Result<(), RtcError> {
     while l.last < until || r.last < until {
         progress(l, r)?;
     }

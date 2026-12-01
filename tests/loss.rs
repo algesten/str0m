@@ -63,7 +63,7 @@ fn run_loss_test(loss_model: impl Into<LossModel>, seed: u64) -> Result<usize, R
 
     for (relative, header, payload) in data {
         // Keep RTC time progressed to be "in sync" with the test data
-        while (l.last - max) < relative {
+        while l.last < max + relative {
             progress(&mut l, &mut r)?;
         }
 

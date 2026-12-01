@@ -1,12 +1,14 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::rtp_::MidRid;
-use crate::util::not_happening;
+use crate::util::TimestampExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueueSnapshot {
     /// Time this snapshot was made
-    pub created_at: Instant,
+    pub created_at: Timestamp,
     /// The total byte size of the snapshot.
     pub byte_size: usize,
     /// The total number of packets in the queue.
@@ -15,12 +17,12 @@ pub struct QueueSnapshot {
     /// in any case.
     pub packet_count: u32,
     /// Accumulation of all queue time at the time point `created_at`. To use this
-    /// Look at `total_queue_time(now)` which allows getting the queue time at a later Instant.
+    /// Look at `total_queue_time(now)` which allows getting the queue time at a later Timestamp.
     pub total_queue_time_origin: Duration,
     /// Last time something was emitted from this queue.
-    pub last_emitted: Option<Instant>,
+    pub last_emitted: Option<Timestamp>,
     /// Time the first unsent packet has spent in the queue.
-    pub first_unsent: Option<Instant>,
+    pub first_unsent: Option<Timestamp>,
     /// The priority of the most important packet in the queue.
     pub priority: QueuePriority,
 }
@@ -55,7 +57,7 @@ impl QueueSnapshot {
 impl Default for QueueSnapshot {
     fn default() -> Self {
         Self {
-            created_at: not_happening(),
+            created_at: Timestamp::MAX,
             byte_size: Default::default(),
             packet_count: Default::default(),
             total_queue_time_origin: Default::default(),
@@ -102,7 +104,8 @@ impl QueueSnapshot {
         self.priority = self.priority.min(other.priority);
     }
 
-    pub fn total_queue_time(&self, now: Instant) -> Duration {
-        self.total_queue_time_origin + self.packet_count * (now - self.created_at)
+    pub fn total_queue_time(&self, now: Timestamp) -> Duration {
+        self.total_queue_time_origin
+            + self.packet_count * now.saturating_duration_since(self.created_at)
     }
 }

@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::Bitrate;
 use str0m::media::{Direction, MediaKind};
@@ -7,6 +8,8 @@ use str0m::{Rtc, RtcError};
 
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Similar test but with bandwidth estimation enabled to increase probe likelihood
 #[test]
@@ -17,7 +20,7 @@ pub fn audio_stream_then_inactive_with_bwe() -> Result<(), RtcError> {
     // Only sender (L) needs BWE enabled
     let rtc1 = Rtc::builder()
         .enable_bwe(Some(Bitrate::kbps(800)))
-        .build(Instant::now());
+        .build(T0);
 
     let mut l = TestRtc::new_with_rtc(Peer::Left.span(), rtc1);
     let mut r = TestRtc::new(Peer::Right);

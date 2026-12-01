@@ -1,12 +1,13 @@
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::super::macros::{log_trendline_estimate, log_trendline_modified_trend};
 
 use super::super::BandwidthUsage;
 use super::super::time::{TimeDelta, Timestamp};
 use super::arrival_group::InterGroupDelayDelta;
+use crate::util::TimestampExt;
 
 const SMOOTHING_COEF: f64 = 0.9;
 const OVER_USE_THRESHOLD_DEFAULT_MS: f64 = 12.5;
@@ -48,7 +49,7 @@ pub struct TrendlineEstimator {
     overuse: Option<Overuse>,
 
     /// The last time we updated the adaptive threshold.
-    last_threshold_update: Option<Instant>,
+    last_threshold_update: Option<jiff::Timestamp>,
 
     /// Our current hypothesis about the bandwidth usage.
     hypothesis: BandwidthUsage,
@@ -71,7 +72,11 @@ impl TrendlineEstimator {
         }
     }
 
-    pub fn add_delay_observation(&mut self, delay_variation: InterGroupDelayDelta, now: Instant) {
+    pub fn add_delay_observation(
+        &mut self,
+        delay_variation: InterGroupDelayDelta,
+        now: jiff::Timestamp,
+    ) {
         if self.history.is_empty() {
             self.do_add_to_history(delay_variation, now);
             return;
@@ -101,7 +106,7 @@ impl TrendlineEstimator {
         self.hypothesis
     }
 
-    fn do_add_to_history(&mut self, variation: InterGroupDelayDelta, now: Instant) {
+    fn do_add_to_history(&mut self, variation: InterGroupDelayDelta, now: jiff::Timestamp) {
         let last_remote_recv_time = Timestamp::from(variation.last_remote_recv_time);
 
         let zero_time = *self.zero_time.get_or_insert(last_remote_recv_time);
@@ -133,7 +138,11 @@ impl TrendlineEstimator {
         self.history.insert(self.history.len() - pos, timing);
     }
 
-    fn update_trendline(&mut self, variation: InterGroupDelayDelta, now: Instant) -> Option<()> {
+    fn update_trendline(
+        &mut self,
+        variation: InterGroupDelayDelta,
+        now: jiff::Timestamp,
+    ) -> Option<()> {
         let trend = self.linear_fit().unwrap_or(self.previous_trend);
         trace!("Computed trend {:?}", trend);
         log_trendline_estimate!(trend);
@@ -171,7 +180,7 @@ impl TrendlineEstimator {
         Some(numerator / denomenator)
     }
 
-    fn detect(&mut self, trend: f64, variation: InterGroupDelayDelta, now: Instant) {
+    fn detect(&mut self, trend: f64, variation: InterGroupDelayDelta, now: jiff::Timestamp) {
         if self.num_delay_variations < 2 {
             self.update_hypothesis(BandwidthUsage::Normal);
             return;
@@ -231,7 +240,7 @@ impl TrendlineEstimator {
         self.update_threshold(modified_trend, now);
     }
 
-    fn update_threshold(&mut self, modified_trend: f64, now: Instant) {
+    fn update_threshold(&mut self, modified_trend: f64, now: jiff::Timestamp) {
         if self.last_threshold_update.is_none() {
             self.last_threshold_update = Some(now);
         }
@@ -279,7 +288,7 @@ impl TrendlineEstimator {
 #[derive(Debug)]
 struct Timing {
     #[allow(unused)]
-    at: Instant,
+    at: jiff::Timestamp,
     remote_recv_time_ms: f64,
     smoothed_delay_ms: f64,
 }
@@ -292,12 +301,14 @@ struct Overuse {
 #[cfg(test)]
 mod test {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
 
     #[test]
     fn test_window_size_limit() {
-        let now = Instant::now();
-        let remote_recv_time_base = Instant::now();
+        let now = T0;
+        let remote_recv_time_base = T0;
         let mut estimator = TrendlineEstimator::new(20);
 
         estimator.add_delay_observation(
@@ -321,8 +332,8 @@ mod test {
 
     #[test]
     fn test_overuse() {
-        let now = Instant::now();
-        let remote_recv_time_base = Instant::now();
+        let now = T0;
+        let remote_recv_time_base = T0;
         let mut estimator = TrendlineEstimator::new(20);
 
         for g in 0..5 {
@@ -393,7 +404,7 @@ mod test {
     fn delay_variation(
         recv_delta: Duration,
         send_delta: Duration,
-        last_remote_recv_time: Instant,
+        last_remote_recv_time: jiff::Timestamp,
     ) -> InterGroupDelayDelta {
         InterGroupDelayDelta {
             send_delta: send_delta.into(),
@@ -411,8 +422,8 @@ mod test {
         // Prior to the fix, this appended the smallest (negative) element to the end
         // causing the monotonicity assert to fail when the window is full.
 
-        let now = Instant::now();
-        let zero_time_base = Instant::now();
+        let now = T0;
+        let zero_time_base = T0;
         let mut estimator = TrendlineEstimator::new(8);
 
         // Add a few normal monotonically increasing values

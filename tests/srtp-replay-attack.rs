@@ -1,4 +1,5 @@
-use std::time::{Duration, Instant};
+use jiff::Timestamp;
+use std::time::Duration;
 
 use str0m::format::Codec;
 use str0m::media::MediaKind;
@@ -8,6 +9,8 @@ use str0m::{Event, Input, Output, Rtc, RtcError};
 
 mod common;
 use common::{TestRtc, connect_l_r, connect_l_r_with_rtc, init_crypto_default, init_log};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 const EXPECTED_PACKETS: usize = 50;
 const REPLAY_PER_PACKET: usize = 5;
@@ -101,7 +104,7 @@ pub fn srtp_replay_attack_frame_mode() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder()
         .set_rtp_mode(true)
         .enable_raw_packets(true)

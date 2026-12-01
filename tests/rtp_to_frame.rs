@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::format::{Codec, CodecExtra};
 use str0m::media::{MediaKind, Mid, Pt};
@@ -11,10 +12,12 @@ use str0m::{Event, Input, Output, Reason, Rtc, RtcConfig, RtcError};
 mod common;
 use common::{PendingPacket, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 struct VideoTest {
     sender: common::TestRtc,
     receiver: common::TestRtc,
-    now: Instant,
+    now: Timestamp,
     pt: Pt,
     repair_pt: Option<Pt>,
     drop_original: Option<u16>,
@@ -33,7 +36,7 @@ impl VideoTest {
 
     fn with_codec(receiver_config: RtcConfig, rtx: bool, codec: Codec) -> Result<Self, RtcError> {
         init_crypto_default();
-        let now = Instant::now();
+        let now = T0;
         // These tests exercise recovery deadlines with no measured RTT. Sender reports
         // carry the RTT feedback, so schedule them beyond the simulated test window.
         let sender_config = Rtc::builder()
@@ -100,7 +103,7 @@ impl VideoTest {
 
     fn drain(
         rtc: &mut common::TestRtc,
-        now: Instant,
+        now: Timestamp,
         is_sender: bool,
         packets: &mut VecDeque<(bool, PendingPacket)>,
     ) -> Result<(), RtcError> {
@@ -177,7 +180,7 @@ impl VideoTest {
         panic!("datagram exchange did not quiesce");
     }
 
-    fn tick(&mut self, now: Instant) -> Result<(), RtcError> {
+    fn tick(&mut self, now: Timestamp) -> Result<(), RtcError> {
         assert!(now >= self.now);
         self.now = now;
         self.sender.handle_input(Input::Timeout(now))?;
@@ -186,7 +189,7 @@ impl VideoTest {
         self.flush()
     }
 
-    fn advance_to(&mut self, target: Instant) -> Result<(), RtcError> {
+    fn advance_to(&mut self, target: Timestamp) -> Result<(), RtcError> {
         assert!(target >= self.now);
         let mut same_time = 0;
         for _ in 0..10000 {
@@ -260,7 +263,7 @@ pub fn audio_start_of_talk_spurt() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     let rtc2 = Rtc::builder().set_reordering_size_audio(0).build(now);
 

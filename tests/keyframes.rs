@@ -48,7 +48,7 @@ pub fn test_vp8_keyframes_detection() -> Result<(), RtcError> {
 
     for (relative, header, payload) in data {
         // Keep RTC time progressed to be "in sync" with the test data.
-        while (l.last - max) < relative {
+        while l.last < max + relative {
             progress(&mut l, &mut r)?;
         }
 
@@ -139,7 +139,7 @@ pub fn test_vp9_keyframes_detection() -> Result<(), RtcError> {
 
     for (relative, header, payload) in data {
         // Keep RTC time progressed to be "in sync" with the test data.
-        while (l.last - max) < relative {
+        while l.last < max + relative {
             progress(&mut l, &mut r)?;
         }
 
@@ -231,7 +231,7 @@ pub fn test_h264_keyframes_detection() -> Result<(), RtcError> {
 
     for (relative, header, payload) in data {
         // Keep RTC time progressed to be "in sync" with the test data.
-        while (l.last - max) < relative {
+        while l.last < max + relative {
             let _ = progress(&mut l, &mut r);
         }
 
@@ -326,7 +326,7 @@ fn test_av1_keyframes_detection() -> Result<(), RtcError> {
 
     for (relative, header, payload) in data {
         // Keep RTC time progressed to be "in sync" with the test data.
-        while (l.last - max) < relative {
+        while l.last < max + relative {
             progress(&mut l, &mut r)?;
         }
 
@@ -427,7 +427,7 @@ pub fn test_h265_keyframes_detection() -> Result<(), RtcError> {
 
     for (relative, header, payload) in data {
         // Keep RTC time progressed to be "in sync" with the test data.
-        while (l.last - max) < relative {
+        while l.last < max + relative {
             progress(&mut l, &mut r)?;
         }
 
@@ -530,7 +530,7 @@ pub fn test_h266_keyframes_detection() -> Result<(), RtcError> {
 
     for (relative, header, payload) in data {
         // Keep RTC time progressed to be "in sync" with the test data.
-        while (l.last - max) < relative {
+        while l.last < max + relative {
             progress(&mut l, &mut r)?;
         }
 

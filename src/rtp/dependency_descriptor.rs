@@ -2009,10 +2009,14 @@ fn negotiated_extension_map() -> ExtensionMap {
 
 #[cfg(test)]
 mod test {
-    use std::time::{Instant, SystemTime};
+    use std::time::SystemTime;
+
+    use jiff::Timestamp;
 
     use super::*;
     use crate::rtp::{AbsCaptureTime, Extension, ExtensionMap, RtpHeader, VideoOrientation};
+
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
     fn template(
         spatial_layer_id: u8,
@@ -2601,7 +2605,7 @@ mod test {
         let values = ExtensionValues {
             audio_level: Some(-30),
             voice_activity: Some(true),
-            abs_send_time: Some(Instant::now()),
+            abs_send_time: Some(T0),
             transport_cc: Some(1),
             mid: Some("0123456789abcdef".into()),
             rid: Some("r".into()),

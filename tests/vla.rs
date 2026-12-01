@@ -1,4 +1,4 @@
-use std::time::Instant;
+use jiff::Timestamp;
 
 use str0m::media::{MediaKind, MediaTime};
 use str0m::rtp::vla::{ResolutionAndFramerate, Serializer as VlaSerializer};
@@ -10,6 +10,8 @@ use str0m::{Event, Rtc, RtcError};
 mod common;
 use common::{connect_l_r_with_rtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 pub fn vla_rtp_mode() -> Result<(), RtcError> {
     init_log();
@@ -17,7 +19,7 @@ pub fn vla_rtp_mode() -> Result<(), RtcError> {
 
     let vla_ext = Extension::with_serializer(VLA_URI, VlaSerializer);
 
-    let now = Instant::now();
+    let now = T0;
     let rtc_l = Rtc::builder()
         .set_rtp_mode(true)
         .set_extension(14, vla_ext.clone())
@@ -123,7 +125,7 @@ pub fn vla_frame_mode() -> Result<(), RtcError> {
 
     let vla_ext = Extension::with_serializer(VLA_URI, VlaSerializer);
 
-    let now = Instant::now();
+    let now = T0;
     let rtc_l = Rtc::builder().set_extension(14, vla_ext.clone()).build(now);
     let rtc_r = Rtc::builder().set_extension(14, vla_ext).build(now);
 

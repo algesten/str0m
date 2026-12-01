@@ -1,19 +1,20 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::ops::{Add, AddAssign, Div, Neg as _, Sub, SubAssign};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::bwe::Bitrate;
 use crate::rtp_::DataSize;
+use crate::util::TimestampExt;
 
-/// Wrapper for [`Instant`] that provides additional time points in the past or future.
+/// Wrapper for [`jiff::Timestamp`] that provides additional time points in the past or future.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Timestamp {
     /// A time in the past that already happened.
     DistantPast,
 
     /// An exact instant.
-    Exact(Instant),
+    Exact(jiff::Timestamp),
 
     /// A time in the future that will never happen.
     DistantFuture,
@@ -112,9 +113,9 @@ impl Sub<Self> for Timestamp {
             (Self::DistantFuture, _) | (_, Self::DistantPast) => TimeDelta::PositiveInfinity,
             (Self::DistantPast, _) | (_, Self::DistantFuture) => TimeDelta::NegativeInfinity,
             (Self::Exact(this), Self::Exact(that)) => match this.cmp(&that) {
-                Ordering::Less => TimeDelta::Negative(that - this),
+                Ordering::Less => TimeDelta::Negative(that.saturating_duration_since(this)),
                 Ordering::Equal => TimeDelta::ZERO,
-                Ordering::Greater => TimeDelta::Positive(this - that),
+                Ordering::Greater => TimeDelta::Positive(this.saturating_duration_since(that)),
             },
         }
     }
@@ -136,10 +137,10 @@ impl Sub<Duration> for Timestamp {
     }
 }
 
-impl Sub<Instant> for Timestamp {
+impl Sub<jiff::Timestamp> for Timestamp {
     type Output = TimeDelta;
 
-    fn sub(self, rhs: Instant) -> Self::Output {
+    fn sub(self, rhs: jiff::Timestamp) -> Self::Output {
         self.sub(Self::from(rhs))
     }
 }
@@ -188,8 +189,8 @@ impl Ord for Timestamp {
     }
 }
 
-impl From<Instant> for Timestamp {
-    fn from(value: Instant) -> Self {
+impl From<jiff::Timestamp> for Timestamp {
+    fn from(value: jiff::Timestamp) -> Self {
         Self::Exact(value)
     }
 }
@@ -338,9 +339,11 @@ impl fmt::Display for TimeDelta {
 mod test {
     use super::*;
 
+    const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
+
     #[test]
     fn instant_add_duration() {
-        let now = Instant::now();
+        let now = T0;
 
         assert_eq!(
             Timestamp::Exact(now) + TimeDelta::from_secs(5),
@@ -396,7 +399,7 @@ mod test {
 
     #[test]
     fn instant_sub_duration() {
-        let now = Instant::now();
+        let now = T0;
 
         assert_eq!(
             Timestamp::Exact(now) - TimeDelta::from_secs(5),
@@ -452,7 +455,7 @@ mod test {
 
     #[test]
     fn instant_sub_instant() {
-        let now = Instant::now();
+        let now = T0;
 
         assert_eq!(
             Timestamp::Exact(now) - Timestamp::Exact(now),
@@ -520,7 +523,7 @@ mod test {
 
     #[test]
     fn instant_ord() {
-        let now = Timestamp::Exact(Instant::now());
+        let now = Timestamp::Exact(T0);
         let now_minus_1 = now - TimeDelta::from_secs(1);
         let now_plus_1 = now + TimeDelta::from_secs(1);
 
@@ -726,7 +729,7 @@ mod test {
     fn super_instant_test() {
         let mut past = Timestamp::DistantPast;
         let mut future = Timestamp::DistantFuture;
-        let now = Timestamp::Exact(Instant::now());
+        let now = Timestamp::Exact(T0);
         assert!(past < now);
         assert!(now > past);
 

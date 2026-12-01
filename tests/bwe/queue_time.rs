@@ -47,7 +47,7 @@ fn backlog_is_paced_without_bursts_or_gaps() -> Result<(), RtcError> {
         .events
         .iter()
         .filter(|(_, e)| matches!(e, Event::RtpPacket(p) if p.header.ssrc == ssrc))
-        .map(|(t, _)| *t - r.start)
+        .map(|(t, _)| t.duration_since(r.start).unsigned_abs())
         .collect();
     arrivals.sort();
     let longest_gap = arrivals.windows(2).map(|w| w[1] - w[0]).max().unwrap();

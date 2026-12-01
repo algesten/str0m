@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::error::PacketError;
@@ -17,6 +18,8 @@ use tracing::info_span;
 
 mod common;
 use common::{TestRtc, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// One decode target, one switch template, no chains, with the structure attached.
 fn descriptor() -> DependencyDescriptor {
@@ -49,7 +52,7 @@ fn media_data_count(rtc: &TestRtc) -> usize {
 fn dependency_descriptor_rtp_mode_preserves_wire_bytes() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let config = || {
         Rtc::builder()
             .set_rtp_mode(true)
@@ -123,7 +126,7 @@ fn sdp_pair(
 ) -> Result<(TestRtc, TestRtc, Mid), RtcError> {
     init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let config = config.enable_raw_packets(true);
     let rtc_l = config
         .clone()

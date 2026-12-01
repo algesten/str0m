@@ -61,10 +61,10 @@
 //! made by a remote peer, we need these steps to open the connection.
 //!
 //! ```no_run
-//! # use std::time::Instant;
+//! # use jiff::Timestamp;
 //! # use str0m::{Rtc, Candidate};
 //! // Instantiate a new Rtc instance.
-//! let mut rtc = Rtc::new(Instant::now());
+//! let mut rtc = Rtc::new(Timestamp::now());
 //!
 //! //  Add some ICE candidate such as a locally bound UDP port.
 //! let addr = "1.2.3.4:5000".parse().unwrap();
@@ -87,11 +87,11 @@
 //! remote ANSWER to start the connection.
 //!
 //! ```no_run
-//! # use std::time::Instant;
+//! # use jiff::Timestamp;
 //! # use str0m::{Rtc, Candidate};
 //! # use str0m::media::{MediaKind, Direction};
 //! // Instantiate a new Rtc instance.
-//! let mut rtc = Rtc::new(Instant::now());
+//! let mut rtc = Rtc::new(Timestamp::now());
 //!
 //! // Add some ICE candidate such as a locally bound UDP port.
 //! let addr = "1.2.3.4:5000".parse().unwrap();
@@ -169,8 +169,9 @@
 //! # use str0m::net::{Receive, Protocol};
 //! # use std::io::ErrorKind;
 //! # use std::net::UdpSocket;
-//! # use std::time::{Duration, Instant};
-//! # let mut rtc = Rtc::new(Instant::now());
+//! # use std::time::Duration;
+//! # use jiff::Timestamp;
+//! # let mut rtc = Rtc::new(Timestamp::now());
 //! // A UdpSocket we obtained _somehow_.
 //! let socket: UdpSocket = todo!();
 //!
@@ -210,7 +211,9 @@
 //!     // would also include a channel.
 //!     //
 //!     // set_read_timeout(Some(ZERO)) is not allowed, so clamp to >= 1ms.
-//!     let duration = (timeout - Instant::now()).max(Duration::from_millis(1));
+//!     let duration = timeout.duration_since(Timestamp::now());
+//!     let duration = Duration::try_from(duration).unwrap_or_default();
+//!     let duration = duration.max(Duration::from_millis(1));
 //!     socket.set_read_timeout(Some(duration)).unwrap();
 //!     buf.resize(2000, 0);
 //!
@@ -219,7 +222,7 @@
 //!         Ok((n, source)) => {
 //!             buf.truncate(n);
 //!             Input::Receive(
-//!                 Instant::now(),
+//!                 Timestamp::now(),
 //!                 Receive {
 //!                     proto: Protocol::Udp,
 //!                     source,
@@ -233,7 +236,7 @@
 //!         // the engine to the deadline. WouldBlock is the unix error,
 //!         // TimedOut is the windows error.
 //!         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-//!             Input::Timeout(Instant::now())
+//!             Input::Timeout(Timestamp::now())
 //!         }
 //!
 //!         Err(e) => {
@@ -287,13 +290,13 @@
 //! ### Now
 //!
 //! Some calls in str0m, such as `Rtc::handle_input` takes a `now` argument
-//! that is a `std::time::Instant`. These calls "drive the time forward" in
+//! that is a `jiff::Timestamp`. These calls "drive the time forward" in
 //! the internal state. This is used for everything like deciding when
 //! to produce various feedback reports (RTCP) to remote peers, to
 //! bandwidth estimation (BWE) and statistics.
 //!
 //! Str0m has _no internal clock_ calls. I.e. str0m never calls
-//! `Instant::now()` itself. All time is external input. That means it's
+//! `Timestamp::now()` itself. All time is external input. That means it's
 //! possible to construct test cases driving an `Rtc` instance faster
 //! than realtime (see the [integration tests][intg]).
 //!
@@ -374,12 +377,12 @@
 //!
 //! ```no_run
 //! use std::sync::Arc;
-//! use std::time::Instant;
+//! use jiff::Timestamp;
 //! use str0m::Rtc;
 //!
 //! let rtc = Rtc::builder()
 //!     .set_crypto_provider(Arc::new(str0m_rust_crypto::default_provider()))
-//!     .build(Instant::now());
+//!     .build(Timestamp::now());
 //! ```
 //!
 //! # Project status
@@ -451,13 +454,13 @@
 //! To enable RTP mode
 //!
 //! ```
-//! # use std::time::Instant;
+//! # use jiff::Timestamp;
 //! # use str0m::Rtc;
 //! let rtc = Rtc::builder()
 //!     // Enable RTP mode for this Rtc instance.
 //!     // This disables `MediaEvent` and the `Writer::write` API.
 //!     .set_rtp_mode(true)
-//!     .build(Instant::now());
+//!     .build(Timestamp::now());
 //! ```
 //!
 //! RTP mode gives us some new API points.
@@ -689,11 +692,11 @@ use rtp::RawPacket;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+
+use jiff::Timestamp;
 use str0m_proto::Pii;
 use streams::RtpPacket;
 use streams::StreamPaused;
-use util::InstantExt;
 
 // Identity `drv::ToStatic` (`Static = Self`) for the `Copy` identity types.
 // Used instead of `#[derive(drv::Input)]` because the derive's generated
@@ -850,7 +853,7 @@ use media::{MediaAdded, MediaChanged, MediaData};
 pub mod change;
 
 mod util;
-use util::{Soonest, not_happening};
+use util::Soonest;
 
 mod poll;
 use crate::poll::Readiness;
@@ -888,9 +891,9 @@ pub use error::RtcError;
 /// explanation of the single-mutation invariant.
 ///
 /// ```no_run
-/// # use std::time::Instant;
+/// # use jiff::Timestamp;
 /// # use str0m::{Rtc, Output, Input};
-/// let mut rtc = Rtc::new(Instant::now());
+/// let mut rtc = Rtc::new(Timestamp::now());
 ///
 /// loop {
 ///     // Drain poll_output until it returns the next timeout.
@@ -920,7 +923,7 @@ pub struct Rtc {
     dtls: Dtls,
     dtls_connected: bool,
     dtls_buf: Vec<u8>,
-    next_dtls_timeout: Option<Instant>,
+    next_dtls_timeout: Option<Timestamp>,
     sctp: RtcSctp,
     chan: ChannelHandler,
     stats: Option<Stats>,
@@ -928,8 +931,7 @@ pub struct Rtc {
     remote_fingerprint: Option<Fingerprint>,
     remote_addrs: Vec<SocketAddr>,
     send_addr: Option<SendAddr>,
-    need_init_time: bool,
-    last_now: Instant,
+    last_now: Timestamp,
     peer_bytes_rx: u64,
     peer_bytes_tx: u64,
     change_counter: usize,
@@ -944,7 +946,7 @@ pub struct Rtc {
     readiness: Readiness,
     // Last timeout returned by `poll_output`, reused while the readiness says
     // the timeout is still valid.
-    cached_timeout: Instant,
+    cached_timeout: Timestamp,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1095,11 +1097,11 @@ impl Event {
 #[allow(clippy::large_enum_variant)] // We purposely don't want to allocate.
 pub enum Input<'a> {
     /// A timeout without any network input.
-    Timeout(Instant),
-    /// Network input. The [`Instant`] is the time the packet was received from the socket -
+    Timeout(Timestamp),
+    /// Network input. The [`Timestamp`] is the time the packet was received from the socket -
     /// not necessarily "now" (e.g. when UDP demultiplexing runs on a separate thread). It
     /// drives time forward when more recent than the last "now" the instance has seen.
-    Receive(Instant, net::Receive<'a>),
+    Receive(Timestamp, net::Receive<'a>),
 }
 
 /// Output produced by [`Rtc::poll_output()`]
@@ -1107,7 +1109,7 @@ pub enum Input<'a> {
 #[derive(Debug)]
 pub enum Output {
     /// When the [`Rtc`] instance expects an [`Input::Timeout`].
-    Timeout(Instant),
+    Timeout(Timestamp),
 
     /// Network data that is to be sent.
     Transmit(net::Transmit),
@@ -1210,12 +1212,12 @@ impl Rtc {
     /// To configure the instance, use [`RtcConfig`].
     ///
     /// ```
-    /// use std::time::Instant;
+    /// use jiff::Timestamp;
     /// use str0m::Rtc;
     ///
-    /// let rtc = Rtc::new(Instant::now());
+    /// let rtc = Rtc::new(Timestamp::now());
     /// ```
-    pub fn new(start: Instant) -> Self {
+    pub fn new(start: Timestamp) -> Self {
         let config = RtcConfig::default();
         Self::new_from_config(config, start).expect("Failed to create Rtc from default config")
     }
@@ -1223,17 +1225,17 @@ impl Rtc {
     /// Creates a config builder that configures an [`Rtc`] instance.
     ///
     /// ```
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
     /// let rtc = Rtc::builder()
     ///     .set_ice_lite(true)
-    ///     .build(Instant::now());
+    ///     .build(Timestamp::now());
     /// ```
     pub fn builder() -> RtcConfig {
         RtcConfig::new()
     }
 
-    pub(crate) fn new_from_config(config: RtcConfig, start: Instant) -> Result<Self, RtcError> {
+    pub(crate) fn new_from_config(config: RtcConfig, start: Timestamp) -> Result<Self, RtcError> {
         let crypto_provider = config
             .crypto_provider
             .clone()
@@ -1245,7 +1247,7 @@ impl Rtc {
             // this expect message.
             .expect("a crash earlier if no crypto provider was set");
 
-        let session = Session::new(&config);
+        let session = Session::new(&config, start);
 
         // Capture before any partial moves of `config` below.
         let mtu = config.mtu.clone();
@@ -1317,7 +1319,6 @@ impl Rtc {
             remote_fingerprint: None,
             remote_addrs: vec![],
             send_addr: None,
-            need_init_time: true,
             last_now: start,
             peer_bytes_rx: 0,
             peer_bytes_tx: 0,
@@ -1346,9 +1347,9 @@ impl Rtc {
     /// closing drain.
     ///
     /// ```
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// assert!(rtc.is_alive());
     ///
@@ -1365,9 +1366,9 @@ impl Rtc {
     /// produce anymore network output or events.
     ///
     /// ```
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// rtc.disconnect();
     /// assert!(!rtc.is_alive());
@@ -1386,9 +1387,9 @@ impl Rtc {
     /// It changes no output and no timeout.
     ///
     /// ```
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{Rtc, Output};
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// while let Ok(output) = rtc.poll_output() {
     ///     match output {
@@ -1419,9 +1420,9 @@ impl Rtc {
     /// however advisable to add at least one local candidate before starting the instance.
     ///
     /// ```
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{Rtc, Candidate};
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let a = "127.0.0.1:5000".parse().unwrap();
     /// let c = Candidate::host(a, "udp").unwrap();
@@ -1446,9 +1447,9 @@ impl Rtc {
     /// that are "trickled" from the other side.
     ///
     /// ```
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{Rtc, Candidate};
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let a = "1.2.3.4:5000".parse().unwrap();
     /// let c = Candidate::host(a, "udp").unwrap();
@@ -1473,11 +1474,11 @@ impl Rtc {
     /// Make changes to the Rtc session via SDP.
     ///
     /// ```no_run
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
     /// # use str0m::media::{MediaKind, Direction};
     /// # use str0m::change::SdpAnswer;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let mut changes = rtc.sdp_api();
     /// let mid_audio = changes.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
@@ -1507,11 +1508,11 @@ impl Rtc {
     /// Returns `None` if the direction isn't sending (`sendrecv` or `sendonly`).
     ///
     /// ```no_run
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
     /// # use str0m::media::{MediaData, Mid};
     /// # use str0m::format::PayloadParams;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// // add candidates, do SDP negotiation
     /// let mid: Mid = todo!(); // obtain mid from Event::MediaAdded.
@@ -1680,7 +1681,7 @@ impl Rtc {
     fn do_poll_output(&mut self) -> Result<Option<Output>, RtcError> {
         if self.state == RtcState::Closed {
             self.last_timeout_reason = Reason::NotHappening;
-            return Ok(Some(Output::Timeout(not_happening())));
+            return Ok(Some(Output::Timeout(Timestamp::MAX)));
         }
 
         if !self.readiness.wants_events() {
@@ -1805,7 +1806,7 @@ impl Rtc {
                     self.sctp.handle_input(self.last_now, data);
                 }
                 DtlsOutput::Timeout(t) => {
-                    self.next_dtls_timeout = Some(t);
+                    self.next_dtls_timeout = Some(self.dtls.to_timestamp(t));
                     break;
                 }
                 DtlsOutput::CloseNotify => {
@@ -1951,7 +1952,7 @@ impl Rtc {
     }
 
     // Called only after the output pipeline has drained.
-    fn poll_timeout(&mut self) -> Instant {
+    fn poll_timeout(&mut self) -> Timestamp {
         if self.readiness.wants_timeout() {
             let stats_timeout = self.stats.as_mut().and_then(|s| s.poll_timeout());
             let time_and_reason = (None, Reason::NotHappening)
@@ -1962,7 +1963,7 @@ impl Rtc {
                 .soonest((self.chan.poll_timeout(&self.sctp), Reason::Channel))
                 .soonest((stats_timeout, Reason::Stats));
 
-            let time = time_and_reason.0.unwrap_or_else(not_happening);
+            let time = time_and_reason.0.unwrap_or(Timestamp::MAX);
             self.cached_timeout = time.max(self.last_now);
             self.last_timeout_reason = time_and_reason.1;
             self.readiness.clear_timeout();
@@ -1971,7 +1972,7 @@ impl Rtc {
         if self.state == RtcState::Closing && self.close_drain_complete() {
             self.state = RtcState::Closed;
             self.last_timeout_reason = Reason::NotHappening;
-            return not_happening();
+            return Timestamp::MAX;
         }
 
         self.cached_timeout
@@ -1984,8 +1985,8 @@ impl Rtc {
     ///
     /// ```
     /// # use str0m::{Rtc, Reason};
-    /// # use std::time::Instant;
-    /// let rtc = Rtc::new(Instant::now());
+    /// # use jiff::Timestamp;
+    /// let rtc = Rtc::new(Timestamp::now());
     ///
     /// // Before any call to poll_output(), the reason is the default.
     /// assert_eq!(rtc.last_timeout_reason(), Reason::NotHappening);
@@ -2007,10 +2008,10 @@ impl Rtc {
     /// The first found instance would be given the input via [`Rtc::handle_input()`].
     ///
     /// ```no_run
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{Rtc, Input};
     /// // A vec holding the managed rtc instances. One instance per remote peer.
-    /// let now = Instant::now();
+    /// let now = Timestamp::now();
     /// let mut rtcs = vec![Rtc::new(now), Rtc::new(now), Rtc::new(now)];
     ///
     /// // Configure instances with local ice candidates etc.
@@ -2056,7 +2057,7 @@ impl Rtc {
     /// time that was previously obtained from [`Rtc::poll_output()`], or [`Input::Receive`]
     /// for network data.
     ///
-    /// Both the timeout and the network data contains a [`std::time::Instant`] which drives
+    /// Both the timeout and the network data contains a [`jiff::Timestamp`] which drives
     /// time forward in the instance. For network data, the intention is to record the time
     /// of receiving the network data as precise as possible. This time is used to calculate
     /// things like jitter and bandwidth.
@@ -2066,11 +2067,11 @@ impl Rtc {
     ///
     /// ```no_run
     /// # use str0m::{Rtc, Input};
-    /// # use std::time::Instant;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// # use jiff::Timestamp;
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// loop {
-    ///     let timeout: Instant = todo!(); // rtc.poll_output() until we get a timeout.
+    ///     let timeout: Timestamp = todo!(); // rtc.poll_output() until we get a timeout.
     ///
     ///     let input: Input = todo!(); // wait for network data or timeout.
     ///     rtc.handle_input(input);
@@ -2134,22 +2135,7 @@ impl Rtc {
         self.close_dtls_started && self.dtls.is_closed() && self.session.is_rtp_closed()
     }
 
-    fn init_time(&mut self, now: Instant) {
-        // The operation is somewhat expensive, hence we only do it once.
-        if !self.need_init_time {
-            return;
-        }
-
-        // We assume this first "now" is a time 0 start point for calculating ntp/unix time offsets.
-        // This initializes the conversion of Instant -> NTP/Unix time.
-        let _ = now.to_unix_duration();
-
-        self.need_init_time = false;
-    }
-
-    fn do_handle_timeout(&mut self, now: Instant) -> Result<(), RtcError> {
-        self.init_time(now);
-
+    fn do_handle_timeout(&mut self, now: Timestamp) -> Result<(), RtcError> {
         // Prevent time from going backwards.
         if now < self.last_now {
             return Ok(());
@@ -2212,7 +2198,7 @@ impl Rtc {
         Ok(())
     }
 
-    fn do_handle_receive(&mut self, recv_time: Instant, r: net::Receive) -> Result<(), RtcError> {
+    fn do_handle_receive(&mut self, recv_time: Timestamp, r: net::Receive) -> Result<(), RtcError> {
         trace!("IN {:?}", r);
         use DatagramRecvInner::*;
 
@@ -2265,9 +2251,9 @@ impl Rtc {
     /// Incoming channel data is via the [`Event::ChannelData`] event.
     ///
     /// ```no_run
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{Rtc, channel::ChannelId};
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let cid: ChannelId = todo!(); // obtain channel id from Event::ChannelOpen
     /// let channel = rtc.channel(cid).unwrap();
@@ -2358,7 +2344,7 @@ macro_rules! log_stat {
             use std::io::{self, Write};
 
             let now = SystemTime::now();
-            let since_epoch = now.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+            let since_epoch = now.saturating_duration_since(SystemTime::UNIX_EPOCH).unwrap();
             let unix_time_ms = since_epoch.as_millis();
             let mut lock = io::stdout().lock();
             write!(lock, "{} ", $name).expect("Failed to write to stdout");
@@ -2384,12 +2370,14 @@ mod test {
 
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn rtc_is_send() {
         fn is_send<T: Send>(_t: T) {}
         fn is_sync<T: Sync>(_t: T) {}
-        is_send(Rtc::new(Instant::now()));
-        is_sync(Rtc::new(Instant::now()));
+        is_send(Rtc::new(T0));
+        is_sync(Rtc::new(T0));
     }
 
     #[test]
@@ -2402,8 +2390,8 @@ mod test {
             Rtc::builder().set_ice_local_preference(move |_: &Candidate, same_kind: usize| {
                 policy_state.load(Ordering::Relaxed) - same_kind as u32
             });
-        let mut rtc = config.clone().build(Instant::now());
-        let mut other = config.build(Instant::now());
+        let mut rtc = config.clone().build(T0);
+        let mut other = config.build(T0);
 
         let a = Candidate::host("1.2.3.4:5000".parse().unwrap(), "udp").unwrap();
         let b = Candidate::host("1.2.3.5:5000".parse().unwrap(), "udp").unwrap();
@@ -2424,14 +2412,14 @@ mod test {
     #[test]
     fn rtc_is_unwind_safe() {
         fn is_unwind_safe<T: UnwindSafe>(_t: T) {}
-        is_unwind_safe(Rtc::new(Instant::now()));
+        is_unwind_safe(Rtc::new(T0));
     }
 
     #[test]
     fn event_is_reasonably_sized() {
         let n = std::mem::size_of::<Event>();
         // The inline color-space extension includes optional HDR metadata.
-        assert!(n < 560);
+        assert!(n < 568);
     }
 }
 

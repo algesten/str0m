@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::Rtc;
 use str0m::change::SdpOffer;
@@ -13,6 +14,8 @@ use tracing::info_span;
 
 mod common;
 use common::{TestRtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 #[test]
 pub fn user_rtp_header_extension() -> Result<(), RtcError> {
@@ -70,7 +73,7 @@ pub fn user_rtp_header_extension() -> Result<(), RtcError> {
     let user_ext = Extension::with_serializer("http://my-special-extension", MyValueSerializer);
 
     // Both L and R must have the uri + serializer configured.
-    let now = Instant::now();
+    let now = T0;
     let rtc_l = Rtc::builder()
         //
         .set_extension(12, user_ext.clone())
@@ -212,7 +215,7 @@ pub fn user_rtp_header_extension_two_byte_form() -> Result<(), RtcError> {
     let user_ext = Extension::with_serializer("http://my-special-extension", MyValueSerializer);
 
     // Both L and R must have the uri + serializer configured.
-    let now = Instant::now();
+    let now = T0;
     let rtc_l = Rtc::builder()
         //
         .set_extension(12, user_ext.clone())

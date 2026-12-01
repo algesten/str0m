@@ -1,5 +1,7 @@
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::super::macros::log_rate_control_applied_change;
 use super::super::macros::log_rate_control_observed_bitrate;
@@ -8,6 +10,7 @@ use crate::rtp_::Bitrate;
 use crate::util::MovingAverage;
 
 use super::super::BandwidthUsage;
+use crate::util::TimestampExt;
 
 // Recommended values from https://datatracker.ietf.org/doc/html/draft-ietf-rmcat-gcc-02#section-5
 /// Smoothing factor applied to moving stats for observed bitrates when we are in the decreasing
@@ -42,7 +45,7 @@ pub struct RateControl {
     /// The averaged observed bitrate when we have been in the decrease state.
     averaged_observed_bitrate: MovingAverage,
     /// The last time we updated the estimated bitrate.
-    last_estimate_update: Option<Instant>,
+    last_estimate_update: Option<Timestamp>,
     // Last RTT estimate in micro-seconds
     last_rtt: Option<Duration>,
 }
@@ -71,7 +74,7 @@ impl RateControl {
         signal: Signal,
         observed_bitrate: Bitrate,
         rtt: Option<Duration>,
-        now: Instant,
+        now: Timestamp,
     ) {
         self.last_observed_bitrate = Some(observed_bitrate);
         if let Some(rtt) = rtt {
@@ -131,7 +134,7 @@ impl RateControl {
     /// Returns true if:
     /// 1. Enough time (1 RTT, clamped to 10-200ms) has passed since last change, OR
     /// 2. Throughput is critically low (< 50% of current estimate)
-    fn time_to_reduce_further(&self, now: Instant, observed_bitrate: Bitrate) -> bool {
+    fn time_to_reduce_further(&self, now: Timestamp, observed_bitrate: Bitrate) -> bool {
         let Some(last_change) = self.last_estimate_update else {
             return true; // No previous change, allow decrease
         };
@@ -170,7 +173,7 @@ impl RateControl {
     ///
     /// WebRTC does NOT change the rate control state when applying a probe - the state
     /// remains unchanged to avoid triggering unintended AIMD behavior.
-    pub fn set_probe_result(&mut self, probe_bitrate: Bitrate, now: Instant) {
+    pub fn set_probe_result(&mut self, probe_bitrate: Bitrate, now: Timestamp) {
         // WebRTC calls SetEstimate() directly without filtering by current estimate
         // or changing the rate control state. Accept the probe result unconditionally
         // (update_estimate handles clamping to min/max bounds).
@@ -180,7 +183,7 @@ impl RateControl {
         // Changing state here could trigger unintended AIMD decrease/increase logic.
     }
 
-    fn increase(&mut self, observed_bitrate: Bitrate, now: Instant) {
+    fn increase(&mut self, observed_bitrate: Bitrate, now: Timestamp) {
         // WebRTC limits increases to 1.5x observed throughput to avoid unlimited growth
         // when we're already above what we're actually sending
         // See: aimd_rate_control.cc line 251-252
@@ -212,7 +215,7 @@ impl RateControl {
             self.averaged_observed_bitrate.reset();
         }
 
-        let since_last_update = now - last_estimate_update;
+        let since_last_update = now.saturating_duration_since(last_estimate_update);
         assert!(since_last_update >= Duration::ZERO);
         let near_convergence = self.is_near_convergence();
 
@@ -241,7 +244,7 @@ impl RateControl {
         self.update_estimate(new_estimate.into(), now);
     }
 
-    fn decrease(&mut self, observed_bitrate: Bitrate, now: Instant) {
+    fn decrease(&mut self, observed_bitrate: Bitrate, now: Timestamp) {
         log_rate_control_applied_change!("decrease");
         let mut new_estimate = (observed_bitrate * BETA).round();
         // Leave extra room to drain queues at low throughput, as in libWebRTC.
@@ -285,7 +288,7 @@ impl RateControl {
             .within_std(last_observed_bitrate.as_f64(), 3.0)
     }
 
-    fn update_estimate(&mut self, bitrate: Bitrate, now: Instant) {
+    fn update_estimate(&mut self, bitrate: Bitrate, now: Timestamp) {
         self.estimated_bitrate = bitrate.clamp(self.min_bitrate, self.max_bitrate);
         self.last_estimate_update = Some(now);
     }
@@ -399,9 +402,11 @@ mod test {
     }
 
     mod rate_controller {
-        use std::time::Instant;
+        use jiff::Timestamp;
 
         use super::{RateControl, Signal, duration_ms};
+
+        const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
         fn make_control(estimated_bitrate: u64) -> RateControl {
             RateControl::new(estimated_bitrate.into(), 10_000.into(), 50_000_000.into())
@@ -416,7 +421,7 @@ mod test {
 
         #[test]
         fn test_normal_yields_multiplicative_increase() {
-            let now = Instant::now();
+            let now = T0;
             let mut rate_controller = make_control(100_000);
             // Seed last estimate value
             rate_controller.update(Signal::Normal, 85_000.into(), None, now);
@@ -435,7 +440,7 @@ mod test {
 
         #[test]
         fn test_normal_to_under_use_yields_hold() {
-            let now = Instant::now();
+            let now = T0;
             let mut rate_controller = make_control(100_000);
             // Seed last estimate value
             rate_controller.update(Signal::Normal, 85_000.into(), None, now);
@@ -470,7 +475,7 @@ mod test {
 
         #[test]
         fn test_immediate_overuse() {
-            let now = Instant::now();
+            let now = T0;
             let mut rate_controller = make_control(100_000);
             // Seed last estimate value
             rate_controller.update(Signal::Normal, 85_000.into(), None, now);
@@ -486,7 +491,7 @@ mod test {
 
         #[test]
         fn additional_backoff_threshold() {
-            let now = Instant::now();
+            let now = T0;
             for (observed, expected) in [(5_881u64, 4_999), (5_882, 5_000), (5_883, 1)] {
                 let mut control = RateControl::new(100_000.into(), 0.into(), 100_000.into());
                 control.update(Signal::Overuse, observed.into(), None, now);
@@ -496,7 +501,7 @@ mod test {
 
         #[test]
         fn test_immediate_overuse_then_stable() {
-            let now = Instant::now();
+            let now = T0;
             let mut rate_controller = make_control(100_000);
             // Seed last estimate value
             rate_controller.update(Signal::Normal, 85_000.into(), Some(duration_ms(80)), now);
