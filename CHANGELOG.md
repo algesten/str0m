@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Speed up NACK processing for large retransmission queues #1195
   * Correct RTCP RTT rounding and timestamp wraparound #1165
   * Preserve a rejected SDP application section without starting SCTP #1183
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
