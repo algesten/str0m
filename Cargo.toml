@@ -96,10 +96,13 @@ regex = "1.11.1"
 rand = "0.9.0"
 
 [features]
-default = ["aws-lc-rs", "examples", "sctp-rand"]
+default = ["aws-lc-rs", "examples", "sctp-rand", "fastrand"]
 # SCTP draws fall back to sctp-proto's own RNG when the crypto provider has no `secure_random`.
 # Without this feature such draws panic, so every value comes from the crypto provider.
 sctp-rand = ["sctp-proto/rand"]
+# Other random draws (ICE credentials, STUN transaction ids, SSRCs) fall back to fastrand when
+# the crypto provider has no `secure_random`. Without this feature such draws panic.
+fastrand = ["str0m-proto/fastrand"]
 aws-lc-rs = ["dep:str0m-aws-lc-rs"]
 rust-crypto = ["dep:str0m-rust-crypto"]
 openssl = ["dep:str0m-openssl"]
@@ -119,7 +122,7 @@ pii = ["str0m-proto/pii", "is/pii"]
 examples = ["rouille/rustls"]
 
 _internal_dont_use_log_stats = []
-_internal_test_exports = ["str0m-proto/_internal_test_exports", "is/_internal_test_exports"]
+_internal_test_exports = ["dep:fastrand", "str0m-proto/_internal_test_exports", "is/_internal_test_exports"]
 
 # Derives `drv::Input` (drv's memoization cache-key plumbing) on the public
 # identity types — Mid, Rid, Ssrc, Pt, SessionId, SeqNo, Direction, MediaKind,
@@ -130,7 +133,8 @@ drv = ["dep:drv"]
 
 [dependencies]
 tracing.workspace = true
-fastrand.workspace = true
+# Only the fuzz harness of `_internal_test_exports` draws from fastrand directly.
+fastrand = { workspace = true, optional = true }
 sctp-proto.workspace = true
 combine.workspace = true
 subtle.workspace = true
@@ -160,6 +164,9 @@ str0m-apple-crypto = { workspace = true, optional = true }
 str0m-wincrypto = { workspace = true, optional = true }
 
 [dev-dependencies]
+fastrand.workspace = true
+# Unit tests draw ids before any `Rtc` has installed a crypto provider's random source.
+str0m-proto = { workspace = true, features = ["fastrand"] }
 rouille.workspace = true
 str0m-rust-crypto.workspace = true
 tempfile.workspace = true

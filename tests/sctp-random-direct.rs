@@ -7,6 +7,10 @@ use str0m::crypto::{CryptoError, CryptoProvider, SecureRandom, from_feature_flag
 // sctp-proto holds one random source per process, so this is the only test in this file.
 #[test]
 fn direct_sctp_start_reports_unavailable_random() {
+    // Only SCTP should see the failing source. str0m's other draws, such as the ICE credentials
+    // made while building the `Rtc`, use a working fill installed first.
+    str0m_proto::set_fill(fastrand::fill);
+
     let mut rtc = Rtc::builder()
         .set_crypto_provider(Arc::new(CryptoProvider {
             secure_random: Some(&FAILING_RANDOM),

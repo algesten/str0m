@@ -10,8 +10,10 @@ edition = "2024"
 rust-version = "1.89.0"
 
 [features]
-default = ["sha1"]
+default = ["sha1", "fastrand"]
 sha1 = ["dep:hmac", "dep:sha1_"]
+# Random draws with no fill installed fall back to fastrand (see `str0m_proto::set_fill`).
+fastrand = ["str0m-proto/fastrand"]
 pii = ["str0m-proto/pii"]
 _internal_test_exports = ["str0m-proto/_internal_test_exports"]
 

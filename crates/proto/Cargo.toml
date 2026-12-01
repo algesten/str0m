@@ -12,8 +12,11 @@ edition = "2024"
 rust-version = "1.89.0"
 
 [features]
-default = ["dtls"]
+default = ["dtls", "fastrand"]
 dtls = ["dep:dimpl"]
+# Random draws with no fill installed (`set_fill`) fall back to fastrand. Without this feature
+# they panic, so every random value comes from the installed fill.
+fastrand = ["dep:fastrand"]
 openssl = ["dep:openssl"]
 pii = []
 
@@ -27,7 +30,7 @@ dimpl = { workspace = true, optional = true }
 time.workspace = true
 base64ct.workspace = true
 subtle.workspace = true
-fastrand.workspace = true
+fastrand = { workspace = true, optional = true }
 serde.workspace = true
 
 # For openssl errors

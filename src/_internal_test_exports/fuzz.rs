@@ -429,7 +429,7 @@ fn test_keying_material(profile: SrtpProfile) -> KeyingMaterial {
 pub fn ice_agent(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
     // Transaction ids and tie breakers come from fastrand.
-    fastrand::seed(0);
+    seed_random();
 
     let hmac = crate::crypto::test_default_provider().sha1_hmac_provider;
     let local = IceCreds {
@@ -609,6 +609,15 @@ pub fn ice_agent(data: &[u8]) -> Option<()> {
     }
 }
 
+/// Draw str0m's random values from fastrand, seeded, so that a run is repeatable.
+///
+/// The fill is process-wide and the first one installed wins, so it must be installed before
+/// any `Rtc` is built and installs its crypto provider's random source.
+fn seed_random() {
+    str0m_proto::set_fill(fastrand::fill);
+    fastrand::seed(0);
+}
+
 const ICE_LOCAL: &[(&str, Protocol)] = &[
     ("10.0.0.1:5000", Protocol::Udp),
     ("[fd00::1]:5000", Protocol::Udp),
@@ -746,7 +755,7 @@ pub fn candidate(data: &[u8]) -> Option<()> {
     let c = Candidate::from_sdp_string(&line).ok()?;
     Candidate::from_sdp_string(&c.to_sdp_string()).expect("serialized candidate must parse");
 
-    fastrand::seed(0);
+    seed_random();
     let hmac = crate::crypto::test_default_provider().sha1_hmac_provider;
     let mut agent = IceAgent::with_hmac(IceCreds::new(), hmac);
     for (addr, proto) in ICE_LOCAL.iter().take(3) {
@@ -951,7 +960,7 @@ struct MediaPeer {
 impl MediaPeer {
     fn new(rng: &mut Rng) -> Option<Self> {
         // SSRCs, ids and tie breakers come from fastrand.
-        fastrand::seed(0);
+        seed_random();
         let now = Instant::now();
 
         let red = rng.bool()?;
@@ -1371,7 +1380,7 @@ impl MediaPeer {
 /// and SCTP (including a SNAP `a=sctp-init` INIT chunk), and builds the answer.
 pub fn sdp_accept_offer(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
-    fastrand::seed(0);
+    seed_random();
     let now = Instant::now();
     let mut rtc = sdp_rtc(&mut rng, now)?;
 
@@ -1398,7 +1407,7 @@ pub fn sdp_accept_offer(data: &[u8]) -> Option<()> {
 /// Fuzz accepting a remote answer to an offer we made.
 pub fn sdp_accept_answer(data: &[u8]) -> Option<()> {
     let mut rng = Rng::new(data);
-    fastrand::seed(0);
+    seed_random();
     let now = Instant::now();
     let mut rtc = sdp_rtc(&mut rng, now)?;
 
