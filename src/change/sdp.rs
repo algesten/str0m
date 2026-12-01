@@ -938,11 +938,14 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
             pending.apply_to(&mut lines);
         }
 
-        // Candidates go only in the first m-line of the BUNDLE group. A rejected
-        // (disabled) m-line is left out of the group, so it can't carry them.
-        let first_bundled = lines.iter().position(|l| !l.disabled).unwrap_or(0);
-        if let Some(line) = lines.get_mut(first_bundled) {
-            line.attrs.splice(0..0, params.candidate_attributes());
+        // The first enabled m-line is the BUNDLE tag and carries the ICE candidates.
+        if let Some(line) = lines.iter_mut().find(|line| !line.disabled) {
+            let candidates = params
+                .candidates
+                .iter()
+                .cloned()
+                .map(MediaAttribute::Candidate);
+            line.attrs.splice(0..0, candidates);
         }
 
         // Mids go into the session part of the SDP.
@@ -1696,13 +1699,6 @@ impl<'a, 'b> AsSdpParams<'a, 'b> {
             local_sctp_init: rtc.sctp.local_sctp_init_for_sdp(),
             local_max_message_size: rtc.sctp.local_max_message_size(),
         }
-    }
-
-    fn candidate_attributes(&self) -> Vec<MediaAttribute> {
-        self.candidates
-            .iter()
-            .map(|c| MediaAttribute::Candidate(c.clone()))
-            .collect()
     }
 
     fn media_attributes(&self) -> Vec<MediaAttribute> {
