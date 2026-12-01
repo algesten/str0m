@@ -1,9 +1,11 @@
 #![allow(missing_docs)]
 
 use std::mem;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::util::already_happened;
+use jiff::Timestamp;
+
+use crate::util::TimestampExt;
 
 /// Fixed size buffer that evicts the oldest entries based on time.
 ///
@@ -25,7 +27,7 @@ pub struct EvictingBuffer<T> {
     /// Next element to evict.
     next_evict: Option<u64>,
     // Last timeout when we evicted elements.
-    last_timeout: Instant,
+    last_timeout: Timestamp,
 }
 
 /// Entry in the buffer to keep track of position and time separately.
@@ -34,7 +36,7 @@ struct Entry<T> {
     /// Position is offset modulus the buffer size.
     position: u64,
     /// Entry time. Used for eviction.
-    timestamp: Instant,
+    timestamp: Timestamp,
     /// The value held at this entry.
     value: T,
 }
@@ -58,7 +60,7 @@ impl<T> EvictingBuffer<T> {
             max_size,
             last_position: None,
             next_evict: None,
-            last_timeout: already_happened(),
+            last_timeout: Timestamp::MIN,
         }
     }
 
@@ -74,7 +76,7 @@ impl<T> EvictingBuffer<T> {
     /// Push a new entry.
     ///
     /// Position is an increasing sequence number. The sequence can be out of order.
-    pub fn push(&mut self, position: u64, timestamp: Instant, value: T) {
+    pub fn push(&mut self, position: u64, timestamp: Timestamp, value: T) {
         if self.is_inert() {
             return;
         }
@@ -148,7 +150,7 @@ impl<T> EvictingBuffer<T> {
         None
     }
 
-    pub fn maybe_evict(&mut self, now: Instant) {
+    pub fn maybe_evict(&mut self, now: Timestamp) {
         if self.is_inert() {
             return;
         }
@@ -162,7 +164,7 @@ impl<T> EvictingBuffer<T> {
         self.evict(now);
     }
 
-    fn evict(&mut self, now: Instant) {
+    fn evict(&mut self, now: Timestamp) {
         let Some(start_position) = self.next_evict else {
             // Before first element been pushed.
             return;
@@ -259,7 +261,7 @@ impl<T> EvictingBuffer<T> {
         }
         self.last_position = None;
         self.next_evict = None;
-        self.last_timeout = already_happened();
+        self.last_timeout = Timestamp::MIN;
     }
 }
 
@@ -267,10 +269,12 @@ impl<T> EvictingBuffer<T> {
 mod test {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn push_and_get() {
         let mut buf = EvictingBuffer::new(1, Duration::from_secs(10), 10);
-        let now = Instant::now();
+        let now = T0;
 
         buf.push(5, now, 'A');
 
@@ -282,7 +286,7 @@ mod test {
     #[test]
     fn push_over_capacity() {
         let mut buf = EvictingBuffer::new(2, Duration::from_secs(10), 10);
-        let now = Instant::now();
+        let now = T0;
 
         buf.push(5, now + Duration::from_secs(0), 'A');
         buf.push(6, now + Duration::from_secs(1), 'B');
@@ -297,7 +301,7 @@ mod test {
     #[test]
     fn push_before_next_evict() {
         let mut buf = EvictingBuffer::new(2, Duration::from_secs(10), 10);
-        let now = Instant::now();
+        let now = T0;
 
         buf.push(6, now + Duration::from_secs(0), 'B');
         assert_eq!(buf.next_evict, Some(6));
@@ -311,7 +315,7 @@ mod test {
     #[test]
     fn evict_oldest() {
         let mut buf = EvictingBuffer::new(2, Duration::from_secs(10), 10);
-        let now = Instant::now();
+        let now = T0;
 
         buf.push(5, now + Duration::from_secs(0), 'A');
         buf.push(6, now + Duration::from_secs(1), 'B');
@@ -330,7 +334,7 @@ mod test {
     #[test]
     fn evict_with_gap() {
         let mut buf = EvictingBuffer::new(4, Duration::from_secs(10), 10);
-        let now = Instant::now();
+        let now = T0;
 
         buf.push(5, now + Duration::from_secs(0), 'A');
         // GAP
@@ -348,7 +352,7 @@ mod test {
     #[test]
     fn evict_all() {
         let mut buf = EvictingBuffer::new(4, Duration::from_secs(10), 10);
-        let now = Instant::now();
+        let now = T0;
 
         buf.push(5, now + Duration::from_secs(0), 'A');
         buf.push(6, now + Duration::from_secs(1), 'B');
@@ -367,7 +371,7 @@ mod test {
     #[test]
     fn grow_and_reindex() {
         let mut buf = EvictingBuffer::new(2, Duration::from_secs(10), 10);
-        let now = Instant::now();
+        let now = T0;
 
         buf.push(2, now + Duration::from_secs(0), 'A');
         buf.push(3, now + Duration::from_secs(1), 'B');

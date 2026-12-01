@@ -1,15 +1,18 @@
 //! Port of libWebRTC's RobustThroughputEstimator with its default settings.
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::AckedPacket;
 use crate::Bitrate;
 use crate::rtp_::DataSize;
+use crate::util::TimestampExt;
 
 #[derive(Default)]
 pub(super) struct RobustThroughputEstimator {
     window: VecDeque<AckedPacket>,
-    latest_discarded_send_time: Option<Instant>,
+    latest_discarded_send_time: Option<Timestamp>,
     estimate: Option<Bitrate>,
 }
 
@@ -38,7 +41,9 @@ impl RobustThroughputEstimator {
         }
 
         const MAX_REORDERING: Duration = Duration::from_secs(1);
-        let reordering = last.remote_recv_time - receive_time;
+        let reordering = last
+            .remote_recv_time
+            .saturating_duration_since(receive_time);
         if reordering > MAX_REORDERING {
             self.window.clear();
             self.latest_discarded_send_time = None;
@@ -58,7 +63,9 @@ impl RobustThroughputEstimator {
         const MIN_WINDOW_DURATION: Duration = Duration::from_secs(1);
 
         while let (Some(first), Some(last)) = (self.window.front(), self.window.back()) {
-            let duration = last.remote_recv_time - first.remote_recv_time;
+            let duration = last
+                .remote_recv_time
+                .saturating_duration_since(first.remote_recv_time);
             let exceeds_hard_limit =
                 self.window.len() > MAX_WINDOW_PACKETS || duration > MAX_WINDOW_DURATION;
             let exceeds_target_window =
@@ -90,7 +97,9 @@ impl RobustThroughputEstimator {
         let mut last_sent: Option<&AckedPacket> = None;
 
         for packet in &self.window {
-            let gap = packet.remote_recv_time - previous_receive;
+            let gap = packet
+                .remote_recv_time
+                .saturating_duration_since(previous_receive);
             previous_receive = packet.remote_recv_time;
             if gap > largest_gap {
                 second_gap = largest_gap;
@@ -104,7 +113,7 @@ impl RobustThroughputEstimator {
             if Some(packet.local_send_time) < self.latest_discarded_send_time {
                 continue;
             }
-            first_send = Some(first_send.map_or(packet.local_send_time, |t: Instant| {
+            first_send = Some(first_send.map_or(packet.local_send_time, |t: Timestamp| {
                 t.min(packet.local_send_time)
             }));
             let is_latest_send =
@@ -118,13 +127,18 @@ impl RobustThroughputEstimator {
 
         // Replace a single delay spike with the next largest gap. The receive
         // span excludes the first packet's serialization, the send span the last's.
-        let receive_span = previous_receive - first.remote_recv_time - largest_gap + second_gap;
+        let receive_span = previous_receive.saturating_duration_since(first.remote_recv_time)
+            - largest_gap
+            + second_gap;
         let receive_rate = Self::rate(received - first.size, receive_span);
         if send_count < REQUIRED_PACKETS {
             return Some(receive_rate);
         }
         let last = last_sent?;
-        let send_rate = Self::rate(sent - last.size, last.local_send_time - first_send?);
+        let send_rate = Self::rate(
+            sent - last.size,
+            last.local_send_time.saturating_duration_since(first_send?),
+        );
         Some(receive_rate.min(send_rate))
     }
 
@@ -144,9 +158,11 @@ impl RobustThroughputEstimator {
 mod tests {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn initial_estimate_and_rate_caps() {
-        let start = Instant::now();
+        let start = T0;
         for (send_ms, recv_ms, kbps) in [(10, 10, 800), (10, 40, 200), (20, 10, 400)] {
             let mut estimator = RobustThroughputEstimator::default();
             let batch = packets(start, 20, send_ms, recv_ms);
@@ -159,7 +175,7 @@ mod tests {
         }
     }
 
-    fn packets(start: Instant, count: u64, send_ms: u64, recv_ms: u64) -> Vec<AckedPacket> {
+    fn packets(start: Timestamp, count: u64, send_ms: u64, recv_ms: u64) -> Vec<AckedPacket> {
         (0..count)
             .map(|i| AckedPacket {
                 seq_no: i.into(),
@@ -173,7 +189,7 @@ mod tests {
 
     #[test]
     fn delay_spike_and_deep_reordering() {
-        let start = Instant::now();
+        let start = T0;
         let mut batch = packets(start, 200, 10, 10);
         let mut estimator = RobustThroughputEstimator::default();
         estimator.update(&batch[..20]);
@@ -196,10 +212,7 @@ mod tests {
 
     #[test]
     fn high_loss() {
-        let received: Vec<_> = packets(Instant::now(), 20, 10, 10)
-            .into_iter()
-            .step_by(2)
-            .collect();
+        let received: Vec<_> = packets(T0, 20, 10, 10).into_iter().step_by(2).collect();
         let mut estimator = RobustThroughputEstimator::default();
         estimator.update(&received);
         assert_eq!(estimator.current_estimate(), Some(Bitrate::kbps(400)));
@@ -207,7 +220,7 @@ mod tests {
 
     #[test]
     fn reordered_feedback() {
-        let batch = packets(Instant::now(), 40, 10, 10);
+        let batch = packets(T0, 40, 10, 10);
         let mut estimator = RobustThroughputEstimator::default();
         estimator.update(&batch[..20]);
         estimator.update(&batch[30..]);
@@ -218,7 +231,7 @@ mod tests {
 
     #[test]
     fn pause_and_receive_clock_reset() {
-        let start = Instant::now();
+        let start = T0;
         let mut estimator = RobustThroughputEstimator::default();
         estimator.update(&packets(start, 20, 10, 10));
         let resumed = packets(start + Duration::from_secs(60), 20, 10, 10);

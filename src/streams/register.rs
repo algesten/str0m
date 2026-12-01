@@ -1,8 +1,11 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::rtp_::{Nack, ReceptionReport, SeqNo};
 
 use super::register_nack::NackRegister;
+use crate::util::TimestampExt;
 
 #[derive(Debug)]
 pub struct ReceiverRegister {
@@ -32,7 +35,7 @@ pub struct ReceiverRegister {
 
 #[derive(Debug, Clone, Copy)]
 struct TimePoint {
-    arrival: Instant,
+    arrival: Timestamp,
     rtp_time: u32,
     clock_rate: u32,
 }
@@ -54,7 +57,10 @@ impl TimePoint {
         let rtp_diff = self.rtp_time.wrapping_sub(other.rtp_time) as i32;
         let rdur = rtp_diff as f32 * 1_000_000.0 / self.clock_rate as f32;
 
-        let tdur = (self.arrival - other.arrival).as_micros() as f32;
+        let tdur = self
+            .arrival
+            .saturating_duration_since(other.arrival)
+            .as_micros() as f32;
 
         let d = (tdur - rdur).abs();
 
@@ -91,7 +97,7 @@ impl ReceiverRegister {
     pub fn update(
         &mut self,
         seq: SeqNo,
-        arrival: Instant,
+        arrival: Timestamp,
         rtp_time: u32,
         clock_rate: u32,
         is_resend: bool,
@@ -116,9 +122,9 @@ impl ReceiverRegister {
     pub fn recovery_deadline(
         &self,
         range: std::ops::Range<SeqNo>,
-        received: Instant,
+        received: Timestamp,
         rtt: Option<Duration>,
-    ) -> Option<Instant> {
+    ) -> Option<Timestamp> {
         self.nack.recovery_deadline(range, received, rtt)
     }
 
@@ -129,7 +135,7 @@ impl ReceiverRegister {
     /// Generates a NACK report
     pub fn nack_report(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         rtt: Option<Duration>,
     ) -> Option<impl Iterator<Item = Nack>> {
         self.nack.nack_reports(now, rtt)
@@ -170,7 +176,7 @@ impl ReceiverRegister {
         self.jitter = 0.0;
     }
 
-    fn update_time(&mut self, arrival: Instant, rtp_time: u32, clock_rate: u32) {
+    fn update_time(&mut self, arrival: Timestamp, rtp_time: u32, clock_rate: u32) {
         let tp = TimePoint {
             arrival,
             rtp_time,
@@ -298,14 +304,18 @@ fn expected(first: SeqNo, last: SeqNo) -> i64 {
 
 #[cfg(test)]
 mod test {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    use jiff::Timestamp;
 
     use crate::streams::register::{ReceiverRegister, expected, packets_lost};
+
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
     #[test]
     fn clearing_register_resets_nack_timing() {
         let mut reg = ReceiverRegister::new(None);
-        let now = Instant::now();
+        let now = T0;
         reg.update(10.into(), now, 0, 90_000, false);
         reg.update(12.into(), now, 3000, 90_000, false);
         assert!(reg.nack_report(now, None).is_some());
@@ -324,7 +334,7 @@ mod test {
         // 100 fps in clock rate 90kHz => 90_000/100 = 900 per frame
         // 1/100 * 1_000_000 = 10_000 microseconds per frame.
 
-        let start = Instant::now();
+        let start = T0;
         let dur = Duration::from_micros(10_000);
 
         r.update(4.into(), start + 4 * dur, 1234 + 4 * 900, 90_000, false);
@@ -351,7 +361,7 @@ mod test {
         // 100 fps in clock rate 90kHz => 90_000/100 = 900 per frame
         // 1/100 * 1_000_000 = 10_000 microseconds per frame.
 
-        let start = Instant::now();
+        let start = T0;
         let dur = Duration::from_micros(10_000);
         let off = Duration::from_micros(10);
 
@@ -417,7 +427,7 @@ mod test {
     #[test]
     fn receiver_report() {
         let mut r = ReceiverRegister::new(None);
-        let now = Instant::now();
+        let now = T0;
         let rtp_time = 0;
 
         // 50 % lost
@@ -442,7 +452,7 @@ mod test {
         const LATE_ARRIVAL_DELTA_MS: u64 = 100;
         const LATE_DELTA_SAMPLES: u32 = LATE_ARRIVAL_DELTA_MS as u32 * CODEC_SAMPLE_RATE / 1_000;
 
-        let mut clock = Instant::now();
+        let mut clock = T0;
         let mut r = ReceiverRegister::new(None);
 
         r.update_time(clock, 0, CODEC_SAMPLE_RATE);
@@ -455,7 +465,7 @@ mod test {
     #[test]
     fn all_packets_have_same_frequency() {
         // AllPacketsHaveSamePayloadTypeFrequency from receive_statistics_unittest.cc
-        let mut clock = Instant::now();
+        let mut clock = T0;
         let mut r = ReceiverRegister::new(None);
 
         r.update_time(clock, 1, 8_000);
@@ -484,7 +494,7 @@ mod test {
         let rtp_time_2 = rtp_time_1.wrapping_add(160);
         let rtp_time_3 = rtp_time_2.wrapping_add(160);
 
-        let mut clock = Instant::now();
+        let mut clock = T0;
         let mut r = ReceiverRegister::new(None);
 
         r.update_time(clock, rtp_time_1, 8_000);

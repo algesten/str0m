@@ -2,7 +2,9 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::rtp::dependency_descriptor::DependencyDescriptor;
 use crate::rtp::vla::VideoLayersAllocation;
@@ -12,6 +14,7 @@ use super::contiguity::Contiguity;
 use super::contiguity_vp8::Vp8Contiguity;
 use super::contiguity_vp9::Vp9Contiguity;
 use super::{CodecDepacketizer, CodecExtra, Depacketizer, PacketError};
+use crate::util::TimestampExt;
 
 // Bound incomplete frames as well as complete frames waiting for reordering.
 // 4,096 packets allow roughly 5 MB of payload at a typical 1,200-byte packet size.
@@ -21,7 +24,7 @@ const MAX_BUFFERED_PACKETS: usize = 4096;
 /// Holds metadata incoming RTP data.
 pub struct RtpMeta {
     /// When this RTP packet was received.
-    pub received: Instant,
+    pub received: Timestamp,
     /// Media time translated from the RtpHeader time.
     pub time: MediaTime,
     /// Sequence number, extended from the RTPHeader.
@@ -44,7 +47,7 @@ pub struct Depacketized {
 }
 
 impl Depacketized {
-    pub fn first_network_time(&self) -> Instant {
+    pub fn first_network_time(&self) -> Timestamp {
         self.meta
             .iter()
             .map(|m| m.received)
@@ -186,11 +189,11 @@ pub struct DepacketizingBuffer {
 
     // Session supplies the recovery deadline for video. None means keep waiting.
     wait_for_recovery: bool,
-    recovery_deadline: Option<Instant>,
+    recovery_deadline: Option<Timestamp>,
     depack: CodecDepacketizer,
     queue: VecDeque<Entry>,
     // Segment indices are relative to the queue at the last rebuild.
-    segments: VecDeque<(usize, usize, Instant)>,
+    segments: VecDeque<(usize, usize, Timestamp)>,
     segments_dirty: bool,
     segments_offset: usize,
     #[cfg(test)]
@@ -315,7 +318,7 @@ impl DepacketizingBuffer {
     }
 
     /// The next complete candidate and the sequence range it would skip.
-    pub(crate) fn recovery_candidate(&mut self) -> Option<(Range<SeqNo>, Instant)> {
+    pub(crate) fn recovery_candidate(&mut self) -> Option<(Range<SeqNo>, Timestamp)> {
         self.update_segments();
         let (start, received) = self.segments.iter().find_map(|&(start, stop, received)| {
             self.queue[stop - self.segments_offset]
@@ -336,14 +339,14 @@ impl DepacketizingBuffer {
         Some((first..self.queue[start].meta.seq_no, received))
     }
 
-    pub(crate) fn set_recovery_deadline(&mut self, deadline: Option<Instant>) {
+    pub(crate) fn set_recovery_deadline(&mut self, deadline: Option<Timestamp>) {
         self.wait_for_recovery = true;
         self.recovery_deadline = deadline;
     }
 
     pub fn pop(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         reordering_timeout: Option<Duration>,
     ) -> Option<Result<Depacketized, PacketError>> {
         loop {
@@ -360,7 +363,7 @@ impl DepacketizingBuffer {
 
     fn pop_frame(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         reordering_timeout: Option<Duration>,
     ) -> Option<Result<Depacketized, PacketError>> {
         self.update_segments();
@@ -501,7 +504,10 @@ impl DepacketizingBuffer {
         self.depack_cache = None;
     }
 
-    pub(crate) fn poll_timeout(&mut self, reordering_timeout: Option<Duration>) -> Option<Instant> {
+    pub(crate) fn poll_timeout(
+        &mut self,
+        reordering_timeout: Option<Duration>,
+    ) -> Option<Timestamp> {
         self.update_segments();
         if self.wait_for_recovery {
             return self.recovery_deadline;
@@ -509,13 +515,13 @@ impl DepacketizingBuffer {
         let timeout = reordering_timeout?;
 
         if let Some((_, first_received)) = self.first_incomplete_frame() {
-            return first_received.checked_add(timeout);
+            return first_received.checked_add(timeout).ok();
         }
 
         let (start, stop, first_received) = self.first_segment()?;
 
         if !self.queue[stop].tail {
-            return first_received.checked_add(timeout);
+            return first_received.checked_add(timeout).ok();
         }
 
         let contiguous_seq = !matches!(self.last_processed, Some(LastProcessed::Expired(_)))
@@ -525,8 +531,8 @@ impl DepacketizingBuffer {
             return None;
         }
 
-        // No representable input time can reach a deadline beyond Instant's range.
-        first_received.checked_add(timeout)
+        // No representable input time can reach a deadline beyond Timestamp's range.
+        first_received.checked_add(timeout).ok()
     }
 
     fn discard_old_padding(&mut self) {
@@ -577,8 +583,8 @@ impl DepacketizingBuffer {
 
     fn timeout_allows_progress(
         &self,
-        now: Instant,
-        first_received: Instant,
+        now: Timestamp,
+        first_received: Timestamp,
         reordering_timeout: Option<Duration>,
     ) -> bool {
         if self.wait_for_recovery {
@@ -637,7 +643,7 @@ impl DepacketizingBuffer {
         })
     }
 
-    fn first_segment(&self) -> Option<(usize, usize, Instant)> {
+    fn first_segment(&self) -> Option<(usize, usize, Timestamp)> {
         self.segments.front().map(|&(start, stop, received)| {
             (
                 start - self.segments_offset,
@@ -649,7 +655,7 @@ impl DepacketizingBuffer {
 
     /// The oldest received frame that has no complete segment yet. Its end is
     /// exclusive, so later frames remain queued when it expires.
-    fn first_incomplete_frame(&self) -> Option<(usize, Instant)> {
+    fn first_incomplete_frame(&self) -> Option<(usize, Timestamp)> {
         let first_media = self
             .queue
             .iter()
@@ -703,7 +709,7 @@ impl DepacketizingBuffer {
             index: i64,
             time: MediaTime,
             offset: i64,
-            first_received: Instant,
+            first_received: Timestamp,
         }
 
         let mut start: Option<Start> = None;
@@ -810,7 +816,9 @@ impl fmt::Debug for Depacketized {
 
 #[cfg(test)]
 mod test {
-    use std::time::{Duration, Instant, SystemTime};
+    use std::time::{Duration, SystemTime};
+
+    use jiff::Timestamp;
 
     use super::*;
     use crate::packet::Vp8Depacketizer;
@@ -818,9 +826,11 @@ mod test {
     use crate::rtp::UserExtensionValues;
     use crate::rtp_::{AbsCaptureTime, Frequency, MediaTime, Pt, Ssrc, VideoOrientation};
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     fn bounded_queue_meta(seq: u64) -> RtpMeta {
         RtpMeta {
-            received: Instant::now(),
+            received: T0,
             seq_no: seq.into(),
             time: MediaTime::from_90khz(seq),
             last_sender_info: None,
@@ -836,7 +846,7 @@ mod test {
             for i in 0..MAX_BUFFERED_PACKETS * 2 {
                 // Frame heads with gaps and no tails never form a complete segment.
                 buf.push(bounded_queue_meta((i * 2) as u64), [0x10, 0]);
-                assert!(buf.pop(Instant::now(), None).is_none());
+                assert!(buf.pop(T0, None).is_none());
             }
             assert!(buf.queue.len() <= MAX_BUFFERED_PACKETS);
 
@@ -845,7 +855,7 @@ mod test {
             let mut meta = bounded_queue_meta(seq);
             meta.header.marker = true;
             buf.push(meta, [0x10, 0]);
-            let frame = buf.pop(Instant::now(), None).unwrap().unwrap();
+            let frame = buf.pop(T0, None).unwrap().unwrap();
             assert_eq!(*frame.seq_range().start(), seq.into());
         }
     }
@@ -857,9 +867,9 @@ mod test {
             MAX_BUFFERED_PACKETS,
         );
         buf.push(bounded_queue_meta(1), [1, 1, 9]);
-        assert!(buf.pop(Instant::now(), None).unwrap().unwrap().contiguous);
+        assert!(buf.pop(T0, None).unwrap().unwrap().contiguous);
         buf.push(bounded_queue_meta(3), [1, 3, 9]);
-        assert!(buf.pop(Instant::now(), None).is_none());
+        assert!(buf.pop(T0, None).is_none());
         assert!(buf.depack_cache.is_some());
 
         // Fill without polling. Evict the cached frame when the queue overflows.
@@ -867,7 +877,7 @@ mod test {
             buf.push(bounded_queue_meta(seq), [1, 4, 9]);
         }
         assert_eq!(buf.queue.len(), MAX_BUFFERED_PACKETS);
-        let frame = buf.pop(Instant::now(), None).unwrap().unwrap();
+        let frame = buf.pop(T0, None).unwrap().unwrap();
         assert_eq!(*frame.seq_range().start(), 4.into());
         assert_eq!(frame.data, [1, 4, 9]);
         assert!(!frame.contiguous);
@@ -891,7 +901,7 @@ mod test {
 
     #[test]
     fn telephone_event_reports_malformed_payloads_and_recovers() {
-        let base = Instant::now();
+        let base = T0;
         let report = [5, 0x8a, 0, 160];
         let packed = [report, report].concat();
 
@@ -960,7 +970,7 @@ mod test {
 
     #[test]
     fn ext_vals_extracts_from_first_and_last_packet() {
-        let first_time = Instant::now();
+        let first_time = T0;
         let abs_capture_time = AbsCaptureTime {
             capture_time: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
             clock_offset: None,
@@ -1130,7 +1140,7 @@ mod test {
             let descriptor = DependencyDescriptor::from_bytes(descriptor).unwrap();
             header.ext_vals.user_values.set(descriptor);
             RtpMeta {
-                received: Instant::now(),
+                received: T0,
                 seq_no: seq.into(),
                 time: MediaTime::from_90khz(time),
                 last_sender_info: None,
@@ -1141,7 +1151,7 @@ mod test {
             let ext_vals = sample.ext_vals();
             ext_vals.user_values.get::<DependencyDescriptor>().cloned()
         };
-        let now = Instant::now();
+        let now = T0;
         let mut buf = DepacketizingBuffer::new(crate::format::Codec::H265.into(), 3);
 
         // Frame 5 is a slice in two fragmentation units, then a slice in one packet. H.265 ends
@@ -1262,7 +1272,7 @@ mod test {
         let depack = CodecDepacketizer::Boxed(Box::new(TestDepack));
         let mut buf = DepacketizingBuffer::new(depack, 3);
         let meta = |seq: u64| RtpMeta {
-            received: Instant::now(),
+            received: T0,
             seq_no: seq.into(),
             time: MediaTime::from_90khz(seq),
             last_sender_info: None,
@@ -1275,11 +1285,11 @@ mod test {
 
         // Emit one packet for this PT, then model a long run on another PT.
         buf.push(meta(1), vec![1, 9]);
-        assert!(buf.pop(Instant::now(), None).is_some());
+        assert!(buf.pop(T0, None).is_some());
 
         for seq in 2..=1_001 {
             buf.push_padding(meta(seq));
-            assert!(buf.pop(Instant::now(), None).is_none());
+            assert!(buf.pop(T0, None).is_none());
         }
 
         assert!(
@@ -1291,7 +1301,7 @@ mod test {
         // Returning to this PT after compaction must still be contiguous with the last packet.
         buf.push(meta(1_002), vec![1, 9]);
         let dep = buf
-            .pop(Instant::now(), None)
+            .pop(T0, None)
             .expect("packet emitted")
             .expect("valid packet");
         assert!(dep.contiguous);
@@ -1302,7 +1312,7 @@ mod test {
         let depack = CodecDepacketizer::Boxed(Box::new(TestDepack));
         let mut buf = DepacketizingBuffer::new(depack, 3);
         let meta = |seq: u64| RtpMeta {
-            received: Instant::now(),
+            received: T0,
             seq_no: seq.into(),
             time: MediaTime::from_90khz(seq),
             last_sender_info: None,
@@ -1314,24 +1324,24 @@ mod test {
         };
 
         buf.push(meta(1), vec![1, 9]);
-        assert!(buf.pop(Instant::now(), None).is_some());
+        assert!(buf.pop(T0, None).is_some());
 
         // Sequence 2 is lost while another PT remains active.
         for seq in 3..=1_002 {
             buf.push_padding(meta(seq));
-            assert!(buf.pop(Instant::now(), None).is_none());
+            assert!(buf.pop(T0, None).is_none());
         }
 
         assert!(buf.queue.len() <= buf.hold_back);
 
         // A discontinuity waits for the normal hold-back before it is emitted.
         buf.push(meta(1_003), vec![1, 9]);
-        assert!(buf.pop(Instant::now(), None).is_none());
+        assert!(buf.pop(T0, None).is_none());
         buf.push(meta(1_004), vec![1, 9]);
-        assert!(buf.pop(Instant::now(), None).is_none());
+        assert!(buf.pop(T0, None).is_none());
         buf.push(meta(1_005), vec![1, 9]);
         let dep = buf
-            .pop(Instant::now(), None)
+            .pop(T0, None)
             .expect("packet emitted")
             .expect("valid packet");
         assert!(!dep.contiguous);
@@ -1342,7 +1352,7 @@ mod test {
         let depack = CodecDepacketizer::Vp8(Default::default());
         let mut buf = DepacketizingBuffer::new(depack, 3);
         let meta = |seq: u64, marker: bool| RtpMeta {
-            received: Instant::now(),
+            received: T0,
             seq_no: seq.into(),
             time: MediaTime::from_90khz(seq),
             last_sender_info: None,
@@ -1356,16 +1366,16 @@ mod test {
 
         // Emit one complete VP8 frame for this PT.
         buf.push(meta(1, true), [0x10, 0x00]);
-        assert!(buf.pop(Instant::now(), None).is_some());
+        assert!(buf.pop(T0, None).is_some());
 
         // The next frame's head is lost, leaving an S=0 fragment at the front.
         buf.push(meta(2, false), [0x00]);
-        assert!(buf.pop(Instant::now(), None).is_none());
+        assert!(buf.pop(T0, None).is_none());
 
         // The sender switches PT. Every packet becomes synthetic padding here.
         for seq in 3..=1_002 {
             buf.push_padding(meta(seq, false));
-            assert!(buf.pop(Instant::now(), None).is_none());
+            assert!(buf.pop(T0, None).is_none());
         }
 
         assert!(
@@ -1380,7 +1390,7 @@ mod test {
         let depack = CodecDepacketizer::Vp8(Default::default());
         let mut buf = DepacketizingBuffer::new(depack, 3);
         let meta = |seq: u64, marker: bool| RtpMeta {
-            received: Instant::now(),
+            received: T0,
             seq_no: seq.into(),
             time: MediaTime::from_90khz(seq),
             last_sender_info: None,
@@ -1393,24 +1403,24 @@ mod test {
         };
 
         buf.push(meta(1, true), [0x10, 0x00]);
-        assert!(buf.pop(Instant::now(), None).is_some());
+        assert!(buf.pop(T0, None).is_some());
 
         // Lose a frame head, then switch away long enough to compact its padding.
         buf.push(meta(2, false), [0x00]);
-        assert!(buf.pop(Instant::now(), None).is_none());
+        assert!(buf.pop(T0, None).is_none());
         for seq in 3..=1_002 {
             buf.push_padding(meta(seq, false));
-            assert!(buf.pop(Instant::now(), None).is_none());
+            assert!(buf.pop(T0, None).is_none());
         }
 
         // One complete frame returns, but waits behind the orphan for hold-back.
         buf.push(meta(1_003, true), [0x10, 0x00]);
-        assert!(buf.pop(Instant::now(), None).is_none());
+        assert!(buf.pop(T0, None).is_none());
 
         // Switching away again must remain bounded while that frame waits.
         for seq in 1_004..=2_003 {
             buf.push_padding(meta(seq, false));
-            assert!(buf.pop(Instant::now(), None).is_none());
+            assert!(buf.pop(T0, None).is_none());
         }
 
         assert!(
@@ -1425,7 +1435,7 @@ mod test {
         let depack = CodecDepacketizer::Vp8(Default::default());
         let mut buf = DepacketizingBuffer::new(depack, 3);
         let meta = |seq: u64| RtpMeta {
-            received: Instant::now(),
+            received: T0,
             seq_no: seq.into(),
             time: MediaTime::from_90khz(seq),
             last_sender_info: None,
@@ -1438,12 +1448,12 @@ mod test {
 
         // Start observing this PT after the head of a VP8 frame was lost.
         buf.push(meta(1), [0x00]);
-        assert!(buf.pop(Instant::now(), None).is_none());
+        assert!(buf.pop(T0, None).is_none());
 
         // The sender switches PT before this depayloader has emitted anything.
         for seq in 2..=1_001 {
             buf.push_padding(meta(seq));
-            assert!(buf.pop(Instant::now(), None).is_none());
+            assert!(buf.pop(T0, None).is_none());
         }
 
         assert!(
@@ -1453,7 +1463,7 @@ mod test {
         );
     }
 
-    fn test_meta(base: Instant, seq: u64, time: u64, received_ms: u64) -> RtpMeta {
+    fn test_meta(base: Timestamp, seq: u64, time: u64, received_ms: u64) -> RtpMeta {
         RtpMeta {
             received: base + Duration::from_millis(received_ms),
             time: MediaTime::from_90khz(time),
@@ -1470,7 +1480,7 @@ mod test {
     /// Repeated output/deadline polls share a scan; consuming frames retains the suffix.
     #[test]
     fn segment_cache_reuses_scans_until_packet_insertion() {
-        let base = Instant::now();
+        let base = T0;
         let timeout = Some(Duration::from_millis(250));
         let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 300);
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
@@ -1518,7 +1528,7 @@ mod test {
 
     #[test]
     fn segment_cache_ignores_duplicate_and_old_packets() {
-        let base = Instant::now();
+        let base = T0;
         let timeout = Some(Duration::from_millis(250));
         let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 3);
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
@@ -1545,7 +1555,7 @@ mod test {
 
     #[test]
     fn segment_cache_preserves_frames_after_depacketization_error() {
-        let base = Instant::now();
+        let base = T0;
         let timeout = Some(Duration::from_millis(250));
         let mut buf = DepacketizingBuffer::new(crate::format::Codec::H264.into(), 3);
         for (seq, payload) in [(1, [0x7e, 0xaa]), (2, [0x61, 0xaa])] {
@@ -1567,7 +1577,7 @@ mod test {
     /// Test disabled-timeout polling preserves padding cleanup after frame emission or an error.
     #[test]
     fn timeout_none_preserves_padding_cleanup_after_emit_and_error() {
-        let base = Instant::now();
+        let base = T0;
         for (payload, valid) in [([0x61, 0xaa], true), ([0x7e, 0xaa], false)] {
             let mut buf = DepacketizingBuffer::new(crate::format::Codec::H264.into(), 3);
             let mut meta = test_meta(base, 1, 1, 0);
@@ -1601,19 +1611,9 @@ mod test {
     /// Test an unrepresentable deadline neither panics nor releases a frame early.
     #[test]
     fn timeout_deadline_beyond_instant_range_does_not_panic() {
-        let base = Instant::now();
-        let (mut low, mut high) = (0, u64::MAX);
-        while low < high {
-            let mid = low + (high - low) / 2 + 1;
-            if base.checked_add(Duration::from_secs(mid)).is_some() {
-                low = mid;
-            } else {
-                high = mid - 1;
-            }
-        }
-        let anchor = base.checked_add(Duration::from_secs(low)).unwrap();
+        let base = T0;
+        let anchor = Timestamp::MAX;
         let timeout = Some(Duration::from_secs(600));
-        assert!(anchor.checked_add(timeout.unwrap()).is_none());
 
         let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 3);
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
@@ -1627,7 +1627,7 @@ mod test {
     /// Test a zero timeout does not release a candidate before its packet receipt time.
     #[test]
     fn timeout_zero_does_not_expire_before_packet_receipt() {
-        let base = Instant::now();
+        let base = T0;
         let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 3);
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
         buf.pop(base, None).unwrap().unwrap();
@@ -1644,7 +1644,7 @@ mod test {
     fn timeout_zero_drops_incomplete_then_emits_later_complete_frame() {
         let depack = CodecDepacketizer::Boxed(Box::new(TestDepack));
         let mut buf = DepacketizingBuffer::new(depack, 3);
-        let base = Instant::now();
+        let base = T0;
 
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
         let dep = buf.pop(base, Some(Duration::ZERO)).unwrap().unwrap();
@@ -1683,7 +1683,7 @@ mod test {
         for complete_ms in [200, 400] {
             let mut buf =
                 DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 3);
-            let base = Instant::now();
+            let base = T0;
             let timeout = Some(Duration::from_millis(250));
             buf.push(test_meta(base, 1, 1, 0), [1, 9]);
             assert!(buf.pop(base, None).unwrap().unwrap().contiguous);
@@ -1732,7 +1732,7 @@ mod test {
     #[test]
     fn timeout_uses_earliest_receipt_with_reordered_packets() {
         for received_ms in [[100, 200, 150], [200, 100, 150], [200, 150, 100]] {
-            let base = Instant::now();
+            let base = T0;
             let timeout = Some(Duration::from_millis(250));
             let mut buf =
                 DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 3);
@@ -1776,7 +1776,7 @@ mod test {
     /// The next frame's timeout wins even when a later complete frame arrived earlier.
     #[test]
     fn timeout_drops_only_oldest_incomplete_frame() {
-        let base = Instant::now();
+        let base = T0;
         let timeout = Some(Duration::from_millis(250));
         let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 3);
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
@@ -1807,7 +1807,7 @@ mod test {
 
     #[test]
     fn timeout_preserves_each_later_frame_until_its_own_deadline() {
-        let base = Instant::now();
+        let base = T0;
         let timeout = Some(Duration::from_millis(250));
         let mut buf = DepacketizingBuffer::new(CodecDepacketizer::Boxed(Box::new(TestDepack)), 3);
         buf.push(test_meta(base, 1, 1, 0), [1]);
@@ -1864,7 +1864,7 @@ mod test {
     fn timeout_disabled_preserves_count_release() {
         let depack = CodecDepacketizer::Boxed(Box::new(TestDepack));
         let mut buf = DepacketizingBuffer::new(depack, 3);
-        let base = Instant::now();
+        let base = T0;
 
         let timeout = None;
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
@@ -1892,7 +1892,7 @@ mod test {
     fn timeout_count_limit_can_win_before_deadline() {
         let depack = CodecDepacketizer::Boxed(Box::new(TestDepack));
         let mut buf = DepacketizingBuffer::new(depack, 3);
-        let base = Instant::now();
+        let base = T0;
 
         let timeout = Some(Duration::from_secs(1));
         buf.push(test_meta(base, 1, 1, 0), [1, 9]);
@@ -1943,7 +1943,7 @@ mod test {
         }
 
         for timeout in [None, Some(Duration::ZERO), Some(Duration::from_millis(250))] {
-            let base = Instant::now();
+            let base = T0;
             let hold_back = if timeout.is_none() { 2 } else { 30 };
             let mut buf = DepacketizingBuffer::new(
                 CodecDepacketizer::Boxed(Box::new(LayerDepack)),
@@ -2026,7 +2026,7 @@ mod test {
 
         for (step, (seq, time, data, checks)) in (1..).zip(v.iter()) {
             let meta = RtpMeta {
-                received: Instant::now(),
+                received: T0,
                 seq_no: (*seq).into(),
                 time: MediaTime::from_90khz(*time),
                 last_sender_info: None,
@@ -2040,7 +2040,7 @@ mod test {
             buf.push(meta, data.to_vec());
 
             let mut depacks = vec![];
-            while let Some(res) = buf.pop(Instant::now(), None) {
+            while let Some(res) = buf.pop(T0, None) {
                 let d = res.unwrap();
                 depacks.push(d);
             }
@@ -2108,7 +2108,7 @@ mod test {
             |(time, seq, marker, cc, data): (u32, u16, bool, u16, Vec<u8>)| -> (RtpMeta, Vec<u8>) {
                 (
                     RtpMeta {
-                        received: Instant::now(),
+                        received: T0,
                         time: MediaTime::new(time.into(), Frequency::new(90000).unwrap()),
                         seq_no: SeqNo::from(seq as u64),
                         header: RtpHeader {
@@ -2255,7 +2255,7 @@ mod test {
             buffer.push(meta, data);
         }
 
-        let now = Instant::now();
+        let now = T0;
         let res0before = buffer.pop(now, None).unwrap().unwrap(); // Pop PID: 23860, `contiguous_seq == true`.
         let res1before = buffer.pop(now, None).unwrap().unwrap(); // Pop PID: 23861, `contiguous_seq == true`.
 
@@ -2295,7 +2295,7 @@ mod test {
     fn vp9_late_enhancement_before_picture_id_width_change() {
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp9(Vp9Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let push = |buf: &mut DepacketizingBuffer, seq: u64, packet: &[u8]| {
             let mut meta = test_meta(now, seq, seq * 3000, 0);
             meta.header.marker = true;
@@ -2333,7 +2333,7 @@ mod test {
     fn vp9_discards_late_enhancement_after_rejected_width_change() {
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp9(Vp9Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let push = |buf: &mut DepacketizingBuffer, seq: u64, packet: &[u8]| {
             let mut meta = test_meta(now, seq, seq * 3000, 0);
             meta.header.marker = true;
@@ -2375,7 +2375,7 @@ mod test {
     fn vp9_rejection_preserves_pending_timeout_discontinuity() {
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp9(Vp9Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let push = |buf: &mut DepacketizingBuffer, seq: u64, packet: &[u8], marker: bool| {
             let mut meta = test_meta(now, seq, seq * 3000, 0);
             meta.header.marker = marker;
@@ -2410,7 +2410,7 @@ mod test {
     fn vp8_late_enhancement_before_picture_id_width_change() {
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp8(Vp8Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let push = |buf: &mut DepacketizingBuffer, seq: u64, packet: Vec<u8>| {
             let mut meta = test_meta(now, seq, seq * 3000, 0);
             meta.header.marker = true;
@@ -2448,7 +2448,7 @@ mod test {
     fn vp8_discards_late_enhancement_after_rejected_width_change() {
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp8(Vp8Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let push = |buf: &mut DepacketizingBuffer, seq: u64, packet: Vec<u8>| {
             let mut meta = test_meta(now, seq, seq * 3000, 0);
             meta.header.marker = true;
@@ -2490,7 +2490,7 @@ mod test {
     fn vp8_rejection_preserves_pending_timeout_discontinuity() {
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp8(Vp8Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let push = |buf: &mut DepacketizingBuffer, seq: u64, packet: Vec<u8>, marker: bool| {
             let mut meta = test_meta(now, seq, seq * 3000, 0);
             meta.header.marker = marker;
@@ -2528,7 +2528,7 @@ mod test {
 
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp9(Vp9Depacketizer::default()), 3);
-        let base = Instant::now();
+        let base = T0;
         let push = |buf: &mut DepacketizingBuffer, seq: u64, data: [u8; 6]| {
             let mut meta = test_meta(base, seq, seq * 3000, 0);
             meta.header.marker = true;

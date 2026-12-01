@@ -1,6 +1,6 @@
 use std::cmp::max;
 use std::cmp::min;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::macros::log_inherent_loss;
 use super::macros::log_loss_based_bitrate_estimate;
@@ -85,7 +85,7 @@ pub struct LossController {
     last_hold_info: HoldInfo,
 
     /// ALR start time (None if not in ALR)
-    alr_start_time: Option<Instant>,
+    alr_start_time: Option<jiff::Timestamp>,
 
     /// Link capacity estimate from probes during ALR
     link_capacity_estimate: Option<Bitrate>,
@@ -107,7 +107,7 @@ pub enum LossControllerState {
 
 pub trait PacketResult {
     /// When the packet was sent
-    fn local_send_time(&self) -> Instant;
+    fn local_send_time(&self) -> jiff::Timestamp;
     /// Size of the packet payload
     fn size(&self) -> DataSize;
 
@@ -182,7 +182,7 @@ impl LossController {
     }
 
     /// Set ALR start time from the ALR detector.
-    pub fn set_alr_start_time(&mut self, alr_start: Option<Instant>) {
+    pub fn set_alr_start_time(&mut self, alr_start: Option<jiff::Timestamp>) {
         let was_in_alr = self.was_in_alr;
         let is_in_alr = alr_start.is_some();
 
@@ -912,12 +912,15 @@ struct PacketResultsSummary {
     num_lost_packets: u64,
     total_size: DataSize,
     lost_size: DataSize,
-    first_send_time: Instant,
-    last_send_time: Instant,
+    first_send_time: jiff::Timestamp,
+    last_send_time: jiff::Timestamp,
 }
 
 impl PacketResultsSummary {
-    pub fn new(first_send_time: Instant, last_send_time: Instant) -> PacketResultsSummary {
+    pub fn new(
+        first_send_time: jiff::Timestamp,
+        last_send_time: jiff::Timestamp,
+    ) -> PacketResultsSummary {
         PacketResultsSummary {
             num_packets: 0,
             num_lost_packets: 0,
@@ -1098,7 +1101,7 @@ impl Default for Config {
 }
 
 impl PacketResult for &TwccSendRecord {
-    fn local_send_time(&self) -> Instant {
+    fn local_send_time(&self) -> jiff::Timestamp {
         (*self).local_send_time()
     }
 
@@ -1113,20 +1116,21 @@ impl PacketResult for &TwccSendRecord {
 
 #[cfg(test)]
 mod test {
-    use std::time::Instant;
 
     use fastrand::Rng;
     use systemstat::Duration;
 
     use super::{Bitrate, DataSize, LossBasedBweResult, LossController, LossControllerState};
+
+    const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
     struct PacketResult {
-        local_send_time: Instant,
+        local_send_time: jiff::Timestamp,
         size: DataSize,
         lost: bool,
     }
 
     impl super::PacketResult for PacketResult {
-        fn local_send_time(&self) -> Instant {
+        fn local_send_time(&self) -> jiff::Timestamp {
             self.local_send_time
         }
 
@@ -1144,7 +1148,7 @@ mod test {
         use super::super::SendSideBandwidthEstimator;
         use crate::rtp_::{TwccPacketId, TwccSendRecord};
 
-        let start = Instant::now();
+        let start = T0;
         let mut bwe = SendSideBandwidthEstimator::new(Bitrate::kbps(100));
 
         // Half the packets arrive at a steady 480 kbps while the delay estimate
@@ -1199,9 +1203,7 @@ mod test {
                 .unwrap_or(Bitrate::ZERO)
                 .max(Bitrate::kbps(50));
 
-            let mut pkt_builder = PacketBuilder::new(Instant::now())
-                .with_loss(0.6)
-                .num_packets(26);
+            let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.6).num_packets(26);
 
             // 2000 observations (~8 minutes) at 60% loss
             for _ in 0..2000 {
@@ -1226,9 +1228,7 @@ mod test {
         lbc.set_min_bitrate(Bitrate::kbps(10));
         lbc.set_bandwidth_estimate(Bitrate::kbps(600));
         lbc.set_acknowledged_bitrate(Bitrate::kbps(500));
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(1.0)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(1.0).num_packets(26);
 
         for _ in 0..2 {
             let result = pkt_builder.build_packets();
@@ -1251,9 +1251,7 @@ mod test {
         // WebRTC's HoldRateNotLowerThanAckedRate: increased throughput lifts an active HOLD.
         let mut lbc = LossController::new();
         lbc.set_bandwidth_estimate(Bitrate::kbps(2500));
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(0.5)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.5).num_packets(26);
 
         for _ in 0..2 {
             let result = pkt_builder.build_packets();
@@ -1280,9 +1278,7 @@ mod test {
     fn hold_caps_reported_estimate_without_capping_internal_recovery() {
         let mut lbc = LossController::new();
         lbc.set_bandwidth_estimate(Bitrate::mbps(2));
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(0.5)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.5).num_packets(26);
 
         for _ in 0..2 {
             let result = pkt_builder.build_packets();
@@ -1316,9 +1312,7 @@ mod test {
         lbc.config.append_acknowledged_rate_candidate = false;
         lbc.config.append_delay_based_estimate_candidate = false;
         lbc.set_bandwidth_estimate(Bitrate::kbps(500));
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(0.5)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.5).num_packets(26);
 
         for _ in 0..2 {
             let result = pkt_builder.build_packets();
@@ -1351,7 +1345,7 @@ mod test {
         lbc.set_acknowledged_bitrate(acknowledged_bitrate);
         lbc.set_bandwidth_estimate(Bitrate::from(1_250_000)); // 1.25Mbps
 
-        let mut pkt_builder = PacketBuilder::new(Instant::now()).num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).num_packets(26);
 
         // A single observation at 1Mbps
         let result = pkt_builder.build_packets();
@@ -1386,9 +1380,7 @@ mod test {
         lbc.set_acknowledged_bitrate(acknowledged_bitrate);
         lbc.set_bandwidth_estimate(Bitrate::from(1_250_000)); // 1.25Mbps
 
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(0.05)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.05).num_packets(26);
 
         // It takes a while for the maximum likelihood estimation to react to the inherent loss
         // this is why we need quite a few observations before the estimate increases to the delay
@@ -1433,9 +1425,7 @@ mod test {
         lbc.set_acknowledged_bitrate(acknowledged_bitrate);
         lbc.set_bandwidth_estimate(Bitrate::from(1_250_000)); // 1.25Mbps
 
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(0.05)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.05).num_packets(26);
 
         // It takes a while for the maximum likelihood estimation to react to the inherent loss
         // this is why we need quite a few observations before the estimate increases to the delay
@@ -1481,9 +1471,7 @@ mod test {
         lbc.set_acknowledged_bitrate(acknowledged_bitrate);
         lbc.set_bandwidth_estimate(Bitrate::from(1_250_000)); // 1.25Mbps
 
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(0.05)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.05).num_packets(26);
 
         // It takes a while for the maximum likelihood estimation to react to the inherent loss
         // this is why we need quite a few observations before the estimate increases to the delay
@@ -1536,9 +1524,7 @@ mod test {
         lbc.set_acknowledged_bitrate(acknowledged_bitrate);
         lbc.set_bandwidth_estimate(Bitrate::from(1_250_000)); // 1.25Mbps
 
-        let mut pkt_builder = PacketBuilder::new(Instant::now())
-            .with_loss(0.05)
-            .num_packets(26);
+        let mut pkt_builder = PacketBuilder::new(T0).with_loss(0.05).num_packets(26);
 
         // It takes a while for the maximum likelihood estimation to react to the inherent loss
         // this is why we need quite a few observations before the estimate increases to the delay
@@ -1586,7 +1572,7 @@ mod test {
         lbc.set_acknowledged_bitrate(acknowledged_bitrate);
         lbc.set_bandwidth_estimate(Bitrate::kbps(1_250)); // 1.25Mbps
 
-        let mut pkt_builder = PacketBuilder::new(Instant::now()).num_packets(25);
+        let mut pkt_builder = PacketBuilder::new(T0).num_packets(25);
 
         {
             // Initial observation with no loss
@@ -1667,7 +1653,7 @@ mod test {
     }
 
     struct PacketBuilder {
-        now: Instant,
+        now: jiff::Timestamp,
         rng: Rng,
         loss_rate: f64,
         send_distribution: LogNormalDistribution,
@@ -1677,7 +1663,7 @@ mod test {
     }
 
     impl PacketBuilder {
-        fn new(now: Instant) -> Self {
+        fn new(now: jiff::Timestamp) -> Self {
             Self {
                 now,
                 rng: Rng::with_seed(34791910),

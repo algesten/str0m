@@ -2,7 +2,9 @@ use std::collections::VecDeque;
 use std::io;
 use std::ops::RangeInclusive;
 use std::panic::{RefUnwindSafe, UnwindSafe};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
 
 use crate::crypto::Fingerprint;
 use crate::crypto::Sha256Provider;
@@ -10,7 +12,9 @@ use crate::crypto::dtls::{DtlsCert, DtlsOutput, ProtocolVersion};
 use crate::crypto::dtls::{DtlsInstance, DtlsProvider, DtlsVersion};
 use crate::crypto::{CryptoError, DtlsError};
 use crate::io::DatagramSend;
-use crate::util::{already_happened, not_happening};
+use crate::util::InstantEpoch;
+
+const NOT_HAPPENING: Duration = Duration::from_secs(60 * 60 * 24 * 365 * 100);
 
 /// Encapsulation of DTLS.
 ///
@@ -36,6 +40,9 @@ pub struct Dtls {
     /// the backend's fragmenter; outgoing records larger than the warn
     /// threshold log a warning.
     mtu: RangeInclusive<usize>,
+
+    /// Converts between `Timestamp` and the backend's `Instant`.
+    epoch: InstantEpoch,
 }
 
 pub(crate) fn is_would_block(error: &DtlsError) -> bool {
@@ -58,12 +65,13 @@ impl Dtls {
         cert: &DtlsCert,
         dtls_provider: &dyn DtlsProvider,
         sha256_provider: &dyn Sha256Provider,
-        now: Instant,
+        now: Timestamp,
         dtls_version: DtlsVersion,
         mtu: RangeInclusive<usize>,
     ) -> Result<Self, DtlsError> {
+        let epoch = InstantEpoch::new(now);
         let instance = dtls_provider
-            .new_dtls(cert, now, dtls_version, Some(*mtu.start()))
+            .new_dtls(cert, epoch.instant, dtls_version, Some(*mtu.start()))
             .map_err(DtlsError::CryptoError)?;
 
         // Compute fingerprint from the certificate DER bytes
@@ -79,6 +87,7 @@ impl Dtls {
             active_state: None,
             pending_packets: VecDeque::new(),
             mtu,
+            epoch,
         })
     }
 
@@ -130,7 +139,7 @@ impl Dtls {
     /// Poll for output from the DTLS instance.
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a> {
         if !self.is_inited() {
-            return DtlsOutput::Timeout(not_happening());
+            return DtlsOutput::Timeout(self.epoch.instant + NOT_HAPPENING);
         }
 
         let next = self.instance.poll_output(buf);
@@ -142,7 +151,7 @@ impl Dtls {
             self.pending_packets.push_back(packet.to_vec().into());
 
             // Return timeout indicating we want another poll straight away
-            return DtlsOutput::Timeout(already_happened());
+            return DtlsOutput::Timeout(self.epoch.instant);
         }
 
         next
@@ -189,12 +198,18 @@ impl Dtls {
         Ok(())
     }
 
+    /// Converts a timeout from [`Dtls::poll_output`].
+    pub fn to_timestamp(&self, timeout: Instant) -> Timestamp {
+        self.epoch.to_timestamp(timeout)
+    }
+
     /// Handle a timeout event.
-    pub fn handle_timeout(&mut self, now: Instant) -> Result<(), DtlsError> {
+    pub fn handle_timeout(&mut self, now: Timestamp) -> Result<(), DtlsError> {
         if !self.is_inited() {
             return Ok(());
         }
 
+        let now = self.epoch.to_instant(now);
         self.instance
             .handle_timeout(now)
             .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
@@ -212,7 +227,9 @@ impl Dtls {
 mod tests {
     use super::*;
 
-    fn new_dtls(now: Instant, version: DtlsVersion) -> Dtls {
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
+    fn new_dtls(now: Timestamp, version: DtlsVersion) -> Dtls {
         let provider = crate::crypto::test_default_provider();
         let cert = provider.dtls_provider.generate_certificate().unwrap();
         Dtls::new(
@@ -228,7 +245,7 @@ mod tests {
 
     #[test]
     fn input_before_initialization_would_block() {
-        let mut dtls = new_dtls(Instant::now(), DtlsVersion::Dtls12);
+        let mut dtls = new_dtls(T0, DtlsVersion::Dtls12);
         let err = dtls.handle_input(b"application data").unwrap_err();
         assert!(is_would_block(&err));
     }
@@ -245,7 +262,7 @@ mod tests {
         fn exchange(
             from: &mut Dtls,
             to: &mut Dtls,
-            now: Instant,
+            now: Timestamp,
             received: &mut Vec<Vec<u8>>,
         ) -> bool {
             from.handle_timeout(now).unwrap();
@@ -273,7 +290,7 @@ mod tests {
             connected
         }
 
-        let now = Instant::now();
+        let now = T0;
         let mut client = new_dtls(now, DtlsVersion::Auto);
         let mut server = new_dtls(now, DtlsVersion::Dtls12);
         client.set_active(true);

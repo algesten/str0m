@@ -2,12 +2,15 @@ use std::collections::VecDeque;
 use std::collections::vec_deque;
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::{FeedbackMessageType, RtcpHeader, RtcpPacket, extend_u16};
 use super::{RtcpType, Ssrc, TransportType};
 
 use crate::rtp_::{TwccClusterId, TwccSeq};
+use crate::util::TimestampExt;
 
 /// Transport Wide Congestion Control.
 ///
@@ -42,7 +45,7 @@ impl Twcc {
     }
 
     /// Iterate over the reported sequences.
-    pub fn into_iter(self, time_zero: Instant, extend_from: TwccSeq) -> TwccIter {
+    pub fn into_iter(self, time_zero: Timestamp, extend_from: TwccSeq) -> TwccIter {
         let millis = self.reference_time as u64 * 64;
         let time_base = time_zero + Duration::from_millis(millis);
         // A report starting before sequence number 0 extends to near u64::MAX and wraps.
@@ -62,13 +65,13 @@ impl Twcc {
 pub struct TwccIter {
     base_seq: u64,
     last_seq: u64,
-    time_base: Instant,
+    time_base: Timestamp,
     index: usize,
     twcc: Twcc,
 }
 
 impl Iterator for TwccIter {
-    type Item = (TwccSeq, PacketStatus, Option<Instant>);
+    type Item = (TwccSeq, PacketStatus, Option<Timestamp>);
 
     fn next(&mut self) -> Option<Self::Item> {
         let seq: TwccSeq = self.base_seq.wrapping_add(self.index as u64).into();
@@ -256,7 +259,7 @@ pub struct TwccRecvRegister {
     // reference time: 24 bits Signed integer indicating an absolute
     // reference time in some (unknown) time base chosen by the
     // sender of the feedback packets.
-    time_start: Option<Instant>,
+    time_start: Option<Timestamp>,
 
     /// Counter that increases by one for each report generated.
     generated_reports: u64,
@@ -268,7 +271,7 @@ pub struct TwccRecvRegister {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Receipt {
     seq: TwccSeq,
-    time: Instant,
+    time: Timestamp,
 }
 
 impl TwccRecvRegister {
@@ -308,7 +311,7 @@ impl TwccRecvRegister {
         Some(extended.into())
     }
 
-    pub fn update_seq(&mut self, seq: TwccSeq, time: Instant) {
+    pub fn update_seq(&mut self, seq: TwccSeq, time: Timestamp) {
         self.receive_window.record_seq(seq);
 
         match self.queue.binary_search_by_key(&seq, |r| r.seq) {
@@ -321,7 +324,7 @@ impl TwccRecvRegister {
                     // If time goes back more than 8192 millis from the time point we've
                     // chosen as our 0, we can't represent that in the report. Let's just
                     // forget about it and hope for the best.
-                    if time_start - time >= Duration::from_millis(8192) {
+                    if time_start.saturating_duration_since(time) >= Duration::from_millis(8192) {
                         return;
                     }
                 }
@@ -354,7 +357,7 @@ impl TwccRecvRegister {
         let time_start = self.time_start.expect("a start time");
 
         // The difference between our Twcc reference time and the first ever report start time.
-        let first_time_rel = first_time - time_start;
+        let first_time_rel = first_time.saturating_duration_since(time_start);
 
         // The value is to be interpreted in multiples of 64ms.
         let reference_time = (first_time_rel.as_micros() as u64 / 64_000) as u32;
@@ -535,7 +538,7 @@ fn build_interims(
     queue: &VecDeque<Receipt>,
     report_from: usize,
     base_seq: TwccSeq,
-    base_time: Instant,
+    base_time: Timestamp,
     interims: &mut VecDeque<ChunkInterim>,
 ) {
     interims.clear();
@@ -563,10 +566,10 @@ fn build_interims(
 
         let diff_time = if r.time < prev.1 {
             // negative
-            let dur = prev.1 - r.time;
+            let dur = prev.1.saturating_duration_since(r.time);
             -(dur.as_micros() as i64)
         } else {
-            let dur = r.time - prev.1;
+            let dur = r.time.saturating_duration_since(prev.1);
             dur.as_micros() as i64
         };
 
@@ -1054,7 +1057,7 @@ pub struct TwccSendRegister {
     queue: VecDeque<TwccSendRecord>,
 
     /// 0 offset for remote time in Twcc structs.
-    time_zero: Option<Instant>,
+    time_zero: Option<Timestamp>,
 
     /// Counter of invocations of apply_report. Used to identify
     /// which TwccSendRecord resulted from each invocation.
@@ -1119,7 +1122,7 @@ pub struct TwccSendRecord {
     packet_id: TwccPacketId,
 
     /// The (local) time we sent the packet represented by seq.
-    local_send_time: Instant,
+    local_send_time: Timestamp,
 
     /// Size in bytes of the payload sent.
     size: u16,
@@ -1139,12 +1142,12 @@ impl TwccSendRecord {
     }
 
     /// The time we sent the packet.
-    pub fn local_send_time(&self) -> Instant {
+    pub fn local_send_time(&self) -> Timestamp {
         self.local_send_time
     }
 
     /// The time we received this TWCC record. [`None`] if no feedback has been received yet.
-    pub fn local_recv_time(&self) -> Option<Instant> {
+    pub fn local_recv_time(&self) -> Option<Timestamp> {
         self.recv_report.as_ref().map(|r| r.local_recv_time)
     }
 
@@ -1153,14 +1156,18 @@ impl TwccSendRecord {
     }
 
     /// The time indicated by the remote side for when they received the packet.
-    pub fn remote_recv_time(&self) -> Option<Instant> {
+    pub fn remote_recv_time(&self) -> Option<Timestamp> {
         self.recv_report.as_ref().and_then(|r| r.remote_recv_time)
     }
 
     /// The rtt time between sending the packet and receiving the twcc report response.
     pub fn rtt(&self) -> Option<Duration> {
         let recv_report = self.recv_report.as_ref()?;
-        Some(recv_report.local_recv_time - self.local_send_time)
+        Some(
+            recv_report
+                .local_recv_time
+                .saturating_duration_since(self.local_send_time),
+        )
     }
 }
 
@@ -1172,10 +1179,10 @@ impl TwccSendRecord {
     /// without constructing full RTCP TWCC reports.
     pub(crate) fn test_new(
         packet_id: TwccPacketId,
-        local_send_time: Instant,
+        local_send_time: Timestamp,
         size: usize,
-        local_recv_time: Instant,
-        remote_recv_time: Option<Instant>,
+        local_recv_time: Timestamp,
+        remote_recv_time: Option<Timestamp>,
     ) -> Self {
         Self {
             packet_id,
@@ -1193,10 +1200,10 @@ impl TwccSendRecord {
 #[derive(Debug, Copy, Clone)]
 pub struct TwccRecvReport {
     ///  The (local) time we received confirmation the other side received the seq.
-    local_recv_time: Instant,
+    local_recv_time: Timestamp,
 
     /// The remote time the other side received the seq.
-    remote_recv_time: Option<Instant>,
+    remote_recv_time: Option<Timestamp>,
 
     /// The invocation count of apply_report(). Used for filtering.
     apply_report_counter: u64,
@@ -1213,7 +1220,7 @@ impl TwccSendRegister {
         }
     }
 
-    pub fn register_seq(&mut self, packet_id: TwccPacketId, now: Instant, size: usize) {
+    pub fn register_seq(&mut self, packet_id: TwccPacketId, now: Timestamp, size: usize) {
         self.last_registered = packet_id.seq();
         self.queue.push_back(TwccSendRecord {
             packet_id,
@@ -1236,7 +1243,7 @@ impl TwccSendRegister {
     pub fn apply_report(
         &mut self,
         twcc: Twcc,
-        now: Instant,
+        now: Timestamp,
     ) -> Option<impl Iterator<Item = &TwccSendRecord>> {
         if self.time_zero.is_none() {
             self.time_zero = Some(now);
@@ -1263,10 +1270,10 @@ impl TwccSendRegister {
         let first_record = iter2.next()?;
 
         fn update(
-            now: Instant,
+            now: Timestamp,
             r: &mut TwccSendRecord,
             seq: TwccSeq,
-            remote_recv_time: Option<Instant>,
+            remote_recv_time: Option<Timestamp>,
             apply_report_counter: u64,
         ) -> bool {
             if r.seq() != seq {
@@ -1354,7 +1361,7 @@ impl TwccSendRegister {
     /// **Note:** The register only keeps a limited number of records and using `duration` values
     /// larger than ~1-2 seconds is liable to be inaccurate since some packets sent might have already
     /// been evicted from the register.
-    pub fn loss(&self, duration: Duration, now: Instant) -> Option<f32> {
+    pub fn loss(&self, duration: Duration, now: Timestamp) -> Option<f32> {
         // Consider only packets in the span specified by the caller
         let lower_bound = now - duration;
 
@@ -1525,11 +1532,13 @@ mod test {
     use PacketChunk::*;
     use PacketStatus::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn register_write_parse_small_delta() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         reg.update_seq(11.into(), now + Duration::from_millis(12));
@@ -1552,7 +1561,7 @@ mod test {
     fn register_write_parse_small_delta_missing() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         reg.update_seq(11.into(), now + Duration::from_millis(12));
@@ -1576,7 +1585,7 @@ mod test {
     fn register_write_parse_large_delta() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         reg.update_seq(11.into(), now + Duration::from_millis(70));
@@ -1599,7 +1608,7 @@ mod test {
     fn register_write_parse_mixed_delta() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         reg.update_seq(11.into(), now + Duration::from_millis(12));
@@ -1623,7 +1632,7 @@ mod test {
         // Extending backwards past 0 wraps around to near u64::MAX. That used to become the
         // maximum, and later sequence numbers were extended from it to near u64::MAX too.
         let mut reg = TwccRecvRegister::new(100);
-        let now = Instant::now();
+        let now = T0;
 
         for seq in [5, 65_530, 3, 6, 20_000, 40_000, 60_000, 1] {
             if let Some(seq) = reg.extend_seq(seq) {
@@ -1644,7 +1653,7 @@ mod test {
 
     #[test]
     fn report_from_before_the_first_seq_does_not_overflow() {
-        let now = Instant::now();
+        let now = T0;
         // Cross sequence 0 both within a chunk and between chunks.
         for chunks in [
             vec![Run(ReceivedSmallDelta, 4)],
@@ -1702,7 +1711,7 @@ mod test {
     fn too_big_time_gap_requires_two_reports() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         reg.update_seq(11.into(), now + Duration::from_millis(12));
@@ -1725,7 +1734,7 @@ mod test {
         // The status count has 16 bits. A report spanning more packets used to overflow it.
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         for (i, seq) in [0_u64, 65_534, 65_535].into_iter().enumerate() {
             reg.update_seq(seq.into(), now + Duration::from_millis(i as u64));
@@ -1746,7 +1755,7 @@ mod test {
         // report used to fill that gap with missing chunks until it ran out of memory.
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(0.into(), now);
         let before_first = extend_u16(Some(0), 65_535);
@@ -1761,7 +1770,7 @@ mod test {
     }
 
     /// Reconstructs every receive time of a report the way its receiver does.
-    fn reported_times(report: Twcc, time_zero: Instant) -> Vec<Instant> {
+    fn reported_times(report: Twcc, time_zero: Timestamp) -> Vec<Timestamp> {
         report
             .into_iter(time_zero, 0.into())
             .filter_map(|(_, _, instant)| instant)
@@ -1771,12 +1780,12 @@ mod test {
     #[test]
     fn report_deltas_do_not_accumulate_truncation() {
         let mut reg = TwccRecvRegister::new(200);
-        let now = Instant::now();
+        let now = T0;
 
         // 20.1 ms apart: every delta has a 100us remainder below the 250us
         // resolution. Carried from the true time, 70 truncations would
         // report the last packet ~7 ms early.
-        let truth: Vec<Instant> = (0..70_u64)
+        let truth: Vec<Timestamp> = (0..70_u64)
             .map(|i| now + Duration::from_micros(i * 20_100))
             .collect();
         for (i, t) in truth.iter().enumerate() {
@@ -1789,14 +1798,15 @@ mod test {
         assert_eq!(reported.len(), truth.len());
         for (t, r) in truth.iter().zip(&reported) {
             assert!(*r <= *t, "never reported later than received");
-            assert!(*t - *r < Duration::from_micros(250), "off by {:?}", *t - *r);
+            let err = t.saturating_duration_since(*r);
+            assert!(err < Duration::from_micros(250), "off by {err:?}");
         }
     }
 
     #[test]
     fn report_deltas_do_not_accumulate_across_reordering() {
         let mut reg = TwccRecvRegister::new(200);
-        let now = Instant::now();
+        let now = T0;
 
         // A reordered arrival makes a negative (large) delta; the error must
         // stay within one tick on both sides of it.
@@ -1809,7 +1819,7 @@ mod test {
         assert_eq!(reported.len(), offsets_us.len());
         for (us, r) in offsets_us.iter().zip(&reported) {
             let t = now + Duration::from_micros(*us);
-            let err = if *r > t { *r - t } else { t - *r };
+            let err = r.duration_since(t).unsigned_abs();
             assert!(err < Duration::from_micros(250), "off by {err:?} at {us}us");
         }
     }
@@ -1820,8 +1830,8 @@ mod test {
     #[test]
     fn report_reconstructs_long_reordered_first_report() {
         let mut reg = TwccRecvRegister::new(100);
-        let now = Instant::now();
-        let mut truth: Vec<(u64, Instant)> = Vec::new();
+        let now = T0;
+        let mut truth: Vec<(u64, Timestamp)> = Vec::new();
         let mut seq = 0u64;
         for i in 0..125u64 {
             let a = now + Duration::from_micros(i * 20_000 + (i % 7) * 130);
@@ -1844,23 +1854,23 @@ mod test {
             wire[k + 1] = (s1, t1.max(t0));
             k += 10;
         }
-        let mut arrivals: Vec<(u64, Instant)> = wire.clone();
+        let mut arrivals: Vec<(u64, Timestamp)> = wire.clone();
         arrivals.sort_by_key(|(_, t)| *t);
         for (s, t) in &arrivals {
             reg.update_seq((*s).into(), *t);
         }
         let report = reg.build_report(1100).unwrap();
         assert_eq!(report.status_count as usize, 249);
-        let mut expected: Vec<(u64, Instant)> = wire.clone();
+        let mut expected: Vec<(u64, Timestamp)> = wire.clone();
         expected.sort_by_key(|(s, _)| *s);
-        let reported: Vec<(u64, Instant)> = report
+        let reported: Vec<(u64, Timestamp)> = report
             .into_iter(now, 0.into())
             .filter_map(|(s, _, t)| t.map(|t| (*s, t)))
             .collect();
         assert_eq!(reported.len(), expected.len());
         for ((s, t), (rs, r)) in expected.iter().zip(&reported) {
             assert_eq!(s, rs);
-            let err = if *r > *t { *r - *t } else { *t - *r };
+            let err = r.duration_since(*t).unsigned_abs();
             assert!(err < Duration::from_micros(250), "seq {s} off by {err:?}");
         }
     }
@@ -1869,7 +1879,7 @@ mod test {
     fn report_padded_to_even_word() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
 
@@ -1884,7 +1894,7 @@ mod test {
     fn report_truncated_to_max_byte_size() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         reg.update_seq(11.into(), now + Duration::from_millis(12));
@@ -1908,7 +1918,7 @@ mod test {
     fn truncated_counts_gaps_correctly() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         // gap
@@ -1934,7 +1944,7 @@ mod test {
     fn run_max_is_8191() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(0.into(), now + Duration::from_millis(0));
         reg.update_seq(8206.into(), now + Duration::from_millis(10));
@@ -1958,7 +1968,7 @@ mod test {
         // status and was sent as a zero-length run of received packets.
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(0.into(), now);
         reg.update_seq(20_000.into(), now + Duration::from_millis(10));
@@ -1976,7 +1986,7 @@ mod test {
     fn single_followed_by_missing() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(0));
         reg.update_seq(12.into(), now + Duration::from_millis(10));
@@ -2000,7 +2010,7 @@ mod test {
     fn time_jump_small_back_for_second_report() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(8000));
         let _ = reg.build_report(2016).unwrap();
@@ -2017,7 +2027,7 @@ mod test {
     fn time_jump_large_back_for_second_report() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(9000));
         let _ = reg.build_report(2016).unwrap();
@@ -2056,7 +2066,7 @@ mod test {
     fn negative_deltas() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         reg.update_seq(10.into(), now + Duration::from_millis(12));
         reg.update_seq(11.into(), now + Duration::from_millis(0));
@@ -2103,7 +2113,7 @@ mod test {
     fn twcc_fuzz_fail() {
         let mut reg = TwccRecvRegister::new(100);
 
-        let now = Instant::now();
+        let now = T0;
 
         // [Register(, ), Register(, ), Register(, ), BuildReport(43)]
 
@@ -2135,7 +2145,7 @@ mod test {
         let mut reg = TwccRecvRegister::new(100);
 
         // Stretch the boundaries of the i16 type used for deltas
-        let now = Instant::now();
+        let now = T0;
         reg.update_seq(0.into(), now + Duration::from_micros(8_192_000));
         reg.update_seq(1.into(), now + Duration::from_micros(0));
         reg.update_seq(2.into(), now + Duration::from_micros(8_191_750));
@@ -2152,7 +2162,7 @@ mod test {
 
         // Deltas so big they wrap around the bounds of an i32 to become small again.
         // These constants are chosen carefully to look normal when wrapped
-        let now = Instant::now();
+        let now = T0;
         reg.update_seq(0.into(), now + Duration::from_micros(4_294_967_547)); // Wraps to -251
         reg.update_seq(1.into(), now + Duration::from_micros(0));
 
@@ -2168,7 +2178,7 @@ mod test {
 
         // Deltas so big they wrap around the bounds of an i32 to become small again.
         // These constants are chosen carefully to look normal when wrapped
-        let now = Instant::now();
+        let now = T0;
         reg.update_seq(0.into(), now + Duration::from_micros(0));
         reg.update_seq(1.into(), now + Duration::from_micros(4_294_967_547)); // Wraps to 251
 
@@ -2181,7 +2191,7 @@ mod test {
     #[test]
     fn test_send_register_apply_report_for_old_seq_numbers() {
         let mut reg = TwccSendRegister::new(25);
-        let mut now = Instant::now();
+        let mut now = T0;
 
         for i in 0..50 {
             reg.register_seq(TwccPacketId::new(i), now, 0);
@@ -2271,7 +2281,7 @@ mod test {
             .into(),
         };
 
-        let now = Instant::now();
+        let now = T0;
         let base = now + Duration::from_millis(1337 * 64);
         let expected = vec![
             (
@@ -2344,7 +2354,7 @@ mod test {
             chunks: VecDeque::from(vec![VectorDouble(0b00_00_01_01_00_00_00_00, 7)]),
             delta: VecDeque::from(vec![Small(236), Small(1)]),
         }
-        .into_iter(Instant::now(), 1.into())
+        .into_iter(T0, 1.into())
         .count();
 
         assert_eq!(twcc_iter_count, status_count as usize);
@@ -2372,7 +2382,7 @@ mod test {
         ];
         let twcc = Twcc::try_from(&buf[..]).unwrap();
 
-        let now = Instant::now();
+        let now = T0;
         let result: Vec<_> = twcc.into_iter(now, 1.into()).collect();
 
         let ms = Duration::from_millis;
@@ -2390,7 +2400,7 @@ mod test {
     #[test]
     fn test_twcc_register_send_records() {
         let mut reg = TwccSendRegister::new(25);
-        let mut now = Instant::now();
+        let mut now = T0;
         for i in 0..25 {
             reg.register_seq(TwccPacketId::new(i), now, 0);
             now = now + Duration::from_micros(15);
@@ -2448,7 +2458,7 @@ mod test {
     #[test]
     fn test_twcc_send_register_report_deep_in_queue() {
         let mut reg = TwccSendRegister::new(1000);
-        let mut now = Instant::now();
+        let mut now = T0;
         for i in 0..1000 {
             reg.register_seq(TwccPacketId::new(i), now, 0);
             now = now + Duration::from_micros(15);
@@ -2467,7 +2477,7 @@ mod test {
     #[test]
     fn test_twcc_send_register_report_before_queue() {
         let mut reg = TwccSendRegister::new(25);
-        let mut now = Instant::now();
+        let mut now = T0;
         for i in 0..50 {
             reg.register_seq(TwccPacketId::new(i), now, 0);
             now = now + Duration::from_micros(15);
@@ -2480,7 +2490,7 @@ mod test {
     #[test]
     fn test_twcc_send_register_loss() {
         let mut reg = TwccSendRegister::new(25);
-        let mut now = Instant::now();
+        let mut now = T0;
         for i in 0..9 {
             reg.register_seq(TwccPacketId::new(i), now, 0);
             now = now + Duration::from_millis(15);
@@ -2532,7 +2542,7 @@ mod test {
     #[test]
     fn test_twcc_recv_register_loss() {
         let mut reg = TwccRecvRegister::new(25);
-        let mut now = Instant::now();
+        let mut now = T0;
 
         for i in 0..10 {
             if i == 3 || i == 7 {
@@ -2559,7 +2569,7 @@ mod test {
 
     #[test]
     fn no_acked_duplicates_when_reordered() {
-        let now = Instant::now();
+        let now = T0;
         let mut twcc_gen = TwccRecvRegister::new(1000);
         let mut twcc_handler = TwccSendRegister::new(1000);
 
@@ -2626,7 +2636,7 @@ mod test {
 
         for (transport_cc, description) in test_cases {
             let mut twcc_rx_register = TwccRecvRegister::new(100);
-            let now = Instant::now();
+            let now = T0;
 
             // Empty register should return `None`
             assert_eq!(

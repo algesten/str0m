@@ -1,10 +1,11 @@
 //! Data channel related types.
 
-use std::{fmt, str, time::Instant};
+use std::{fmt, str};
+
+use jiff::Timestamp;
 
 use crate::poll::{RtcMut, Wake};
 use crate::sctp::RtcSctp;
-use crate::util::already_happened;
 use crate::{Rtc, RtcError};
 
 pub use crate::sctp::ChannelConfig;
@@ -255,7 +256,7 @@ impl ChannelHandler {
             .and_then(|a| a.sctp_stream_id)
     }
 
-    pub(crate) fn handle_timeout(&mut self, _now: Instant, sctp: &mut RtcSctp, wake: &mut Wake) {
+    pub(crate) fn handle_timeout(&mut self, _now: Timestamp, sctp: &mut RtcSctp, wake: &mut Wake) {
         if !sctp.is_inited() || (!self.need_allocation() && !self.need_open()) {
             // No allocation or open can progress, including ids held for a reset.
             wake.no_events();
@@ -386,9 +387,9 @@ impl ChannelHandler {
         }
     }
 
-    pub fn poll_timeout(&self, sctp: &RtcSctp) -> Option<Instant> {
+    pub fn poll_timeout(&self, sctp: &RtcSctp) -> Option<Timestamp> {
         if sctp.is_inited() && (self.need_allocation() || self.need_open()) {
-            Some(already_happened())
+            Some(Timestamp::MIN)
         } else {
             None
         }
@@ -464,9 +465,11 @@ mod tests {
 
     use crate::poll::Readiness;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn readiness_channel_timeout_without_work_does_not_wake() {
-        let now = Instant::now();
+        let now = T0;
         for initialized in [false, true] {
             let mut sctp = RtcSctp::new(crate::io::DATAGRAM_MTU_TARGET, 65536);
             if initialized {
@@ -485,7 +488,7 @@ mod tests {
 
     #[test]
     fn readiness_channel_allocation_only_moves_timeout() {
-        let now = Instant::now();
+        let now = T0;
         let mut sctp = RtcSctp::new(crate::io::DATAGRAM_MTU_TARGET, 65536);
         sctp.init(false, now, None, None).unwrap();
         let mut handler = ChannelHandler::default();
@@ -646,7 +649,7 @@ mod tests {
 
     #[test]
     fn negotiated_stream_waiting_for_reset_does_not_spin_timeout() {
-        let now = Instant::now();
+        let now = T0;
         let mut sctp = RtcSctp::new(1200, crate::sctp::LOCAL_MAX_MESSAGE_SIZE);
         sctp.init(true, now, None, None).unwrap();
 

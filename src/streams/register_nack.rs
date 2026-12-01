@@ -1,7 +1,10 @@
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::rtp_::{Nack, NackEntry, ReportList, SeqNo};
+use crate::util::TimestampExt;
 
 /// Number of out of order packets we keep track of for reports
 const MAX_MISORDER: u64 = 100;
@@ -28,7 +31,7 @@ pub struct NackRegister {
 struct PacketStatus {
     received: bool,
     nack_count: u8,
-    last_nack_at: Option<Instant>,
+    last_nack_at: Option<Timestamp>,
 }
 
 impl PacketStatus {
@@ -36,14 +39,14 @@ impl PacketStatus {
         !self.received && self.nack_count < MAX_NACKS
     }
 
-    fn is_nack_due(&self, now: Instant, retry_interval: Duration) -> bool {
+    fn is_nack_due(&self, now: Timestamp, retry_interval: Duration) -> bool {
         self.needs_nack()
             && self
                 .last_nack_at
                 .is_none_or(|last| now.saturating_duration_since(last) >= retry_interval)
     }
 
-    fn mark_nacked(&mut self, now: Instant) {
+    fn mark_nacked(&mut self, now: Timestamp) {
         self.nack_count += 1;
         self.last_nack_at = Some(now);
     }
@@ -65,7 +68,7 @@ struct NackIterator<'a> {
     reg: &'a mut NackRegister,
     next: u64,
     end: u64,
-    now: Instant,
+    now: Timestamp,
     retry_interval: Duration,
 }
 
@@ -208,7 +211,7 @@ impl NackRegister {
     /// 5 ms, using 100 ms until RTT is known. Only included packets consume an attempt.
     pub fn nack_reports(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         rtt: Option<Duration>,
     ) -> Option<impl Iterator<Item = Nack>> {
         let retry_interval = rtt.unwrap_or(DEFAULT_RTT).saturating_add(NACK_RETRY_MARGIN);
@@ -240,11 +243,11 @@ impl NackRegister {
     pub fn recovery_deadline(
         &self,
         range: Range<SeqNo>,
-        candidate_received: Instant,
+        candidate_received: Timestamp,
         rtt: Option<Duration>,
-    ) -> Option<Instant> {
+    ) -> Option<Timestamp> {
         let grace = rtt.unwrap_or(DEFAULT_RTT).saturating_mul(3);
-        let fallback = candidate_received.checked_add(grace);
+        let fallback = candidate_received.checked_add(grace).ok();
         let Some(active) = &self.active else {
             return fallback;
         };
@@ -257,8 +260,8 @@ impl NackRegister {
             if packet.needs_nack() {
                 return None;
             }
-            let at = packet.last_nack_at?.checked_add(grace)?;
-            deadline = Some(deadline.map_or(at, |previous: Instant| previous.max(at)));
+            let at = packet.last_nack_at?.checked_add(grace).ok()?;
+            deadline = Some(deadline.map_or(at, |previous: Timestamp| previous.max(at)));
         }
         // Gaps outside the bounded NACK window and missing tail markers have no final
         // request to time from. Give them a candidate-relative grace period instead.
@@ -283,12 +286,16 @@ impl NackRegister {
 #[cfg(test)]
 mod test {
     use std::ops::Range;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    use jiff::Timestamp;
 
     use crate::rtp_::NackEntry;
     use crate::streams::register_nack::MAX_MISORDER;
 
     use super::NackRegister;
+
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
     #[test]
     fn recovery_waits_for_final_nack_and_three_rtts() {
@@ -297,7 +304,7 @@ mod test {
             Some(Duration::from_millis(20)),
             Some(Duration::from_millis(400)),
         ] {
-            let base = Instant::now();
+            let base = T0;
             let measured = rtt.unwrap_or(Duration::from_millis(100));
             let mut reg = NackRegister::new(None);
             reg.update(10.into());
@@ -344,7 +351,7 @@ mod test {
         assert!(!reg.has_pending_nacks());
 
         reg.update(14.into());
-        let mut now = Instant::now();
+        let mut now = T0;
         for _ in 0..super::MAX_NACKS {
             assert!(reg.has_pending_nacks());
             let reports: Vec<_> = reg
@@ -359,7 +366,11 @@ mod test {
         assert!(reg.nack_reports(now, None).is_none());
     }
 
-    fn nack_entries(reg: &mut NackRegister, now: Instant, rtt: Option<Duration>) -> Vec<NackEntry> {
+    fn nack_entries(
+        reg: &mut NackRegister,
+        now: Timestamp,
+        rtt: Option<Duration>,
+    ) -> Vec<NackEntry> {
         reg.nack_reports(now, rtt)
             .into_iter()
             .flatten()
@@ -378,7 +389,7 @@ mod test {
             let mut reg = NackRegister::new(None);
             reg.update(10.into());
             reg.update(13.into());
-            let now = Instant::now();
+            let now = T0;
             let interval = Duration::from_millis(interval_ms);
             let expected = [NackEntry { pid: 11, blp: 1 }];
 
@@ -405,7 +416,7 @@ mod test {
     #[test]
     fn nack_new_losses_and_retries_have_independent_deadlines() {
         let mut reg = NackRegister::new(None);
-        let now = Instant::now();
+        let now = T0;
         reg.update(10.into());
         reg.update(12.into());
         assert_eq!(
@@ -454,7 +465,7 @@ mod test {
         let mut reg = NackRegister::new(None);
         reg.update(10.into());
         reg.update(12.into());
-        let now = Instant::now();
+        let now = T0;
         assert_eq!(nack_entries(&mut reg, now, None).len(), 1);
         assert_eq!(
             nack_entries(
@@ -478,7 +489,7 @@ mod test {
         let mut reg = NackRegister::new(None);
         reg.update(10.into());
         reg.update(14.into());
-        let now = Instant::now();
+        let now = T0;
         assert_eq!(
             nack_entries(&mut reg, now, None),
             [NackEntry { pid: 11, blp: 3 }]
@@ -499,7 +510,7 @@ mod test {
         let mut reg = NackRegister::new(None);
         reg.update(10.into());
         reg.update(12.into());
-        let now = Instant::now();
+        let now = T0;
         assert_eq!(nack_entries(&mut reg, now, None).len(), 1);
         for seq in 13..112 {
             reg.update(seq.into());
@@ -520,7 +531,7 @@ mod test {
         let mut reg = NackRegister::new(None);
         reg.update(65_534.into());
         reg.update(65_538.into());
-        let now = Instant::now();
+        let now = T0;
         assert_eq!(
             nack_entries(&mut reg, now, None),
             [NackEntry {
@@ -641,13 +652,13 @@ mod test {
     #[test]
     fn nack_report_none() {
         let mut reg = NackRegister::new(None);
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
 
         reg.update(110.into());
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
 
         reg.update(111.into());
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
     }
 
     #[test]
@@ -661,14 +672,14 @@ mod test {
     #[test]
     fn nack_report_one() {
         let mut reg = NackRegister::new(None);
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
 
         reg.update(110.into());
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
 
         reg.update(112.into());
         let report = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .map(Vec::from_iter)
             .expect("some report");
         assert!(report.len() == 1);
@@ -680,14 +691,14 @@ mod test {
     #[test]
     fn nack_report_two() {
         let mut reg = NackRegister::new(None);
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
 
         reg.update(110.into());
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
 
         reg.update(113.into());
         let report = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .map(Vec::from_iter)
             .expect("some report");
         assert!(report.len() == 1);
@@ -705,7 +716,7 @@ mod test {
         }
 
         let report = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .map(Vec::from_iter)
             .expect("some report");
         assert!(report.len() == 1);
@@ -729,7 +740,7 @@ mod test {
         }
 
         let report = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .map(Vec::from_iter)
             .expect("some report");
         assert_eq!(report.len(), 1);
@@ -753,7 +764,7 @@ mod test {
         }
 
         let report = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .map(Vec::from_iter)
             .expect("some report");
         assert_eq!(report.len(), 1);
@@ -776,7 +787,7 @@ mod test {
             reg.update((*i).into());
         }
 
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
     }
 
     #[test]
@@ -787,7 +798,7 @@ mod test {
         ] {
             reg.update((*i).into());
         }
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
         let active = reg.active.clone().expect("nack range");
         assert_eq!(*active.start, 105);
 
@@ -796,13 +807,13 @@ mod test {
         ] {
             reg.update((*i).into());
         }
-        assert!(reg.nack_reports(Instant::now(), None).is_some());
+        assert!(reg.nack_reports(T0, None).is_some());
         let active = reg.active.clone().expect("nack range");
         assert_eq!(*active.start, 107);
 
         reg.update(107.into()); // Got 107 via RTX
 
-        let nacks = reg.nack_reports(Instant::now(), None).map(Vec::from_iter);
+        let nacks = reg.nack_reports(T0, None).map(Vec::from_iter);
         assert!(
             nacks.is_none(),
             "Expected no NACKs to be generated after repairing the stream, got {nacks:?}"
@@ -856,7 +867,7 @@ mod test {
         reg.update(3001.into());
 
         let reports = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .map(Vec::from_iter)
             .expect("some report");
         assert_eq!(reports.len(), 1);
@@ -885,7 +896,7 @@ mod test {
         reg.update(5997.into());
 
         let reports = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .map(Vec::from_iter)
             .expect("some report");
         assert_eq!(reports.len(), 1);
@@ -908,7 +919,7 @@ mod test {
             }
 
             let reports = reg
-                .nack_reports(Instant::now(), None)
+                .nack_reports(T0, None)
                 .map(Vec::from_iter)
                 .expect("some report");
             let pid = reports[0].reports[0].pid;
@@ -923,7 +934,7 @@ mod test {
             reg.update(i.into());
         }
 
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
         let active = reg.active.clone().expect("nack range");
         assert_eq!(*active.start, 3003);
 
@@ -931,7 +942,7 @@ mod test {
             reg.update(i.into());
         }
 
-        let report = reg.nack_reports(Instant::now(), None).map(Vec::from_iter);
+        let report = reg.nack_reports(T0, None).map(Vec::from_iter);
         assert!(report.is_none(), "Expected empty NACKs got {:?}", report);
         let active = reg.active.clone().expect("nack range");
         assert_eq!(*active.start, 3008);
@@ -943,7 +954,7 @@ mod test {
         for i in 65500..=65534 {
             reg.update(i.into());
         }
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
         let active = reg.active.clone().expect("nack range");
         assert_eq!(*active.start, 65534);
 
@@ -951,7 +962,7 @@ mod test {
             reg.update(i.into());
         }
 
-        assert!(reg.nack_reports(Instant::now(), None).is_some());
+        assert!(reg.nack_reports(T0, None).is_some());
         let active = reg.active.clone().expect("nack range");
         assert_eq!(*active.start, 65535);
 
@@ -961,7 +972,7 @@ mod test {
 
         reg.update(65535.into());
 
-        assert!(reg.nack_reports(Instant::now(), None).is_none());
+        assert!(reg.nack_reports(T0, None).is_none());
         let active = reg.active.clone().expect("nack range");
         assert_eq!(*active.start, 65666);
     }
@@ -979,7 +990,7 @@ mod test {
         }
 
         let reports: Vec<_> = reg
-            .nack_reports(Instant::now(), None)
+            .nack_reports(T0, None)
             .expect("should generate reports")
             .flat_map(|nack| nack.reports)
             .collect();

@@ -4,11 +4,13 @@
 //! bandwidth through intentional bursts of packets at rates higher than current estimates.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::{ProbeClusterConfig, ProbeKind};
 use crate::rtp_::{Bitrate, TwccClusterId};
-use crate::util::{already_happened, not_happening};
+use crate::util::TimestampExt;
 
 // Port notes:
 // This module ports WebRTC's `ProbeController` behavior from:
@@ -16,7 +18,7 @@ use crate::util::{already_happened, not_happening};
 //
 // Key integration difference: WebRTC returns vectors of probe clusters, while str0m
 // returns a single `ProbeClusterConfig` per `handle_timeout()` call. Configs are queued
-// internally and `poll_timeout()` returns `already_happened()` until the queue is drained.
+// internally and `poll_timeout()` returns `Timestamp::MIN` until the queue is drained.
 
 /// WebRTC: `kMaxWaitingTimeForProbingResult`.
 const MAX_WAITING_TIME_FOR_PROBING_RESULT: Duration = Duration::from_secs(1);
@@ -54,45 +56,45 @@ pub enum BandwidthLimitedCause {
 
 pub struct ProbeControl {
     config: Config,
-    next_timeout: Instant,
+    next_timeout: Timestamp,
     enabled: bool,
 
     desired_bitrate: Option<Bitrate>,
     prev_desired: Option<Bitrate>,
 
     last_estimate: Option<Bitrate>,
-    last_estimate_change: Option<Instant>,
+    last_estimate_change: Option<Timestamp>,
     last_cause: BandwidthLimitedCause,
 
     prev_estimate: Option<Bitrate>,
 
-    alr_start: Option<Instant>,
-    alr_stop: Option<Instant>,
+    alr_start: Option<Timestamp>,
+    alr_stop: Option<Timestamp>,
 
     last_probe: Option<LastProbe>,
 
     large_drop: Option<LargeDrop>,
 
-    last_stagnant: Option<Instant>,
+    last_stagnant: Option<Timestamp>,
 
     next_cluster_id: TwccClusterId,
     pending: VecDeque<ProbeClusterConfig>,
 
-    scheduled_exponential: Option<Instant>,
-    scheduled_periodic_alr: Option<Instant>,
-    scheduled_stagnant: Option<Instant>,
+    scheduled_exponential: Option<Timestamp>,
+    scheduled_periodic_alr: Option<Timestamp>,
+    scheduled_stagnant: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LastProbe {
-    when: Instant,
+    when: Timestamp,
     kind: ProbeKind,
     further: Bitrate,
     was_estimate: Option<Bitrate>,
 }
 
 struct LargeDrop {
-    when: Instant,
+    when: Timestamp,
     bitrate_before: Bitrate,
 }
 
@@ -101,7 +103,7 @@ impl Default for ProbeControl {
         Self {
             config: Config::default(),
             enabled: false,
-            next_timeout: not_happening(),
+            next_timeout: Timestamp::MAX,
             desired_bitrate: None,
             prev_desired: None,
             last_estimate: None,
@@ -144,7 +146,7 @@ impl ProbeControl {
             self.scheduled_exponential = None;
             self.scheduled_periodic_alr = None;
             self.scheduled_stagnant = None;
-            self.next_timeout = not_happening();
+            self.next_timeout = Timestamp::MAX;
         }
     }
 
@@ -179,7 +181,7 @@ impl ProbeControl {
         self.request_immediate();
     }
 
-    pub fn set_alr_start_time(&mut self, t: Instant) {
+    pub fn set_alr_start_time(&mut self, t: Timestamp) {
         if self.alr_start.is_some() {
             return;
         }
@@ -188,7 +190,7 @@ impl ProbeControl {
         self.request_immediate();
     }
 
-    pub fn set_alr_stop_time(&mut self, t: Instant) {
+    pub fn set_alr_stop_time(&mut self, t: Timestamp) {
         if self.alr_start.is_none() || self.alr_stop.is_some() {
             return;
         }
@@ -198,24 +200,24 @@ impl ProbeControl {
     }
 
     fn request_immediate(&mut self) {
-        self.next_timeout = already_happened();
+        self.next_timeout = Timestamp::MIN;
         self.scheduled_exponential = None;
         self.scheduled_periodic_alr = None;
         self.scheduled_stagnant = None;
     }
 
-    pub fn poll_timeout(&self) -> Instant {
+    pub fn poll_timeout(&self) -> Timestamp {
         self.next_timeout
     }
 
-    pub fn handle_timeout(&mut self, now: Instant) -> Option<ProbeClusterConfig> {
+    pub fn handle_timeout(&mut self, now: Timestamp) -> Option<ProbeClusterConfig> {
         // Spurious call before timeout is due - ignore.
         if now < self.next_timeout {
             return None;
         }
 
-        // Timeout fired - reset to not_happening until we compute the next one.
-        self.next_timeout = not_happening();
+        // Timeout fired - reset to `Timestamp::MAX` until we compute the next one.
+        self.next_timeout = Timestamp::MAX;
 
         // Probing is disabled until first packet sent and padding queue exists.
         if !self.enabled {
@@ -267,7 +269,7 @@ impl ProbeControl {
         self.pending.pop_front()
     }
 
-    fn update_estimate_change(&mut self, now: Instant, estimate: Bitrate) {
+    fn update_estimate_change(&mut self, now: Timestamp, estimate: Bitrate) {
         // Track when estimate last changed significantly (>5%).
         if let Some(prev) = self.prev_estimate {
             if estimate != prev {
@@ -281,7 +283,7 @@ impl ProbeControl {
         }
     }
 
-    fn maybe_initial(&mut self, now: Instant, desired: Bitrate, estimate: Bitrate) -> bool {
+    fn maybe_initial(&mut self, now: Timestamp, desired: Bitrate, estimate: Bitrate) -> bool {
         // Initial probes only fire once at startup.
         if self.last_probe.is_some() {
             return false;
@@ -296,7 +298,7 @@ impl ProbeControl {
         true
     }
 
-    fn maybe_exponential(&mut self, now: Instant, desired: Bitrate, estimate: Bitrate) -> bool {
+    fn maybe_exponential(&mut self, now: Timestamp, desired: Bitrate, estimate: Bitrate) -> bool {
         // Wait for pending probes to be dispatched first.
         if !self.pending.is_empty() {
             return false;
@@ -336,7 +338,7 @@ impl ProbeControl {
 
     fn maybe_allocation(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         desired: Bitrate,
         prev_desired: Option<Bitrate>,
         estimate: Bitrate,
@@ -379,7 +381,7 @@ impl ProbeControl {
         true
     }
 
-    fn maybe_periodic_alr(&mut self, now: Instant, desired: Bitrate) -> bool {
+    fn maybe_periodic_alr(&mut self, now: Timestamp, desired: Bitrate) -> bool {
         // Don't interfere with initial probing phase.
         if self.is_during_initial(now) {
             return false;
@@ -448,7 +450,7 @@ impl ProbeControl {
     /// - Provides periodic escape from any stagnation scenario, not just post-drop
     /// - Uses a conservative 15-second wait to avoid probing at convergence
     /// - Rate-limited to once per 30 seconds to prevent oscillation
-    fn maybe_stagnant(&mut self, now: Instant, desired: Bitrate, estimate: Bitrate) -> bool {
+    fn maybe_stagnant(&mut self, now: Timestamp, desired: Bitrate, estimate: Bitrate) -> bool {
         // Don't interfere with initial probing phase.
         if self.is_during_initial(now) {
             return false;
@@ -487,7 +489,7 @@ impl ProbeControl {
         true
     }
 
-    fn maybe_large_drop(&mut self, now: Instant, desired: Bitrate, estimate: Bitrate) -> bool {
+    fn maybe_large_drop(&mut self, now: Timestamp, desired: Bitrate, estimate: Bitrate) -> bool {
         // Don't interfere with initial probing phase.
         if self.is_during_initial(now) {
             return false;
@@ -534,7 +536,7 @@ impl ProbeControl {
         true
     }
 
-    fn queue_probe(&mut self, bitrate: Bitrate, kind: ProbeKind, desired: Bitrate, now: Instant) {
+    fn queue_probe(&mut self, bitrate: Bitrate, kind: ProbeKind, desired: Bitrate, now: Timestamp) {
         // Cap at 2× desired bitrate.
         let max = desired * MAX_PROBE_BITRATE_FACTOR;
         let bitrate = bitrate.min(max);
@@ -563,7 +565,7 @@ impl ProbeControl {
         });
     }
 
-    fn compute_next_timeout(&mut self, now: Instant) -> Instant {
+    fn compute_next_timeout(&mut self, now: Timestamp) -> Timestamp {
         // Exponential probing: wait for probe result before re-probing at same estimate.
         // This handles the case where we sent a probe but haven't received updated estimate yet.
         if let Some(last) = &self.last_probe {
@@ -591,7 +593,7 @@ impl ProbeControl {
             return self.scheduled_stagnant.unwrap();
         }
 
-        not_happening()
+        Timestamp::MAX
     }
 
     fn can_probe(&self, estimate: Bitrate) -> bool {
@@ -613,13 +615,13 @@ impl ProbeControl {
         self.alr_start.is_some() && self.alr_stop.is_none()
     }
 
-    fn alr_ended_recently(&self, now: Instant) -> bool {
+    fn alr_ended_recently(&self, now: Timestamp) -> bool {
         self.alr_stop
             .map(|stop| now.saturating_duration_since(stop) < ALR_ENDED_TIMEOUT)
             .unwrap_or(false)
     }
 
-    fn is_during_initial(&self, now: Instant) -> bool {
+    fn is_during_initial(&self, now: Timestamp) -> bool {
         let is_initial = matches!(
             self.last_probe.map(|p| p.kind),
             Some(ProbeKind::Initial) | Some(ProbeKind::Exponential)
@@ -627,11 +629,11 @@ impl ProbeControl {
         is_initial && self.time_since_last_probe(now) <= MAX_WAITING_TIME_FOR_PROBING_RESULT
     }
 
-    fn last_when(&self) -> Option<Instant> {
+    fn last_when(&self) -> Option<Timestamp> {
         self.last_probe.map(|p| p.when)
     }
 
-    fn time_since_last_probe(&self, now: Instant) -> Duration {
+    fn time_since_last_probe(&self, now: Timestamp) -> Duration {
         self.last_when()
             .map(|t| now.saturating_duration_since(t))
             .unwrap_or(Duration::MAX)
@@ -701,11 +703,13 @@ impl BandwidthLimitedCause {
 mod test {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn initial_exponential_probes_are_queued_and_emitted_one_per_tick() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(50));
         pc.set_estimated_bitrate(Bitrate::kbps(300), BandwidthLimitedCause::DelayBasedLimited);
@@ -713,8 +717,8 @@ mod test {
         // First handle_timeout triggers initial probing and returns first probe.
         let p1 = pc.handle_timeout(now).unwrap();
 
-        // poll_timeout returns already_happened while there are pending probes.
-        assert_eq!(pc.poll_timeout(), already_happened());
+        // poll_timeout returns `Timestamp::MIN` while there are pending probes.
+        assert_eq!(pc.poll_timeout(), Timestamp::MIN);
 
         // Second handle_timeout returns the second queued probe.
         let p2 = pc.handle_timeout(now).unwrap();
@@ -733,7 +737,7 @@ mod test {
     fn further_probe_is_triggered_when_probe_result_is_high_enough() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.enable(true);
         pc.set_desired_bitrate(Bitrate::mbps(50));
@@ -755,7 +759,7 @@ mod test {
     fn allocation_probe_is_triggered_in_alr_when_allocation_increases() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(1));
         pc.set_estimated_bitrate(Bitrate::mbps(1), BandwidthLimitedCause::DelayBasedLimited);
@@ -785,7 +789,7 @@ mod test {
     fn handles_bitrate_infinity_without_panic() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(50));
 
@@ -800,7 +804,7 @@ mod test {
     fn handles_clock_skew_gracefully() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(50));
         pc.set_estimated_bitrate(Bitrate::kbps(300), BandwidthLimitedCause::DelayBasedLimited);
@@ -823,7 +827,7 @@ mod test {
     fn handles_max_bitrate_zero() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         // Set max_bitrate to zero - this is rejected as first value to avoid
         // creating probes with zero cap.
@@ -835,8 +839,8 @@ mod test {
         assert!(p1.is_none(), "Should not create probes with zero desired");
     }
 
-    fn allocation_probe_fixture(in_alr: bool) -> (ProbeControl, Instant) {
-        let now = Instant::now();
+    fn allocation_probe_fixture(in_alr: bool) -> (ProbeControl, Timestamp) {
+        let now = T0;
         let mut pc = ProbeControl::new();
         pc.enable(true);
         pc.set_desired_bitrate(Bitrate::kbps(500));
@@ -910,7 +914,7 @@ mod test {
 
     #[test]
     fn allocation_increase_during_initial_probing_is_not_replayed() {
-        let now = Instant::now();
+        let now = T0;
         let mut pc = ProbeControl::new();
         pc.enable(true);
         pc.set_desired_bitrate(Bitrate::kbps(500));
@@ -956,7 +960,7 @@ mod test {
     fn allocation_probe_fires_when_desired_increases_in_alr() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::kbps(500));
         pc.set_estimated_bitrate(Bitrate::kbps(500), BandwidthLimitedCause::DelayBasedLimited);
@@ -989,7 +993,7 @@ mod test {
     fn large_drop_probing_after_alr_ended() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(5));
         pc.set_estimated_bitrate(Bitrate::mbps(5), BandwidthLimitedCause::DelayBasedLimited);
@@ -1025,7 +1029,7 @@ mod test {
     fn allocation_probe_requires_desired_increase_in_alr() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(5));
         pc.set_estimated_bitrate(Bitrate::mbps(1), BandwidthLimitedCause::DelayBasedLimited);
@@ -1062,7 +1066,7 @@ mod test {
     fn periodic_alr_probing() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(5));
         pc.set_estimated_bitrate(Bitrate::mbps(1), BandwidthLimitedCause::DelayBasedLimited);
@@ -1093,7 +1097,7 @@ mod test {
     fn periodic_alr_probing_continues_even_when_estimate_reaches_max() {
         let mut pc = ProbeControl::new();
         pc.enable(true);
-        let now = Instant::now();
+        let now = T0;
 
         pc.set_desired_bitrate(Bitrate::mbps(2));
         pc.set_estimated_bitrate(Bitrate::mbps(1), BandwidthLimitedCause::DelayBasedLimited);

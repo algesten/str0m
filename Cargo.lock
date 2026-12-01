@@ -2053,6 +2053,7 @@ dependencies = [
  "drv",
  "fastrand",
  "is",
+ "jiff",
  "pcap-file",
  "rand 0.9.5",
  "regex",

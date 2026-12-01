@@ -1,14 +1,18 @@
 use std::collections::VecDeque;
 use std::iter::Sum;
 use std::ops::{AddAssign, SubAssign};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
+
+use super::TimestampExt;
 
 /// Holds a history values of type T for up to a certain Duration, as well as the
 /// cumulated (total) value.
 #[derive(Debug)]
 pub(crate) struct ValueHistory<T> {
     value: T,
-    history: VecDeque<(Instant, T)>,
+    history: VecDeque<(Timestamp, T)>,
     max_time: Duration,
 }
 
@@ -30,7 +34,7 @@ where
 {
     /// Adds a timed value
     /// Note: time should always monotonically increase in subsequent calls to add()
-    pub fn push(&mut self, t: Instant, v: T) {
+    pub fn push(&mut self, t: Timestamp, v: T) {
         self.value += v;
         self.history.push_back((t, v));
     }
@@ -42,12 +46,12 @@ where
     }
 
     /// Recalculates sum purging values older than `now - max_time`.
-    pub fn purge_old(&mut self, now: Instant) {
+    pub fn purge_old(&mut self, now: Timestamp) {
         while {
             let Some(front_t) = self.history.front().map(|v| v.0) else {
                 return;
             };
-            now.duration_since(front_t) > self.max_time
+            now.saturating_duration_since(front_t) > self.max_time
         } {
             if let Some((_, v)) = self.history.pop_front() {
                 self.value -= v;
@@ -59,13 +63,17 @@ where
 #[allow(clippy::unchecked_time_subtraction)]
 #[cfg(test)]
 mod test {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    use jiff::Timestamp;
 
     use super::ValueHistory;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn with_value_test() {
-        let now = Instant::now();
+        let now = T0;
 
         let mut h = ValueHistory {
             value: 11,
@@ -87,7 +95,7 @@ mod test {
 
     #[test]
     fn test() {
-        let now = Instant::now();
+        let now = T0;
         let mut h = ValueHistory::default();
 
         assert_eq!(h.sum(), 0);

@@ -131,6 +131,7 @@ drv = ["dep:drv"]
 
 [dependencies]
 tracing.workspace = true
+jiff.workspace = true
 fastrand.workspace = true
 sctp-proto.workspace = true
 combine.workspace = true

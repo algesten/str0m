@@ -1,6 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::rtp_::Bitrate;
+use crate::util::TimestampExt;
 
 /// Estimates link capacity based on successful probe results during ALR.
 ///
@@ -21,7 +24,7 @@ pub struct LinkCapacityEstimator {
     capacity_estimate: Option<Bitrate>,
 
     /// Time when the capacity estimate was last updated
-    last_estimate_time: Option<Instant>,
+    last_estimate_time: Option<Timestamp>,
 }
 
 impl LinkCapacityEstimator {
@@ -37,7 +40,7 @@ impl LinkCapacityEstimator {
     ///
     /// This should only be called for probes that were sent during ALR.
     /// The estimate is stored along with the current time for decay tracking.
-    pub fn update_from_probe(&mut self, probe_estimate: Bitrate, now: Instant) {
+    pub fn update_from_probe(&mut self, probe_estimate: Bitrate, now: Timestamp) {
         // Only accept valid probe estimates
         if !probe_estimate.is_valid() {
             return;
@@ -58,7 +61,7 @@ impl LinkCapacityEstimator {
     }
 
     /// Get the current capacity estimate, if available and not expired.
-    pub fn capacity_estimate(&self, now: Instant) -> Option<Bitrate> {
+    pub fn capacity_estimate(&self, now: Timestamp) -> Option<Bitrate> {
         let estimate = self.capacity_estimate?;
         let last_time = self.last_estimate_time?;
 
@@ -92,10 +95,12 @@ impl LinkCapacityEstimator {
 mod tests {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn starts_with_no_estimate() {
         let estimator = LinkCapacityEstimator::new();
-        let now = Instant::now();
+        let now = T0;
 
         assert_eq!(estimator.capacity_estimate(now), None);
         assert!(!estimator.has_estimate());
@@ -104,7 +109,7 @@ mod tests {
     #[test]
     fn stores_probe_result() {
         let mut estimator = LinkCapacityEstimator::new();
-        let now = Instant::now();
+        let now = T0;
         let probe_result = Bitrate::mbps(10);
 
         estimator.update_from_probe(probe_result, now);
@@ -116,7 +121,7 @@ mod tests {
     #[test]
     fn takes_maximum_of_multiple_probes() {
         let mut estimator = LinkCapacityEstimator::new();
-        let now = Instant::now();
+        let now = T0;
 
         estimator.update_from_probe(Bitrate::mbps(10), now);
         estimator.update_from_probe(Bitrate::mbps(5), now);
@@ -133,7 +138,7 @@ mod tests {
     #[test]
     fn estimate_expires_after_reset_window() {
         let mut estimator = LinkCapacityEstimator::new();
-        let now = Instant::now();
+        let now = T0;
 
         estimator.update_from_probe(Bitrate::mbps(10), now);
         assert_eq!(estimator.capacity_estimate(now), Some(Bitrate::mbps(10)));
@@ -153,7 +158,7 @@ mod tests {
     #[test]
     fn reset_clears_estimate() {
         let mut estimator = LinkCapacityEstimator::new();
-        let now = Instant::now();
+        let now = T0;
 
         estimator.update_from_probe(Bitrate::mbps(10), now);
         assert!(estimator.has_estimate());
@@ -167,7 +172,7 @@ mod tests {
     #[test]
     fn ignores_invalid_probes() {
         let mut estimator = LinkCapacityEstimator::new();
-        let now = Instant::now();
+        let now = T0;
 
         // Set a valid estimate first
         estimator.update_from_probe(Bitrate::mbps(10), now);

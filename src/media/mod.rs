@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::RtcError;
 use crate::change::AddMedia;
@@ -22,7 +24,6 @@ use crate::format::Vp9PacketizerMode;
 use crate::sdp::Simulcast as SdpSimulcast;
 use crate::sdp::{MediaLine, Msid, is_no_stream};
 use crate::streams::{RtpPacket, Streams};
-use crate::util::already_happened;
 
 mod event;
 pub use event::*;
@@ -149,7 +150,7 @@ pub struct Media {
 
     /// End time of the last telephone event, for the minimum pause between tones.
     /// The payload queue cannot supply this after the event's packets have been sent.
-    last_tele_end: Option<Instant>,
+    last_tele_end: Option<Timestamp>,
 
     pub(crate) need_open_event: bool,
     pub(crate) need_changed_event: bool,
@@ -203,11 +204,11 @@ impl Rids {
 pub(crate) struct ToPayload {
     pub pt: Pt,
     pub rid: Option<Rid>,
-    pub wallclock: Instant,
+    pub wallclock: Timestamp,
     pub rtp_time: MediaTime,
     /// Optional send deadline, acting as an informal pacer. Telephone packets use it to
     /// spread updates over the event duration; regular media has no deadline.
-    pub not_before: Option<Instant>,
+    pub not_before: Option<Timestamp>,
     pub start_of_talk_spurt: bool,
     pub data: Arc<[u8]>,
     pub ext_vals: ExtensionValues,
@@ -350,7 +351,7 @@ impl Media {
     pub(crate) fn poll_sample(
         &mut self,
         params: &[PayloadParams],
-        now: Instant,
+        now: Timestamp,
         audio_timeout: Option<Duration>,
     ) -> Result<Option<MediaData>, RtcError> {
         for ((pt, rid), buf) in &mut self.depayloaders {
@@ -543,7 +544,7 @@ impl Media {
         Ok(())
     }
 
-    pub(crate) fn telephone_event_too_soon(&self, start: Instant) -> bool {
+    pub(crate) fn telephone_event_too_soon(&self, start: Timestamp) -> bool {
         self.last_tele_end
             .is_some_and(|end| start < end + tele::MIN_PAUSE)
     }
@@ -551,7 +552,7 @@ impl Media {
     pub(crate) fn queue_telephone_packets(
         &mut self,
         packets: impl Iterator<Item = ToPayload>,
-        end: Instant,
+        end: Timestamp,
     ) -> Result<(), RtcError> {
         for packet in packets {
             self.set_to_payload(packet)?;
@@ -560,10 +561,10 @@ impl Media {
         Ok(())
     }
 
-    pub(crate) fn poll_timeout(&self) -> Option<Instant> {
+    pub(crate) fn poll_timeout(&self) -> Option<Timestamp> {
         self.to_payload
             .front()
-            .map(|p| p.not_before.unwrap_or_else(already_happened))
+            .map(|p| p.not_before.unwrap_or(Timestamp::MIN))
     }
 
     pub(crate) fn receive_buffers(
@@ -577,7 +578,7 @@ impl Media {
     pub(crate) fn poll_receive_timeout(
         &mut self,
         audio_timeout: Option<Duration>,
-    ) -> Option<Instant> {
+    ) -> Option<Timestamp> {
         self.depayloaders
             .values_mut()
             .filter_map(|buf| buf.poll_timeout(audio_timeout))
@@ -586,7 +587,7 @@ impl Media {
 
     pub(crate) fn do_payload(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         streams: &mut Streams,
         params: &[PayloadParams],
         vp9_mode: Vp9PacketizerMode,
@@ -835,7 +836,9 @@ mod receive_timeout_test {
     use crate::format::Codec;
     use crate::rtp_::RtpHeader;
 
-    fn blocked_buffer(base: Instant) -> DepacketizingBuffer {
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
+    fn blocked_buffer(base: Timestamp) -> DepacketizingBuffer {
         let mut buffer = DepacketizingBuffer::new(Codec::Vp8.into(), 30);
         for seq in [1u64, 3] {
             buffer.push(
@@ -861,7 +864,7 @@ mod receive_timeout_test {
     /// Test the earliest deadline covers all payload types and RIDs and changes after buffer resets.
     #[test]
     fn deadlines_cover_payload_types_rids_and_resets() {
-        let base = Instant::now();
+        let base = T0;
         let mut media = Media::default();
         let pt1 = Pt::new_with_value(96);
         let pt2 = Pt::new_with_value(98);

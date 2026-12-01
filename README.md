@@ -58,7 +58,7 @@ made by a remote peer, we need these steps to open the connection.
 
 ```rust
 // Instantiate a new Rtc instance.
-let mut rtc = Rtc::new(Instant::now());
+let mut rtc = Rtc::new(Timestamp::now());
 
 //  Add some ICE candidate such as a locally bound UDP port.
 let addr = "1.2.3.4:5000".parse().unwrap();
@@ -82,7 +82,7 @@ remote ANSWER to start the connection.
 
 ```rust
 // Instantiate a new Rtc instance.
-let mut rtc = Rtc::new(Instant::now());
+let mut rtc = Rtc::new(Timestamp::now());
 
 // Add some ICE candidate such as a locally bound UDP port.
 let addr = "1.2.3.4:5000".parse().unwrap();
@@ -195,7 +195,9 @@ loop {
     // would also include a channel.
     //
     // set_read_timeout(Some(ZERO)) is not allowed, so clamp to >= 1ms.
-    let duration = (timeout - Instant::now()).max(Duration::from_millis(1));
+    let duration = timeout.duration_since(Timestamp::now());
+    let duration = Duration::try_from(duration).unwrap_or_default();
+    let duration = duration.max(Duration::from_millis(1));
     socket.set_read_timeout(Some(duration)).unwrap();
     buf.resize(2000, 0);
 
@@ -204,7 +206,7 @@ loop {
         Ok((n, source)) => {
             buf.truncate(n);
             Input::Receive(
-                Instant::now(),
+                Timestamp::now(),
                 Receive {
                     proto: Protocol::Udp,
                     source,
@@ -218,7 +220,7 @@ loop {
         // the engine to the deadline. WouldBlock is the unix error,
         // TimedOut is the windows error.
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            Input::Timeout(Instant::now())
+            Input::Timeout(Timestamp::now())
         }
 
         Err(e) => {
@@ -269,13 +271,13 @@ str0m has three main concepts of time. "now", media time and wallclock.
 #### Now
 
 Some calls in str0m, such as `Rtc::handle_input` takes a `now` argument
-that is a `std::time::Instant`. These calls "drive the time forward" in
+that is a `jiff::Timestamp`. These calls "drive the time forward" in
 the internal state. This is used for everything like deciding when
 to produce various feedback reports (RTCP) to remote peers, to
 bandwidth estimation (BWE) and statistics.
 
 Str0m has _no internal clock_ calls. I.e. str0m never calls
-`Instant::now()` itself. All time is external input. That means it's
+`Timestamp::now()` itself. All time is external input. That means it's
 possible to construct test cases driving an `Rtc` instance faster
 than realtime (see the [integration tests][intg]).
 
@@ -356,12 +358,12 @@ str0m_rust_crypto::default_provider().install_process_default();
 
 ```rust
 use std::sync::Arc;
-use std::time::Instant;
+use jiff::Timestamp;
 use str0m::Rtc;
 
 let rtc = Rtc::builder()
     .set_crypto_provider(Arc::new(str0m_rust_crypto::default_provider()))
-    .build(Instant::now());
+    .build(Timestamp::now());
 ```
 
 ## Project status
@@ -437,7 +439,7 @@ let rtc = Rtc::builder()
     // Enable RTP mode for this Rtc instance.
     // This disables `MediaEvent` and the `Writer::write` API.
     .set_rtp_mode(true)
-    .build(Instant::now());
+    .build(Timestamp::now());
 ```
 
 RTP mode gives us some new API points.

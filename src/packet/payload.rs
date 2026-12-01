@@ -1,4 +1,4 @@
-use std::time::Instant;
+use jiff::Timestamp;
 
 use crate::format::{CodecSpec, Vp9PacketizerMode};
 use crate::media::ToPayload;
@@ -29,7 +29,7 @@ pub(crate) struct OutgoingPacket {
     pub pt: Pt,
     pub seq_no: SeqNo,
     pub rtp_time: u32,
-    pub wallclock: Instant,
+    pub wallclock: Timestamp,
     pub marker: bool,
     pub nackable: bool,
     pub ext_vals: ExtensionValues,

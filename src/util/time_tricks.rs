@@ -1,71 +1,58 @@
-use std::backtrace::Backtrace;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
-pub(crate) fn not_happening() -> Instant {
-    const YEARS_100: Duration = Duration::from_secs(60 * 60 * 24 * 365 * 100);
-    static FUTURE: LazyLock<Instant> = LazyLock::new(|| Instant::now() + YEARS_100);
-    *FUTURE
-}
+use jiff::Timestamp;
 
-// The goal here is to make a constant "beginning of time" in both Instant and SystemTime
-// that we can use as relative values for the rest of str0m.
-// This is indeed a bit dodgy, but we want str0m's internal idea of time to be completely
-// driven from the external API using `Instant`. What works against us is that Instant can't
-// represent things like UNIX EPOCH (but SystemTime can).
-static BEGINNING_OF_TIME: LazyLock<(Instant, SystemTime)> = LazyLock::new(|| {
-    // These two should be "frozen" the same instant. Hopefully they are not differing too much.
-    let now = Instant::now();
-    let now_sys = SystemTime::now();
+pub(crate) trait TimestampExt {
+    /// Like [`std::time::Instant::saturating_duration_since`].
+    fn saturating_duration_since(&self, earlier: Timestamp) -> Duration;
 
-    // Find an Instant in the past which is up to an hour back.
-    let beginning_of_time = {
-        let mut secs = 3600;
-        loop {
-            let dur = Duration::from_secs(secs);
-            if let Some(v) = now.checked_sub(dur) {
-                break v;
-            }
-            secs -= 1;
-            if secs == 0 {
-                panic!("Failed to find a beginning of time instant");
-            }
-        }
-    };
+    /// Like [`std::time::Instant::checked_duration_since`].
+    fn checked_duration_since(&self, earlier: Timestamp) -> Option<Duration>;
 
-    // This might be less than 1 hour if the machine uptime is less.
-    let since_beginning_of_time = Instant::now() - beginning_of_time;
-
-    let beginning_of_time_sys = now_sys - since_beginning_of_time;
-
-    // This pair represents our "beginning of time" for the same moment.
-    (beginning_of_time, beginning_of_time_sys)
-});
-
-pub fn epoch_to_beginning() -> Duration {
-    BEGINNING_OF_TIME
-        .1
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .expect("beginning of time to be after epoch")
-}
-
-pub(crate) fn already_happened() -> Instant {
-    BEGINNING_OF_TIME.0
-}
-
-pub trait InstantExt {
-    /// Convert an Instant to a Duration for unix time.
-    ///
-    /// First ever time must be "now".
-    ///
-    /// panics if `time` goes backwards, i.e. we use this for one Instant and then an earlier Instant.
+    /// Duration since the UNIX epoch, zero for earlier timestamps.
     fn to_unix_duration(&self) -> Duration;
 
-    /// Convert an Instant to a Duration for ntp time.
+    /// Duration since the NTP epoch (1900-01-01).
     fn to_ntp_duration(&self) -> Duration;
 
-    /// Convert an Instant to a SystemTime for ntp time
+    /// Convert to a SystemTime, clamped to the UNIX epoch.
     fn to_system_time(&self) -> SystemTime;
+}
+
+/// The same moment as `Instant` and `Timestamp`, for converting at the boundary to
+/// dependencies that work with `Instant`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InstantEpoch {
+    pub instant: Instant,
+    timestamp: Timestamp,
+}
+
+impl InstantEpoch {
+    pub fn new(now: Timestamp) -> Self {
+        InstantEpoch {
+            instant: Instant::now(),
+            timestamp: now,
+        }
+    }
+
+    pub fn to_instant(self, t: Timestamp) -> Instant {
+        let offset = t.duration_since(self.timestamp);
+        let abs = offset.unsigned_abs();
+        if offset.is_negative() {
+            self.instant.checked_sub(abs).unwrap_or(self.instant)
+        } else {
+            self.instant + abs
+        }
+    }
+
+    pub fn to_timestamp(self, i: Instant) -> Timestamp {
+        let after = i.saturating_duration_since(self.instant);
+        let before = self.instant.saturating_duration_since(i);
+        self.timestamp
+            .checked_add(after)
+            .and_then(|t| t.checked_sub(before))
+            .unwrap_or(Timestamp::MAX)
+    }
 }
 
 pub trait SystemTimeExt {
@@ -88,22 +75,18 @@ const MICROS_1900: u64 = SECS_1900 * 1_000_000;
 /// 2^32 as float.
 const F32: f64 = 4_294_967_296.0;
 
-impl InstantExt for Instant {
+impl TimestampExt for Timestamp {
+    fn saturating_duration_since(&self, earlier: Timestamp) -> Duration {
+        self.checked_duration_since(earlier)
+            .unwrap_or(Duration::ZERO)
+    }
+
+    fn checked_duration_since(&self, earlier: Timestamp) -> Option<Duration> {
+        Duration::try_from(self.duration_since(earlier)).ok()
+    }
+
     fn to_unix_duration(&self) -> Duration {
-        // This is a bit fishy. We "freeze" a moment in time for Instant and SystemTime,
-        // so we can make relative comparisons of Instant - Instant and translate that to
-        // SystemTime - unix epoch. Hopefully the error is quite small.
-        if *self < BEGINNING_OF_TIME.0 {
-            warn!("{}", Backtrace::force_capture());
-            warn!("Time went backwards from beginning_of_time Instant");
-        }
-
-        let duration_since_time_0 = self.duration_since(BEGINNING_OF_TIME.0);
-        let system_time = BEGINNING_OF_TIME.1 + duration_since_time_0;
-
-        system_time
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("clock to go forwards from unix epoch")
+        self.saturating_duration_since(Timestamp::UNIX_EPOCH)
     }
 
     fn to_ntp_duration(&self) -> Duration {
@@ -111,16 +94,7 @@ impl InstantExt for Instant {
     }
 
     fn to_system_time(&self) -> SystemTime {
-        // This is a bit fishy. We "freeze" a moment in time for Instant and SystemTime,
-        // so we can make relative comparisons of Instant - Instant and translate that to
-        // SystemTime - unix epoch. Hopefully the error is quite small.
-        if *self < BEGINNING_OF_TIME.0 {
-            warn!("{}", Backtrace::force_capture());
-            warn!("Time went backwards from beginning_of_time Instant");
-        }
-
-        let duration_since_time_0 = self.duration_since(BEGINNING_OF_TIME.0);
-        BEGINNING_OF_TIME.1 + duration_since_time_0
+        SystemTime::UNIX_EPOCH + self.to_unix_duration()
     }
 }
 
@@ -159,23 +133,6 @@ impl SystemTimeExt for SystemTime {
 #[cfg(test)]
 mod test {
     use super::*;
-
-    #[test]
-    fn not_happening_works() {
-        assert_eq!(not_happening(), not_happening());
-        assert!(Instant::now() < not_happening());
-    }
-
-    #[test]
-    fn already_happened_works() {
-        assert_eq!(already_happened(), already_happened());
-        assert!(Instant::now() > already_happened());
-    }
-
-    #[test]
-    fn already_happened_ne() {
-        assert_ne!(not_happening(), already_happened())
-    }
 
     #[test]
     fn ntp_64_from_to() {

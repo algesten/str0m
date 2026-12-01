@@ -1,7 +1,10 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use super::budget::IntervalBudget;
 use crate::rtp_::{Bitrate, DataSize};
+use crate::util::TimestampExt;
 
 /// Application Limited Region detector.
 ///
@@ -24,7 +27,7 @@ pub struct AlrDetector {
     /// Current ALR state
     state: AlrState,
     /// Last time we sent bytes
-    last_send_time: Option<Instant>,
+    last_send_time: Option<Timestamp>,
 
     // Configuration matching libWebRTC defaults
     /// Target send rate as fraction of estimate (0.80 = 80%)
@@ -41,11 +44,11 @@ enum AlrState {
     /// Not currently in Application Limited Region
     NotInAlr,
     /// In Application Limited Region since the given instant
-    InAlr(Instant),
+    InAlr(Timestamp),
 }
 
 impl AlrState {
-    fn alr_start_time(&self) -> Option<Instant> {
+    fn alr_start_time(&self) -> Option<Timestamp> {
         match self {
             AlrState::InAlr(start) => Some(*start),
             AlrState::NotInAlr => None,
@@ -74,7 +77,7 @@ impl AlrDetector {
     /// Advance the budget through complete media silence. Keep WebRTC's
     /// packet-driven updates while media is flowing: frequent zero-byte updates
     /// would round away fractional byte credit and change ALR transitions.
-    pub fn handle_timeout(&mut self, now: Instant) {
+    pub fn handle_timeout(&mut self, now: Timestamp) {
         const IDLE_INTERVAL: Duration = Duration::from_millis(500);
         if self
             .last_send_time
@@ -88,7 +91,7 @@ impl AlrDetector {
     ///
     /// Should be called for every media packet sent (excluding padding and probes).
     /// This updates the IntervalBudget and checks for ALR state transitions.
-    pub fn on_bytes_sent(&mut self, bytes: DataSize, now: Instant) {
+    pub fn on_bytes_sent(&mut self, bytes: DataSize, now: Timestamp) {
         // First call - just record time
         let Some(last) = self.last_send_time else {
             self.last_send_time = Some(now);
@@ -141,9 +144,9 @@ impl AlrDetector {
 
     /// Get the time when ALR started, if currently in ALR.
     ///
-    /// Returns `Some(Instant)` if in ALR, `None` otherwise.
+    /// Returns `Some(Timestamp)` if in ALR, `None` otherwise.
     /// Used by ProbeControl to determine if periodic ALR probes should be sent.
-    pub fn alr_start_time(&self) -> Option<Instant> {
+    pub fn alr_start_time(&self) -> Option<Timestamp> {
         self.state.alr_start_time()
     }
 
@@ -157,9 +160,11 @@ impl AlrDetector {
 mod tests {
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn timeout_detects_complete_silence() {
-        let now = Instant::now();
+        let now = T0;
         let mut detector = AlrDetector::new();
         detector.set_estimated_bitrate(Bitrate::mbps(1));
         detector.handle_timeout(now);
@@ -169,7 +174,7 @@ mod tests {
 
     #[test]
     fn frequent_timeouts_preserve_media_budget() {
-        let now = Instant::now();
+        let now = T0;
         let mut with_timeouts = AlrDetector::new();
         let mut packet_driven = AlrDetector::new();
         for detector in [&mut with_timeouts, &mut packet_driven] {
@@ -201,7 +206,7 @@ mod tests {
     #[test]
     fn test_alr_enter_with_low_usage() {
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         // Set estimate to 1 Mbps (target will be 800 kbps)
         alr.set_estimated_bitrate(Bitrate::mbps(1));
@@ -222,7 +227,7 @@ mod tests {
     #[test]
     fn test_alr_exit_with_high_usage() {
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         alr.set_estimated_bitrate(Bitrate::mbps(1));
 
@@ -249,7 +254,7 @@ mod tests {
     #[test]
     fn test_alr_hysteresis() {
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         alr.set_estimated_bitrate(Bitrate::mbps(1));
 
@@ -270,7 +275,7 @@ mod tests {
     #[test]
     fn test_alr_threshold_boundaries() {
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         alr.set_estimated_bitrate(Bitrate::mbps(1));
 
@@ -295,7 +300,7 @@ mod tests {
     #[test]
     fn test_alr_handles_bursts() {
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         alr.set_estimated_bitrate(Bitrate::mbps(1));
 
@@ -322,7 +327,7 @@ mod tests {
     #[test]
     fn test_alr_estimate_change() {
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         // Start with 1 Mbps estimate (target = 800 kbps)
         alr.set_estimated_bitrate(Bitrate::mbps(1));
@@ -355,7 +360,7 @@ mod tests {
         // This test verifies that ALR doesn't incorrectly trigger when sending
         // at the target rate, even with small time advances between packets.
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         // Set estimate to 8.25 Mbps (target will be 6.6 Mbps at 80%)
         let estimate = Bitrate::kbps(8250);
@@ -387,7 +392,7 @@ mod tests {
         // This test verifies that ALR works correctly even when time advances
         // in very small increments (like the test harness's forced 0.2ms advances).
         let mut alr = AlrDetector::new();
-        let now = Instant::now();
+        let now = T0;
 
         // Set estimate to 8.25 Mbps
         let estimate = Bitrate::kbps(8250);

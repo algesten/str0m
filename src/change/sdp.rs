@@ -69,14 +69,14 @@ impl<'a> SdpApi<'a> {
     /// or if `a=group` doesn't match the number of m-lines.
     ///
     /// ```no_run
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
     /// # use str0m::change::{SdpOffer};
     /// // obtain offer from remote peer.
     /// let json_offer: &[u8] = todo!();
     /// let offer: SdpOffer = serde_json::from_slice(json_offer).unwrap();
     ///
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     /// let answer = rtc.sdp_api().accept_offer(offer).unwrap();
     ///
     /// // send json_answer to remote peer.
@@ -165,11 +165,11 @@ impl<'a> SdpApi<'a> {
     /// [`SdpApi::accept_offer()`] before using this pending instance.
     ///
     /// ```no_run
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
     /// # use str0m::media::{MediaKind, Direction};
     /// # use str0m::change::SdpAnswer;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let mut changes = rtc.sdp_api();
     /// let mid = changes.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
@@ -269,9 +269,9 @@ impl<'a> SdpApi<'a> {
     ///
     /// ```
     /// # #[cfg(feature = "openssl")] {
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{Rtc, media::MediaKind, media::Direction};
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let mut changes = rtc.sdp_api();
     /// assert!(!changes.has_changes());
@@ -297,9 +297,9 @@ impl<'a> SdpApi<'a> {
     ///
     /// ```
     /// # #[cfg(feature = "openssl")] {
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{Rtc, media::MediaKind, media::Direction};
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let mut changes = rtc.sdp_api();
     ///
@@ -437,9 +437,9 @@ impl<'a> SdpApi<'a> {
     ///
     /// ```
     /// # #[cfg(feature = "openssl")] {
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let mut changes = rtc.sdp_api();
     ///
@@ -459,9 +459,9 @@ impl<'a> SdpApi<'a> {
     ///
     /// ```
     /// # #[cfg(feature = "openssl")] {
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::{channel::{ChannelConfig, Reliability}, Rtc};
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let mut changes = rtc.sdp_api();
     ///
@@ -532,9 +532,9 @@ impl<'a> SdpApi<'a> {
     ///
     /// ```
     /// # #[cfg(feature = "openssl")] {
-    /// # use std::time::Instant;
+    /// # use jiff::Timestamp;
     /// # use str0m::Rtc;
-    /// let mut rtc = Rtc::new(Instant::now());
+    /// let mut rtc = Rtc::new(Timestamp::now());
     ///
     /// let changes = rtc.sdp_api();
     /// assert!(changes.apply().is_none());
@@ -579,11 +579,11 @@ impl<'a> SdpApi<'a> {
 /// change is as simple as dropping this instance.
 ///
 /// ```no_run
-/// # use std::time::Instant;
+/// # use jiff::Timestamp;
 /// # use str0m::Rtc;
 /// # use str0m::media::{MediaKind, Direction};
 /// # use str0m::change::SdpAnswer;
-/// let mut rtc = Rtc::new(Instant::now());
+/// let mut rtc = Rtc::new(Timestamp::now());
 ///
 /// let mut changes = rtc.sdp_api();
 /// let mid = changes.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
@@ -1885,7 +1885,7 @@ impl Change {
 
 #[cfg(test)]
 mod test {
-    use std::time::Instant;
+    use jiff::Timestamp;
 
     use sdp::RestrictionId;
     use sdp::SimulcastLayer as SdpSimulcastLayer;
@@ -1896,10 +1896,12 @@ mod test {
 
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn reoffer_preserves_media_extensions() {
         crate::init_crypto_default();
-        let now = Instant::now();
+        let now = T0;
         let mut offerer = Rtc::new(now);
         let mut change = offerer.sdp_api();
         let mid = change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
@@ -1930,7 +1932,7 @@ mod test {
     #[test]
     fn conflicting_remote_payloads_do_not_panic() {
         crate::init_crypto_default();
-        let now = Instant::now();
+        let now = T0;
         for direction in [Direction::RecvOnly, Direction::SendOnly] {
             let mut offerer = Rtc::new(now);
             let mut change = offerer.sdp_api();
@@ -1977,7 +1979,7 @@ mod test {
     fn add_media_keeps_tilde_in_msid() {
         crate::init_crypto_default();
 
-        let mut rtc = Rtc::new(Instant::now());
+        let mut rtc = Rtc::new(T0);
         let mut change = rtc.sdp_api();
         change.add_media(
             MediaKind::Audio,
@@ -1997,7 +1999,7 @@ mod test {
     fn offer_uses_actpass() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc = Rtc::new(now);
 
         let mut change = rtc.sdp_api();
@@ -2019,7 +2021,7 @@ mod test {
     fn answer_uses_negotiated_dtls_role() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut offerer = Rtc::new(now);
         let mut answerer = Rtc::new(now);
 
@@ -2068,7 +2070,7 @@ mod test {
     fn test_out_of_order_error() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc1 = Rtc::new(now);
         let mut rtc2 = Rtc::new(now);
 
@@ -2100,7 +2102,7 @@ mod test {
     fn as_new_medias_contiguous_indices_with_non_media_changes() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc = Rtc::new(now);
 
         // Build a Changes vector that interleaves non-media entries with media entries.
@@ -2167,7 +2169,7 @@ mod test {
         crate::init_crypto_default();
         for enabled_audio in [1, 2] {
             let expected_audio = enabled_audio == 1;
-            let now = Instant::now();
+            let now = T0;
             let mut local = Rtc::builder().build(now);
             let mut remote = Rtc::builder().build(now);
             let mut change = local.sdp_api();
@@ -2245,7 +2247,7 @@ mod test {
     fn test_rtp_payload_priority() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc1 = Rtc::builder()
             .clear_codecs()
             .enable_h264(true)
@@ -2293,7 +2295,7 @@ mod test {
     fn non_simulcast_rids() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc1 = Rtc::new(now);
         let mut rtc2 = Rtc::new(now);
 
@@ -2332,7 +2334,7 @@ mod test {
     fn simulcast_ssrc_allocation() {
         crate::init_crypto_default();
 
-        let mut rtc1 = Rtc::new(Instant::now());
+        let mut rtc1 = Rtc::new(T0);
 
         let mut simulcast = Simulcast::new();
 
@@ -2420,7 +2422,7 @@ mod test {
     fn simulcast_attributes() {
         crate::init_crypto_default();
 
-        let mut rtc1 = Rtc::new(Instant::now());
+        let mut rtc1 = Rtc::new(T0);
 
         let mut simulcast = Simulcast::new();
 
@@ -2559,7 +2561,7 @@ mod test {
     fn test_local_max_message_size_advertised() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc = Rtc::new(now);
 
         // Create an offer with a data channel
@@ -2634,7 +2636,7 @@ mod test {
     fn test_remote_max_message_size_applied() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let custom_max_size1 = 98304u32;
         let custom_max_size2 = 131072u32;
         let mut rtc1 = Rtc::builder()
@@ -2706,7 +2708,7 @@ mod test {
         // (which would reject every non-empty outbound message in sctp-proto).
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc1 = Rtc::new(now);
         let mut rtc2 = Rtc::new(now);
 
@@ -2736,7 +2738,7 @@ mod test {
     fn test_remote_max_message_size_too_large_clamps_to_unbounded() {
         crate::init_crypto_default();
 
-        let now = Instant::now();
+        let now = T0;
         let mut rtc1 = Rtc::new(now);
         let mut rtc2 = Rtc::new(now);
 

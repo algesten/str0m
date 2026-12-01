@@ -1,16 +1,18 @@
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::pacer::{QueuePriority, QueueSnapshot};
-use crate::util::not_happening;
 
 use super::RtpPacket;
+use crate::util::TimestampExt;
 
 #[derive(Debug)]
 pub(crate) struct SendQueue {
     queue: VecDeque<RtpPacket>,
     total: TotalQueue,
-    last_emitted: Option<Instant>,
+    last_emitted: Option<Timestamp>,
 }
 
 impl SendQueue {
@@ -25,14 +27,14 @@ impl SendQueue {
     pub fn push(&mut self, mut packet: RtpPacket) {
         // Every incoming packet must be timestamped withe a handle_timeout.
         // This sentinel value indicates it is needed.
-        packet.timestamp = not_happening();
+        packet.timestamp = Timestamp::MAX;
 
         self.queue.push_back(packet);
     }
 
-    pub fn handle_timeout(&mut self, now: Instant) {
+    pub fn handle_timeout(&mut self, now: Timestamp) {
         for pkt in self.queue.iter_mut().rev() {
-            if pkt.timestamp != not_happening() {
+            if pkt.timestamp != Timestamp::MAX {
                 // all enqueued packets are timestamped.
                 break;
             } else {
@@ -47,20 +49,20 @@ impl SendQueue {
         // so checking the tail summarizes the entire queue's state.
         self.queue
             .back()
-            .map(|p| p.timestamp == not_happening())
+            .map(|p| p.timestamp == Timestamp::MAX)
             .unwrap_or_default()
     }
 
     pub fn peek(&mut self) -> Option<&mut RtpPacket> {
         let peeked = self.queue.front_mut()?;
-        if peeked.timestamp == not_happening() {
+        if peeked.timestamp == Timestamp::MAX {
             None
         } else {
             Some(peeked)
         }
     }
 
-    pub fn pop(&mut self, now: Instant) -> Option<RtpPacket> {
+    pub fn pop(&mut self, now: Timestamp) -> Option<RtpPacket> {
         // Don't release packets without a timestamp.
         self.peek()?;
 
@@ -69,9 +71,9 @@ impl SendQueue {
         let packet = self.queue.pop_front().unwrap();
 
         // Must be timestamped
-        assert!(packet.timestamp != not_happening());
+        assert!(packet.timestamp != Timestamp::MAX);
 
-        let queue_time = now - packet.timestamp;
+        let queue_time = now.saturating_duration_since(packet.timestamp);
         self.total.decrease(now, packet.payload.len(), queue_time);
         self.last_emitted = Some(now);
 
@@ -86,7 +88,7 @@ impl SendQueue {
         self.queue.back()
     }
 
-    pub(crate) fn snapshot(&mut self, now: Instant) -> QueueSnapshot {
+    pub(crate) fn snapshot(&mut self, now: Timestamp) -> QueueSnapshot {
         self.total.move_time_forward(now);
 
         QueueSnapshot {
@@ -98,7 +100,7 @@ impl SendQueue {
             first_unsent: self
                 .queue
                 .iter()
-                .find(|p| p.timestamp != not_happening())
+                .find(|p| p.timestamp != Timestamp::MAX)
                 .map(|p| p.timestamp),
             priority: if self.total.unsent_count > 0 {
                 QueuePriority::Media
@@ -153,18 +155,18 @@ struct TotalQueue {
     /// The data size (bytes) of the unsent packets.
     unsent_size: usize,
     // /// When we last added some value to `queue_time`.
-    // last: Option<Instant>,
+    // last: Option<Timestamp>,
     /// The total queue time of all the unsent packets.
     queue_time: Duration,
     // Timestamp of the last added packet.
-    last: Option<Instant>,
+    last: Option<Timestamp>,
 }
 
 impl TotalQueue {
-    fn move_time_forward(&mut self, now: Instant) {
+    fn move_time_forward(&mut self, now: Timestamp) {
         if let Some(last) = self.last {
             assert!(self.unsent_count > 0);
-            let from_last = now - last;
+            let from_last = now.saturating_duration_since(last);
             self.queue_time += from_last * (self.unsent_count as u32);
             self.last = Some(now);
         } else {
@@ -174,14 +176,14 @@ impl TotalQueue {
         }
     }
 
-    fn increase(&mut self, now: Instant, size: usize) {
+    fn increase(&mut self, now: Timestamp, size: usize) {
         self.move_time_forward(now);
         self.unsent_count += 1;
         self.unsent_size += size;
         self.last = Some(now);
     }
 
-    fn decrease(&mut self, now: Instant, size: usize, queue_time: Duration) {
+    fn decrease(&mut self, now: Timestamp, size: usize, queue_time: Duration) {
         self.move_time_forward(now);
 
         self.unsent_count -= 1;
@@ -208,6 +210,8 @@ mod test {
 
     use super::*;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     #[test]
     fn peek_pop_no_timestamp() {
         let mut queue = SendQueue::new();
@@ -218,16 +222,16 @@ mod test {
             header: RtpHeader::default(),
             payload: [].into(),
             vp8_patch: None,
-            timestamp: Instant::now(),
+            timestamp: T0,
             last_sender_info: None,
             nackable: true,
         });
 
         assert!(queue.peek().is_none());
-        assert!(queue.pop(Instant::now()).is_none());
+        assert!(queue.pop(T0).is_none());
         assert!(queue.need_timeout());
 
-        let snapshot_at = Instant::now() + Duration::from_secs(3);
+        let snapshot_at = T0 + Duration::from_secs(3);
         assert_eq!(
             queue.snapshot(snapshot_at),
             QueueSnapshot {
@@ -246,7 +250,7 @@ mod test {
     fn peek_pop_after_timestamp() {
         let mut queue = SendQueue::new();
 
-        let start = Instant::now();
+        let start = T0;
 
         queue.push(RtpPacket {
             seq_no: 0.into(),
@@ -278,13 +282,13 @@ mod test {
             }
         );
 
-        assert!(queue.pop(Instant::now()).is_some());
+        assert!(queue.pop(T0).is_some());
     }
 
     #[test]
     fn untimed_packets_are_contiguous_at_tail() {
         let mut queue = SendQueue::new();
-        let start = Instant::now();
+        let start = T0;
 
         queue.push(RtpPacket {
             seq_no: 0.into(),
@@ -318,7 +322,7 @@ mod test {
         });
 
         assert!(
-            queue.queue.iter().all(|q| q.timestamp == not_happening()),
+            queue.queue.iter().all(|q| q.timestamp == Timestamp::MAX),
             "expect every new packet's timestamp to start with the sentinel value"
         );
         assert!(queue.need_timeout());
@@ -327,7 +331,7 @@ mod test {
         queue.handle_timeout(now);
 
         assert!(
-            queue.queue.iter().all(|q| q.timestamp != not_happening()),
+            queue.queue.iter().all(|q| q.timestamp != Timestamp::MAX),
             "expect handle_timeout to have timestamped every packet"
         );
         assert!(!queue.need_timeout());
@@ -336,7 +340,7 @@ mod test {
     #[test]
     fn total_queue() {
         let mut total_queue = TotalQueue::default();
-        let now = Instant::now();
+        let now = T0;
         total_queue.increase(now, 0);
         total_queue.increase(now, 1);
         total_queue.decrease(now, 1, Duration::ZERO);

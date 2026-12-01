@@ -331,9 +331,10 @@ impl Default for RtpHeader {
 
 #[cfg(test)]
 mod test {
-    use crate::util::already_happened;
     use crate::{io::DATAGRAM_MAX_PACKET_SIZE, rtp_::Extension};
     use std::time::Duration;
+
+    use jiff::Timestamp;
 
     use super::*;
 
@@ -560,7 +561,7 @@ mod test {
         ];
 
         let h1 = RtpHeader::parse(&hb1, &exts).unwrap();
-        let abs1 = already_happened() + Duration::from_micros(63531654);
+        let abs1 = Timestamp::UNIX_EPOCH + Duration::from_micros(63531654);
 
         assert_eq!(
             h1,
@@ -588,7 +589,7 @@ mod test {
         );
 
         let h2 = RtpHeader::parse(&hb2, &exts).unwrap();
-        let abs2 = already_happened() + Duration::from_micros(63631652);
+        let abs2 = Timestamp::UNIX_EPOCH + Duration::from_micros(63631652);
 
         assert_eq!(
             h2,
@@ -616,7 +617,7 @@ mod test {
         );
 
         let h3 = RtpHeader::parse(&hb3, &exts).unwrap();
-        let abs3 = already_happened() + Duration::from_micros(63531654);
+        let abs3 = Timestamp::UNIX_EPOCH + Duration::from_micros(63531654);
 
         assert_eq!(
             h3,
@@ -666,7 +667,7 @@ mod test {
         ];
 
         let h1 = RtpHeader::parse(&hb1, &exts).unwrap();
-        let abs1 = already_happened() + Duration::from_micros(63531654);
+        let abs1 = Timestamp::UNIX_EPOCH + Duration::from_micros(63531654);
 
         assert_eq!(
             h1,
@@ -694,7 +695,7 @@ mod test {
         );
 
         let h2 = RtpHeader::parse(&hb2, &exts).unwrap();
-        let abs2 = already_happened() + Duration::from_micros(63631652);
+        let abs2 = Timestamp::UNIX_EPOCH + Duration::from_micros(63631652);
 
         assert_eq!(
             h2,
@@ -722,7 +723,7 @@ mod test {
         );
 
         let h3 = RtpHeader::parse(&hb3, &exts).unwrap();
-        let abs3 = already_happened() + Duration::from_micros(63531654);
+        let abs3 = Timestamp::UNIX_EPOCH + Duration::from_micros(63531654);
 
         assert_eq!(
             h3,

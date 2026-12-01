@@ -800,6 +800,8 @@ impl Depacketizer for Vp8Depacketizer {
 mod test {
     use super::*;
 
+    const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
+
     #[test]
     fn test_vp8_unmarshal() -> Result<(), PacketError> {
         let mut pck = Vp8Depacketizer::default();
@@ -1299,11 +1301,10 @@ mod test {
     fn assert_every_frame_emitted(frames: impl IntoIterator<Item = Vec<Vec<u8>>>) {
         use crate::packet::{CodecDepacketizer, DepacketizingBuffer, RtpMeta};
         use crate::rtp_::{MediaTime, RtpHeader};
-        use std::time::Instant;
 
         let mut buf =
             DepacketizingBuffer::new(CodecDepacketizer::Vp8(Vp8Depacketizer::default()), 3);
-        let now = Instant::now();
+        let now = T0;
         let mut seq = 0_u64;
 
         for (frame, packets) in frames.into_iter().enumerate() {

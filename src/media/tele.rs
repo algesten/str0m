@@ -1,6 +1,8 @@
 //! Builds outgoing RFC 4733 telephone packets for a complete event.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::packet::duration_from_units;
 
@@ -19,7 +21,7 @@ pub(crate) struct TelephonePackets {
     pt: Pt,
     rid: Option<Rid>,
     tele: TelephoneEvent,
-    wallclock: Instant,
+    wallclock: Timestamp,
     rtp_time: MediaTime,
     ext_vals: ExtensionValues,
     next_update: Duration,
@@ -34,7 +36,7 @@ impl TelephonePackets {
         pt: Pt,
         rid: Option<Rid>,
         tele: TelephoneEvent,
-        wallclock: Instant,
+        wallclock: Timestamp,
         rtp_time: MediaTime,
         ext_vals: ExtensionValues,
     ) -> Self {
@@ -53,7 +55,7 @@ impl TelephonePackets {
         }
     }
 
-    fn packet(&mut self, duration: u64, end: bool, not_before: Instant) -> ToPayload {
+    fn packet(&mut self, duration: u64, end: bool, not_before: Timestamp) -> ToPayload {
         let clock_rate = self.rtp_time.frequency();
         let payload = TelephoneEvent {
             event: self.tele.event,
@@ -132,6 +134,9 @@ fn to_units(duration: Duration, clock_rate: Frequency) -> u64 {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::util::TimestampExt;
+
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
     fn packets(duration: Duration, clock_rate: Frequency) -> Vec<ToPayload> {
         TelephonePackets::new(
@@ -143,7 +148,7 @@ mod test {
                 volume: 10,
                 duration,
             },
-            Instant::now(),
+            T0,
             MediaTime::new(1000, clock_rate),
             ExtensionValues::default(),
         )
@@ -157,7 +162,7 @@ mod test {
         let first = packets[0].not_before.unwrap();
         let offsets: Vec<_> = packets
             .iter()
-            .map(|p| p.not_before.unwrap() - first)
+            .map(|p| p.not_before.unwrap().saturating_duration_since(first))
             .collect();
         assert_eq!(
             offsets,
@@ -179,7 +184,9 @@ mod test {
         let at_boundary: Vec<_> = packets
             .iter()
             .filter(|p| {
-                p.not_before.unwrap() - packets[0].not_before.unwrap()
+                p.not_before
+                    .unwrap()
+                    .saturating_duration_since(packets[0].not_before.unwrap())
                     == Duration::from_millis(1360)
             })
             .collect();

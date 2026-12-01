@@ -7,6 +7,8 @@ use std::panic::UnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
+
 use sctp_proto::{Association, AssociationHandle, DatagramEvent};
 use sctp_proto::{Endpoint, EndpointConfig, Stream, StreamEvent, Transmit};
 use sctp_proto::{Event, Payload, PayloadProtocolIdentifier, ServerConfig};
@@ -14,6 +16,7 @@ use sctp_proto::{Event, Payload, PayloadProtocolIdentifier, ServerConfig};
 use snap::{b64_encode, webrtc_transport_config};
 
 use crate::poll::Wake;
+use crate::util::InstantEpoch;
 
 pub use sctp_proto::Error as ProtoError;
 use sctp_proto::ReliabilityType;
@@ -57,7 +60,7 @@ pub(crate) struct RtcSctp {
     // be sent after Close.
     reset_complete: VecDeque<u16>,
     pushed_back_transmit: Option<VecDeque<Vec<u8>>>,
-    last_now: Instant,
+    last_now: Timestamp,
     client: bool,
     local_max_message_size: u32,
     remote_max_message_size: u32,
@@ -65,6 +68,8 @@ pub(crate) struct RtcSctp {
     snap_init: Option<SctpInitData>,
     /// Bytes that can be buffered across all streams before `available()` is 0.
     max_buffered_amount: usize,
+    /// Converts between `Timestamp` and sctp-proto's `Instant`, set by the first `now`.
+    epoch: Option<InstantEpoch>,
     #[cfg(test)]
     max_payload_size: usize,
 }
@@ -102,7 +107,7 @@ struct StreamEntry {
     /// If we are to close this entry.
     do_close: bool,
     /// Deadline for retrying `open_stream` when it fails.
-    open_deadline: Option<Instant>,
+    open_deadline: Option<Timestamp>,
     /// If the queued outgoing data drops below this threshold, Rtc is to emit an
     /// event to the user.
     buffered_threshold: BufferedThresholdConfig,
@@ -317,13 +322,14 @@ impl RtcSctp {
             reset_pending: HashSet::new(),
             reset_complete: VecDeque::new(),
             pushed_back_transmit: None,
-            last_now: Instant::now(), // placeholder until init()
+            last_now: Timestamp::MIN, // placeholder until init()
             client: false,
             local_max_message_size,
             remote_max_message_size: DEFAULT_REMOTE_MAX_MESSAGE_SIZE,
             snap_enabled: false,
             snap_init: None,
             max_buffered_amount: DEFAULT_MAX_BUFFERED_AMOUNT,
+            epoch: None,
             #[cfg(test)]
             max_payload_size,
         }
@@ -349,7 +355,7 @@ impl RtcSctp {
     pub fn init(
         &mut self,
         client: bool,
-        now: Instant,
+        now: Timestamp,
         sctp_init_data: Option<SctpInitData>,
         remote_max_message_size: Option<u32>,
     ) -> Result<(), SctpError> {
@@ -379,6 +385,7 @@ impl RtcSctp {
                 "New {} association (out-of-band: true)",
                 if client { "local" } else { "server" },
             );
+            let now = self.instant_at(now);
             let (handle, mut assoc) = self
                 .endpoint
                 .connect(now, config, self.fake_addr)
@@ -400,6 +407,7 @@ impl RtcSctp {
             let config = SctpInitData::default().into_client_config(self.local_max_message_size);
 
             debug!("New local association (out-of-band: false)");
+            let now = self.instant_at(now);
             let (handle, mut assoc) = self
                 .endpoint
                 .connect(now, config, self.fake_addr)
@@ -674,11 +682,12 @@ impl RtcSctp {
         entry.buffered_threshold.set(threshold);
     }
 
-    pub fn handle_input(&mut self, now: Instant, data: &[u8]) {
+    pub fn handle_input(&mut self, now: Timestamp, data: &[u8]) {
         trace!("Handle input: {}", data.len());
 
         // TODO, remove Bytes in sctp and just use &[u8].
         let data = data.to_vec().into();
+        let now = self.instant_at(now);
         let r = self.endpoint.handle(now, self.fake_addr, None, None, data);
 
         let Some((handle, event)) = r else {
@@ -708,7 +717,7 @@ impl RtcSctp {
         }
     }
 
-    pub fn handle_timeout(&mut self, now: Instant, wake: &mut Wake) {
+    pub fn handle_timeout(&mut self, now: Timestamp, wake: &mut Wake) {
         if self.state == RtcSctpState::Uninited {
             // Need to call `init()` before any timeouts are accepted.
             wake.no_events();
@@ -717,6 +726,7 @@ impl RtcSctp {
         }
 
         self.last_now = now;
+        let now = self.instant_at(now);
 
         // Remove closed entries.
         self.entries.retain(|e| e.state != StreamEntryState::Closed);
@@ -1149,8 +1159,13 @@ impl RtcSctp {
         }
     }
 
-    pub fn poll_timeout(&mut self) -> Option<Instant> {
-        let assoc_timeout = self.assoc.as_mut().and_then(|a| a.poll_timeout());
+    pub fn poll_timeout(&mut self) -> Option<Timestamp> {
+        let assoc_timeout = self
+            .assoc
+            .as_mut()
+            .and_then(|a| a.poll_timeout())
+            .zip(self.epoch)
+            .map(|(t, epoch)| epoch.to_timestamp(t));
 
         // Wakeup backstop for entries whose open_stream() is being retried.
         //
@@ -1172,6 +1187,12 @@ impl RtcSctp {
         }
     }
 
+    fn instant_at(&mut self, now: Timestamp) -> Instant {
+        self.epoch
+            .get_or_insert_with(|| InstantEpoch::new(now))
+            .to_instant(now)
+    }
+
     pub fn push_back_transmit(&mut self, data: VecDeque<Vec<u8>>) {
         trace!("Push back transmit: {}", data.len());
         assert!(self.pushed_back_transmit.is_none());
@@ -1183,7 +1204,8 @@ impl RtcSctp {
             return Some(t);
         }
 
-        if let Some(t) = self.assoc.as_mut()?.poll_transmit(self.last_now) {
+        let now = self.instant_at(self.last_now);
+        if let Some(t) = self.assoc.as_mut()?.poll_transmit(now) {
             return Some(t);
         }
 
@@ -1405,6 +1427,8 @@ mod tests {
 
     use crate::poll::Readiness;
 
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     fn new_sctp(mtu: usize, max_message_size: u32) -> RtcSctp {
         random::install_default();
         RtcSctp::new(mtu, max_message_size)
@@ -1412,7 +1436,7 @@ mod tests {
 
     #[test]
     fn readiness_uninitialized_sctp_timeout_does_not_wake() {
-        let now = Instant::now();
+        let now = T0;
         let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         let mut readiness = Readiness::idle();
         sctp.handle_timeout(now, &mut readiness.wake());
@@ -1424,7 +1448,7 @@ mod tests {
 
     #[test]
     fn readiness_passive_sctp_timeout_does_not_wake_events() {
-        let now = Instant::now();
+        let now = T0;
         let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         sctp.init(false, now, None, None).unwrap();
         assert!(sctp.assoc.is_none());
@@ -1437,7 +1461,7 @@ mod tests {
 
     #[test]
     fn readiness_sctp_retransmission_keeps_both_signals() {
-        let now = Instant::now();
+        let now = T0;
         let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         sctp.init(true, now, None, None).unwrap();
         while sctp.poll().is_some() {}
@@ -1459,7 +1483,7 @@ mod tests {
 
     #[test]
     fn partial_snap_init_requires_both_chunks() {
-        let now = Instant::now();
+        let now = T0;
         let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         let mut init_data = SctpInitData::new();
 
@@ -1485,7 +1509,7 @@ mod tests {
 
     /// Helper to connect a client and server RtcSctp pair to Established state.
     fn connect_client_server() -> (RtcSctp, RtcSctp) {
-        let now = Instant::now();
+        let now = T0;
         let mut client = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
         let mut server = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
 
@@ -1742,7 +1766,7 @@ mod tests {
         );
 
         // Past the deadline the open gives up and closes.
-        let later = Instant::now() + STREAM_OPEN_TIMEOUT + Duration::from_secs(1);
+        let later = T0 + STREAM_OPEN_TIMEOUT + Duration::from_secs(1);
         let mut readiness = crate::poll::Readiness::armed();
         client.handle_timeout(later, &mut readiness.wake());
         let event = client.do_poll();
@@ -1799,7 +1823,7 @@ mod tests {
 
     #[test]
     fn close_is_reported_before_reset_complete_when_events_are_batched() {
-        let now = Instant::now();
+        let now = T0;
         let (mut client, mut server) = connect_client_server();
         let stream_id = 0;
         let config = ChannelConfig {
@@ -1856,7 +1880,7 @@ mod tests {
     /// stream, instead of sending with stream defaults (ordered, fully reliable).
     #[test]
     fn dcep_receiver_applies_reliability_params() {
-        let now = Instant::now();
+        let now = T0;
         let (mut client, mut server) = connect_client_server();
 
         // Drain `from`, feeding packets to `to` and returning the raw bytes.

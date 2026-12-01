@@ -79,7 +79,7 @@ impl<'a> Bwe<'a> {
     ///
     /// ```
     /// # use str0m::{Rtc, bwe::Bitrate};
-    /// # let mut rtc = Rtc::builder().enable_bwe(Some(Bitrate::kbps(300))).build(std::time::Instant::now());
+    /// # let mut rtc = Rtc::builder().enable_bwe(Some(Bitrate::kbps(300))).build(jiff::Timestamp::now());
     /// // Sustain traffic toward the next layer while probing for the preferred rate.
     /// rtc.bwe().set_bitrate(Bitrate::kbps(800), Bitrate::mbps(3));
     /// ```

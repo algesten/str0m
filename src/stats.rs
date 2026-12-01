@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::Timestamp;
 
 use crate::Bitrate;
 use crate::rtp::SeqNo;
@@ -10,7 +12,7 @@ use crate::rtp_::{Mid, Rid};
 use crate::{io::Protocol, rtp_::MidRid};
 
 pub(crate) struct Stats {
-    last_now: Option<Instant>,
+    last_now: Option<Timestamp>,
     events: VecDeque<StatsEvent>,
     interval: Duration,
 }
@@ -27,11 +29,11 @@ pub(crate) struct StatsSnapshot {
     pub egress: HashMap<MidRid, MediaEgressStats>,
     pub bwe_tx: Option<Bitrate>,
     pub selected_candidate_pair: Option<CandidatePairStats>,
-    timestamp: Instant,
+    timestamp: Timestamp,
 }
 
 impl StatsSnapshot {
-    pub(crate) fn new(timestamp: Instant) -> StatsSnapshot {
+    pub(crate) fn new(timestamp: Timestamp) -> StatsSnapshot {
         StatsSnapshot {
             peer_rx: 0,
             peer_tx: 0,
@@ -72,7 +74,7 @@ pub struct PeerStats {
     /// Total bytes received, only counting media traffic (rtp payload).
     pub bytes_tx: u64,
     /// Timestamp when this event was generated.
-    pub timestamp: Instant,
+    pub timestamp: Timestamp,
     /// The last egress bandwidth estimate from the BWE subsystem, if enabled.
     pub bwe_tx: Option<Bitrate>,
     /// The egress loss over the last second.
@@ -162,7 +164,7 @@ pub struct MediaEgressStats {
     /// `None` if no reports have been received since the last event
     pub loss: Option<f32>,
     /// Timestamp when this event was generated
-    pub timestamp: Instant,
+    pub timestamp: Timestamp,
     /// Stats provided by the remote peer via ReceiverReports
     pub remote: Option<RemoteIngressStats>,
 }
@@ -205,7 +207,7 @@ pub struct MediaIngressStats {
     /// Fraction of packets lost extracted from the last RTCP receiver report.
     pub loss: Option<f32>,
     /// Timestamp when this event was generated.
-    pub timestamp: Instant,
+    pub timestamp: Timestamp,
     /// Stats provided by the remote peer via SenderReports
     pub remote: Option<RemoteEgressStats>,
 }
@@ -266,7 +268,7 @@ pub struct RemoteEgressStats {
 impl Stats {
     /// Create a new stats instance
     ///
-    /// The internal state is market with the current `Instant::now()`.
+    /// The internal state is market with the current `Timestamp::now()`.
     /// This allows us to emit stats right away at the first upcoming timeout
     pub fn new(interval: Duration) -> Stats {
         Stats {
@@ -281,7 +283,7 @@ impl Stats {
     ///
     /// The caller can use this to compute the snapshot only if needed, before calling \
     /// [`Stats::do_handle_timeout`]
-    pub fn wants_timeout(&mut self, now: Instant) -> bool {
+    pub fn wants_timeout(&mut self, now: Timestamp) -> bool {
         let Some(last_now) = self.last_now else {
             // Learn our first ever `now`
             self.last_now = Some(now);
@@ -325,7 +327,7 @@ impl Stats {
     /// Poll for the next time to call [`Stats::wants_timeout`] and [`Stats::do_handle_timeout`].
     ///
     /// NOTE: we only need Option<_> to conform to .soonest() (see caller)
-    pub fn poll_timeout(&self) -> Option<Instant> {
+    pub fn poll_timeout(&self) -> Option<Timestamp> {
         let last_now = self.last_now?;
         Some(last_now + self.interval)
     }
