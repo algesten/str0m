@@ -157,6 +157,7 @@ pub(crate) struct Streams {
     /// hard cap when selecting RTX cache entries for spurious padding.
     mtu_warn: usize,
     pause_threshold: Duration,
+    already_happened: Timestamp,
 }
 
 /// Delay between cleaning up the RxLookup.
@@ -173,19 +174,29 @@ struct RxLookup {
 }
 
 impl Streams {
-    pub(crate) fn new(enable_stats: bool, mtu_warn: usize, pause_threshold: Duration) -> Self {
+    pub(crate) fn new(
+        enable_stats: bool,
+        mtu_warn: usize,
+        pause_threshold: Duration,
+        start: Timestamp,
+    ) -> Self {
+        // Reports are first due one interval after this, which is an hour before `start`.
+        let already_happened = start
+            .checked_sub(Duration::from_secs(3600))
+            .unwrap_or(Timestamp::MIN);
         Self {
             streams_rx: Default::default(),
             rx_lookup: Default::default(),
             last_rx_lookup_cleanup: Timestamp::MIN,
             streams_tx: Default::default(),
-            probe_tx: StreamTx::new_probe(mtu_warn),
+            probe_tx: StreamTx::new_probe(mtu_warn, already_happened),
             probe_media: None,
             default_ssrc_tx: 0.into(), // this will be changed
             mids_to_report: Vec::with_capacity(10),
             enable_stats,
             mtu_warn,
             pause_threshold,
+            already_happened,
         }
     }
 
@@ -307,10 +318,15 @@ impl Streams {
         midrid: MidRid,
         suppress_nack: bool,
     ) -> &mut StreamRx {
-        let stream = self
-            .streams_rx
-            .entry(ssrc)
-            .or_insert_with(|| StreamRx::new(ssrc, midrid, suppress_nack, self.pause_threshold));
+        let stream = self.streams_rx.entry(ssrc).or_insert_with(|| {
+            StreamRx::new(
+                ssrc,
+                midrid,
+                suppress_nack,
+                self.pause_threshold,
+                self.already_happened,
+            )
+        });
 
         if let Some(rtx) = rtx {
             stream.maybe_reset_rtx(rtx);
@@ -334,9 +350,16 @@ impl Streams {
         rtx: Option<Ssrc>,
         midrid: MidRid,
     ) -> &mut StreamTx {
-        self.streams_tx
-            .entry(ssrc)
-            .or_insert_with(|| StreamTx::new(ssrc, rtx, midrid, self.enable_stats, self.mtu_warn))
+        self.streams_tx.entry(ssrc).or_insert_with(|| {
+            StreamTx::new(
+                ssrc,
+                rtx,
+                midrid,
+                self.enable_stats,
+                self.mtu_warn,
+                self.already_happened,
+            )
+        })
     }
 
     pub fn remove_stream_tx(&mut self, ssrc: Ssrc) -> bool {

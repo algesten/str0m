@@ -177,7 +177,7 @@ pub(crate) struct Application {
 }
 
 impl Session {
-    pub fn new(config: &RtcConfig) -> Self {
+    pub fn new(config: &RtcConfig, start: Timestamp) -> Self {
         let mut id = SessionId::new();
         // Max 2^62 - 1: https://bugzilla.mozilla.org/show_bug.cgi?id=861895
         const MAX_ID: u64 = 2_u64.pow(62) - 1;
@@ -198,7 +198,12 @@ impl Session {
         Session {
             id,
             medias: vec![],
-            streams: Streams::new(enable_stats, *config.mtu.end(), config.pause_threshold),
+            streams: Streams::new(
+                enable_stats,
+                *config.mtu.end(),
+                config.pause_threshold,
+                start,
+            ),
             app: None,
             reordering_size_audio: config.reordering_size_audio,
             reordering_size_video: config.reordering_size_video,
@@ -1652,7 +1657,7 @@ mod tests {
     const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
     fn keyed_session() -> Session {
-        let mut session = Session::new(&RtcConfig::default());
+        let mut session = Session::new(&RtcConfig::default(), T0);
         let crypto = crate::crypto::test_default_provider();
         let profile = SrtpProfile::AEAD_AES_128_GCM;
         let mat = KeyingMaterial::new(&vec![0; profile.keying_material_len()]);
@@ -1695,7 +1700,7 @@ mod tests {
 
     #[test]
     fn readiness_valid_rtp_header_keeps_wake_even_without_keys() {
-        let mut session = Session::new(&RtcConfig::default());
+        let mut session = Session::new(&RtcConfig::default(), T0);
         let mut readiness = Readiness::idle();
         // SSRC 0 creates a probe receive stream before the missing-key check.
         let packet = [0x80, 96, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -1707,7 +1712,7 @@ mod tests {
 
     #[test]
     fn readiness_rejected_rtcp_does_not_wake() {
-        for mut session in [Session::new(&RtcConfig::default()), keyed_session()] {
+        for mut session in [Session::new(&RtcConfig::default(), T0), keyed_session()] {
             let before = session.poll_timeout();
             let mut readiness = Readiness::idle();
             session.handle_rtcp_receive(T0, &[0; 32], &mut readiness.wake());
@@ -1785,11 +1790,11 @@ mod tests {
     #[test]
     fn session_mtu_matches_config() {
         let cfg = RtcConfig::default();
-        let s = Session::new(&cfg);
+        let s = Session::new(&cfg, T0);
         assert_eq!(s.mtu(), DATAGRAM_MTU_TARGET);
 
         let cfg = RtcConfig::default().set_mtu(900..=1280);
-        let s = Session::new(&cfg);
+        let s = Session::new(&cfg, T0);
         assert_eq!(s.mtu(), 900);
     }
 

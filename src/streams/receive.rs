@@ -102,6 +102,9 @@ pub struct StreamRx {
     /// Last time we produced regular feedback RR.
     last_receiver_report: Timestamp,
 
+    /// One hour before the `Rtc` start, the initial time of the last receiver report.
+    already_happened: Timestamp,
+
     /// Statistics of incoming data.
     stats: StreamRxStats,
 
@@ -161,6 +164,7 @@ impl StreamRx {
         midrid: MidRid,
         suppress_nack: bool,
         pause_threshold: Duration,
+        already_happened: Timestamp,
     ) -> Self {
         debug!("Create StreamRx for SSRC: {}", ssrc);
 
@@ -182,12 +186,13 @@ impl StreamRx {
             pending_request_keyframe: None,
             pending_request_remb: None,
             fir_seq_no: 0,
-            last_receiver_report: Timestamp::MIN,
+            last_receiver_report: already_happened,
             stats: StreamRxStats::default(),
             check_paused_at: None,
             paused: true,
             need_paused_event: false,
             pause_threshold,
+            already_happened,
         }
     }
 
@@ -946,7 +951,7 @@ impl StreamRx {
         self.last_time = None;
         self.last_clock_rate = None;
         self.sender_info = None;
-        self.last_receiver_report = Timestamp::MIN;
+        self.last_receiver_report = self.already_happened;
         self.fir_seq_no = 0;
         self.pending_request_keyframe = None;
         self.pending_request_remb = None;
@@ -1071,6 +1076,7 @@ mod tests {
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
         let previous_time = 1;
         stream.last_time = Some(MediaTime::new(previous_time, Frequency::NINETY_KHZ));
@@ -1103,6 +1109,7 @@ mod tests {
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
         for (seq, ts) in packets {
             let header = RtpHeader {
@@ -1127,7 +1134,8 @@ mod tests {
 
     #[test]
     fn dlrr_for_local_ssrc_updates_receive_streams() {
-        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let mut streams =
+            crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
         for (ssrc, mid) in [(7, "video"), (8, "audio")] {
             streams.expect_stream_rx(ssrc.into(), None, MidRid(mid.into(), None), false);
         }
@@ -1318,6 +1326,7 @@ mod tests {
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
         let now = T0;
         stream.last_receiver_report = now;
@@ -1427,6 +1436,7 @@ mod tests {
             MidRid("mid".into(), None),
             false,
             Duration::from_millis(1500),
+            Timestamp::MIN,
         );
         stream.maybe_reset_rtx(8.into());
         stream

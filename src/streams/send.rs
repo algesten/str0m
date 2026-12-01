@@ -153,6 +153,9 @@ pub struct StreamTx {
     /// Last time we produced a SR.
     last_sender_report: Timestamp,
 
+    /// One hour before the `Rtc` start, the initial time of the last sender report.
+    already_happened: Timestamp,
+
     /// If we have a pending incoming keyframe request.
     pending_request_keyframe: Option<KeyframeRequestKind>,
 
@@ -360,6 +363,7 @@ impl StreamTx {
         midrid: MidRid,
         enable_stats: bool,
         mtu_warn: usize,
+        already_happened: Timestamp,
     ) -> Self {
         debug!("Create StreamTx for SSRC: {}", ssrc);
 
@@ -383,25 +387,27 @@ impl StreamTx {
             blank_packet: RtpPacket::blank(),
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
             rtx_ratio_cap: DEFAULT_RTX_RATIO_CAP,
-            last_sender_report: Timestamp::MIN,
+            last_sender_report: already_happened,
             pending_request_keyframe: None,
             pending_request_remb: None,
             stats: StreamTxStats::new(enable_stats),
-            rtx_ratio: (0.0, Timestamp::MIN),
+            rtx_ratio: (0.0, already_happened),
             pt_for_padding: None,
             remote_acked_ssrc: false,
             remote_acked_rtx_ssrc: false,
             mtu_warn,
+            already_happened,
         }
     }
 
-    pub(crate) fn new_probe(mtu_warn: usize) -> Self {
+    pub(crate) fn new_probe(mtu_warn: usize, already_happened: Timestamp) -> Self {
         let mut stream = Self::new(
             0.into(),
             None,
             MidRid(crate::media::MID_PROBE, None),
             false,
             mtu_warn,
+            already_happened,
         );
         stream.unpaced = Some(false);
         stream
@@ -1357,7 +1363,7 @@ impl StreamTx {
         // Reset timing related fields
         self.last_used = Timestamp::MIN;
         self.rtp_and_wallclock = None;
-        self.last_sender_report = Timestamp::MIN;
+        self.last_sender_report = self.already_happened;
 
         // Reset blank packet's SSRC
         self.blank_packet.header.ssrc = new_ssrc;
@@ -1369,7 +1375,7 @@ impl StreamTx {
         // Reset all statistics - preserve whether stats tracking is enabled
         let stats_enabled = self.stats.bytes_transmitted.is_some();
         self.stats = StreamTxStats::new(stats_enabled);
-        self.rtx_ratio = (0.0, Timestamp::MIN);
+        self.rtx_ratio = (0.0, self.already_happened);
         self.remote_acked_ssrc = false;
 
         // Clear all buffers
@@ -1411,7 +1417,8 @@ mod test {
 
     #[test]
     fn regular_padding_does_not_search_probe_negotiation() {
-        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let mut streams =
+            crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
         let stream =
             streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
         stream.pt_for_padding = Some(96.into());
@@ -1435,7 +1442,7 @@ mod test {
             if negotiated {
                 exts.set(2, Extension::AbsoluteSendTime);
             }
-            let mut stream = StreamTx::new_probe(1200);
+            let mut stream = StreamTx::new_probe(1200, Timestamp::MIN);
             stream.set_probe_media("aud".into(), 111.into());
             stream.generate_padding(240);
             let mut twcc = 42;
@@ -1472,7 +1479,7 @@ mod test {
                 .pt();
             let exts = ExtensionMap::standard();
             let mut streams =
-                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
             let stream =
                 streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
             stream.set_rtx_cache(100, Duration::from_secs(3), None);
@@ -1551,7 +1558,8 @@ mod test {
         let codecs = CodecConfig::new_with_defaults();
         let pt = codecs.params()[0].pt();
         let exts = ExtensionMap::standard();
-        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let mut streams =
+            crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
         let stream = streams.declare_stream_tx(42.into(), None, MidRid("vid".into(), None));
         let mut buf = vec![];
         let mut now = start;
@@ -1574,7 +1582,7 @@ mod test {
     #[test]
     fn padding_accounting_and_sequence_rollover() {
         let now = T0;
-        let mut sender = StreamTx::new_probe(1200);
+        let mut sender = StreamTx::new_probe(1200, Timestamp::MIN);
         sender.set_probe_media("aud".into(), 111.into());
         sender.seq_no = 65_535.into();
         let codecs = CodecConfig::new_with_defaults();
@@ -1613,7 +1621,7 @@ mod test {
         use crate::streams::Streams;
 
         let now = T0;
-        let mut streams = Streams::new(false, 1200, Duration::from_millis(1500));
+        let mut streams = Streams::new(false, 1200, Duration::from_millis(1500), T0);
         let queue = MidRid(MID_PROBE, None);
         let mut twcc = 0;
         let mut buf = vec![];
@@ -1652,7 +1660,14 @@ mod test {
 
     #[test]
     fn queue_info_is_cached_on_queue_state_update() {
-        let mut stream = StreamTx::new(42.into(), None, MidRid(Mid::from("0"), None), false, 1200);
+        let mut stream = StreamTx::new(
+            42.into(),
+            None,
+            MidRid(Mid::from("0"), None),
+            false,
+            1200,
+            Timestamp::MIN,
+        );
 
         assert!(stream.queue_info().is_none());
 
@@ -1677,7 +1692,14 @@ mod test {
 
     #[test]
     fn sub_average_padding_is_visible_to_the_pacer() {
-        let mut stream = StreamTx::new(42.into(), None, MidRid(Mid::from("0"), None), false, 1200);
+        let mut stream = StreamTx::new(
+            42.into(),
+            None,
+            MidRid(Mid::from("0"), None),
+            false,
+            1200,
+            Timestamp::MIN,
+        );
         stream.padding = 240;
 
         let snapshot = stream
@@ -1690,7 +1712,14 @@ mod test {
 
     #[test]
     fn sender_report_uses_supplied_intervals() {
-        let mut stream = StreamTx::new(42.into(), None, MidRid(Mid::from("0"), None), false, 1200);
+        let mut stream = StreamTx::new(
+            42.into(),
+            None,
+            MidRid(Mid::from("0"), None),
+            false,
+            1200,
+            Timestamp::MIN,
+        );
         let now = T0;
         stream.kind = Some(MediaKind::Audio);
         stream.last_sender_report = now;
@@ -1718,7 +1747,7 @@ mod test {
         let mut results = Vec::new();
         for change_ssrc in [false, true] {
             let mut streams =
-                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500), T0);
             let stream =
                 streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
             stream.set_rtx_cache(100, Duration::from_secs(3), None);
