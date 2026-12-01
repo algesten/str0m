@@ -394,6 +394,8 @@ fn rtc_poll_to_timeout(
                     contents: v.contents.to_vec(),
                 };
                 other_netem.handle_input(NetemInput::Packet(time, packet));
+                // Hand the buffer back, so every test runs with reuse.
+                rtc.rtc.recycle(v);
             }
             Output::Event(v) => {
                 rtc.events.push((rtc.last, v));
@@ -563,8 +565,8 @@ pub fn connect_l_r_with_rtc(rtc1: Rtc, rtc2: Rtc) -> (TestRtc, TestRtc) {
     l.direct_api().start_dtls(true).unwrap();
     r.direct_api().start_dtls(false).unwrap();
 
-    l.direct_api().start_sctp(true);
-    r.direct_api().start_sctp(false);
+    l.direct_api().start_sctp(true).unwrap();
+    r.direct_api().start_sctp(false).unwrap();
 
     loop {
         if l.is_connected() || r.is_connected() {

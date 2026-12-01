@@ -1,9 +1,14 @@
 # Unreleased
 
+  * Correct RTCP RTT rounding and timestamp wraparound #1165
+  * Preserve a rejected SDP application section without starting SCTP #1183
+  * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
   * Align ALR detector defaults with GoogCC #1182
-  * Keep ICE candidates in the video section when an audio-then-video answer rejects audio #1161
+  * Put ICE candidates on the first bundled media section #1187
+  * Expose local ICE candidate preference in `RtcConfig` #1180
+  * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170
 
 # 0.26.0
 

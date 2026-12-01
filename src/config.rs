@@ -1,3 +1,4 @@
+use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,7 +9,7 @@ use crate::crypto::CryptoProvider;
 use crate::crypto::dtls::DtlsVersion;
 use crate::format::CodecConfig;
 use crate::format::Vp9PacketizerMode;
-use crate::ice::IceCreds;
+use crate::ice::{IceCreds, LocalPreference};
 use crate::io::DATAGRAM_MTU_TARGET;
 use crate::io::DATAGRAM_MTU_TARGET_MAX;
 use crate::io::DATAGRAM_MTU_TARGET_MIN;
@@ -36,6 +37,7 @@ pub struct RtcConfig {
     pub(crate) dtls_cert: Option<DtlsCert>,
     pub(crate) fingerprint_verification: bool,
     pub(crate) ice_lite: bool,
+    pub(crate) ice_local_preference: Option<IceLocalPreference>,
     pub(crate) initial_stun_rto: Option<Duration>,
     pub(crate) max_stun_rto: Option<Duration>,
     pub(crate) max_stun_retransmits: Option<usize>,
@@ -149,6 +151,56 @@ impl RtcConfig {
     /// [1]: https://www.rfc-editor.org/rfc/rfc8445#page-13
     pub fn set_ice_lite(mut self, enabled: bool) -> Self {
         self.ice_lite = enabled;
+        self
+    }
+
+    /// Set the policy that calculates local ICE candidate preference.
+    ///
+    /// The policy returns a value in `0..=65535` when a local candidate is added.
+    /// A higher value gives a candidate higher priority among candidates of the
+    /// same type. Candidate type preference takes precedence over this value
+    /// ([RFC 8445 §5.1.2][1]).
+    ///
+    /// ICE uses pair priority to order connectivity checks. It ranks pairs
+    /// first by the lower of their local and remote candidate priorities, then
+    /// by the higher priority, with a final tie-break based on which agent is
+    /// controlling ([RFC 8445 §6.1.2.3][2]). Giving a host candidate on a
+    /// preferred interface a higher local preference raises the priority of
+    /// pairs using that candidate. The remote candidate's priority also
+    /// contributes to where each pair ranks.
+    ///
+    /// Existing candidates keep their priorities when the policy's state changes.
+    ///
+    /// Cloned configs share the same policy instance. By default, the ICE agent
+    /// uses [`default_local_preference`](crate::ice::default_local_preference).
+    ///
+    /// ```
+    /// use std::net::SocketAddr;
+    /// use std::time::Instant;
+    /// use str0m::{Candidate, Rtc};
+    ///
+    /// // This host has sockets bound on two interfaces. Prefer the first.
+    /// let preferred: SocketAddr = "192.0.2.10:5000".parse().unwrap();
+    /// let secondary: SocketAddr = "198.51.100.10:5000".parse().unwrap();
+    ///
+    /// let mut rtc = Rtc::builder()
+    ///     .set_ice_local_preference(move |candidate: &Candidate, _| {
+    ///         if candidate.addr().ip() == preferred.ip() {
+    ///             65535
+    ///         } else {
+    ///             65534
+    ///         }
+    ///     })
+    ///     .build(Instant::now());
+    ///
+    /// rtc.add_local_candidate(Candidate::host(preferred, "udp").unwrap());
+    /// rtc.add_local_candidate(Candidate::host(secondary, "udp").unwrap());
+    /// ```
+    ///
+    /// [1]: https://www.rfc-editor.org/rfc/rfc8445#section-5.1.2
+    /// [2]: https://www.rfc-editor.org/rfc/rfc8445#section-6.1.2.3
+    pub fn set_ice_local_preference(mut self, preference: impl LocalPreference) -> Self {
+        self.ice_local_preference = Some(IceLocalPreference(Arc::new(preference)));
         self
     }
 
@@ -900,6 +952,15 @@ impl RtcConfig {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct IceLocalPreference(pub(crate) Arc<dyn LocalPreference>);
+
+impl fmt::Debug for IceLocalPreference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IceLocalPreference").finish_non_exhaustive()
+    }
+}
+
 impl BweConfig {
     fn new(initial_bitrate: Bitrate) -> Self {
         Self { initial_bitrate }
@@ -914,6 +975,7 @@ impl Default for RtcConfig {
             dtls_cert: None,
             fingerprint_verification: true,
             ice_lite: false,
+            ice_local_preference: None,
             initial_stun_rto: None,
             max_stun_rto: None,
             max_stun_retransmits: None,

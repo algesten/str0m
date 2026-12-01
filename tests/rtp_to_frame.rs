@@ -34,7 +34,12 @@ impl VideoTest {
     fn with_codec(receiver_config: RtcConfig, rtx: bool, codec: Codec) -> Result<Self, RtcError> {
         init_crypto_default();
         let now = Instant::now();
-        let sender_config = Rtc::builder().set_rtp_mode(true).enable_raw_packets(true);
+        // These tests exercise recovery deadlines with no measured RTT. Sender reports
+        // carry the RTT feedback, so schedule them beyond the simulated test window.
+        let sender_config = Rtc::builder()
+            .set_rtp_mode(true)
+            .enable_raw_packets(true)
+            .set_rtcp_report_interval_video(Duration::from_secs(2 * 60 * 60));
         let (mut sender, mut receiver) = connect_l_r_with_rtc(
             sender_config.build(now),
             receiver_config.enable_raw_packets(true).build(now),

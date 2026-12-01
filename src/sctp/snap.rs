@@ -97,9 +97,15 @@ impl SctpInitData {
     /// If you plan to call `start_sctp_with_snap()`, call this method first so
     /// the local INIT is captured in the `SctpInitData` you pass in.
     pub fn local_init_chunk(&mut self) -> Result<Vec<u8>, Error> {
+        super::random::install_default();
+        self.local_init_chunk_with_installed_source()
+    }
+
+    pub(super) fn local_init_chunk_with_installed_source(&mut self) -> Result<Vec<u8>, Error> {
         if let Some(init) = &self.local_init {
             return Ok(init.clone());
         }
+        super::random::check()?;
         let init = generate_snap_token(&self.transport)?.to_vec();
         self.local_init = Some(init.clone());
         Ok(init)

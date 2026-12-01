@@ -312,11 +312,10 @@ mod tests {
     /// reversed byte order, and we must reverse it to match RFC 7748.
     #[test]
     fn interop_with_dalek() {
-        use rand_core::OsRng;
         use x25519_dalek::{EphemeralSecret, PublicKey};
 
         // Generate a key pair with x25519-dalek (reference)
-        let dalek_secret = EphemeralSecret::random_from_rng(&mut OsRng);
+        let dalek_secret = EphemeralSecret::random();
         let dalek_pub = PublicKey::from(&dalek_secret);
 
         // Generate a key pair with wincrypto CNG

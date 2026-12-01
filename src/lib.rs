@@ -933,6 +933,7 @@ pub struct Rtc {
     peer_bytes_rx: u64,
     peer_bytes_tx: u64,
     change_counter: usize,
+    sdp_warned_app_reenable: bool,
     last_timeout_reason: Reason,
     crypto_provider: Arc<crate::crypto::CryptoProvider>,
     fingerprint_verification: bool,
@@ -1255,6 +1256,13 @@ impl Rtc {
             ice.set_ice_lite(config.ice_lite);
         }
 
+        if let Some(preference) = config.ice_local_preference {
+            let policy = preference.0;
+            ice.set_local_preference(move |candidate: &Candidate, same_kind| {
+                policy.calculate(candidate, same_kind)
+            });
+        }
+
         if let Some(initial_stun_rto) = config.initial_stun_rto {
             ice.set_initial_stun_rto(initial_stun_rto);
         }
@@ -1277,6 +1285,9 @@ impl Rtc {
              Either provide a certificate via RtcConfig::set_dtls_cert or use a \
              crypto provider that supports certificate generation.",
             );
+
+        // Before any SCTP draw, so this provider's random source is the one sctp-proto uses.
+        sctp::install_random(crypto_provider.secure_random);
 
         let mut sctp = RtcSctp::new(*mtu.start(), config.sctp_max_message_size);
         if config.snap_enabled {
@@ -1311,6 +1322,7 @@ impl Rtc {
             peer_bytes_rx: 0,
             peer_bytes_tx: 0,
             change_counter: 0,
+            sdp_warned_app_reenable: false,
             last_timeout_reason: Reason::NotHappening,
             crypto_provider,
             fingerprint_verification: config.fingerprint_verification,
@@ -1362,6 +1374,35 @@ impl Rtc {
     /// ```
     pub fn disconnect(&mut self) {
         self.state = RtcState::Closed;
+    }
+
+    /// Hand back the buffer of a sent datagram for reuse.
+    ///
+    /// After sending a [`Transmit`](net::Transmit) from [`Output::Transmit`], pass it here.
+    /// The session keeps up to 32 buffers for later SRTP and SRTCP packets.
+    /// Reusing a buffer avoids an allocation when its capacity is sufficient.
+    ///
+    /// This is optional. A datagram that is never handed back is dropped as usual.
+    /// It changes no output and no timeout.
+    ///
+    /// ```
+    /// # use std::time::Instant;
+    /// # use str0m::{Rtc, Output};
+    /// let mut rtc = Rtc::new(Instant::now());
+    ///
+    /// while let Ok(output) = rtc.poll_output() {
+    ///     match output {
+    ///         Output::Transmit(t) => {
+    ///             // send t.contents on the socket, then
+    ///             rtc.recycle(t);
+    ///         }
+    ///         Output::Timeout(_) => break,
+    ///         Output::Event(_) => {}
+    ///     }
+    /// }
+    /// ```
+    pub fn recycle(&mut self, transmit: net::Transmit) {
+        self.session.recycle(transmit.contents.into());
     }
 
     /// Add a local ICE candidate. Local candidates are socket addresses the `Rtc` instance
@@ -1538,12 +1579,23 @@ impl Rtc {
         Ok(())
     }
 
+    fn check_sctp_random(&self) -> Result<(), RtcError> {
+        if !self.sctp.is_inited() {
+            sctp::check_random()?;
+        }
+        Ok(())
+    }
+
     fn try_init_sctp(
         &mut self,
         client: bool,
         sctp_init_data: Option<SctpInitData>,
         remote_max_message_size: Option<u32>,
     ) -> Result<(), RtcError> {
+        if self.session.app_disabled() {
+            return Ok(());
+        }
+
         // If we got an m=application line, ensure we have negotiated the
         // SCTP association with the other side.
         if self.sctp.is_inited() {
@@ -2338,6 +2390,35 @@ mod test {
         fn is_sync<T: Sync>(_t: T) {}
         is_send(Rtc::new(Instant::now()));
         is_sync(Rtc::new(Instant::now()));
+    }
+
+    #[test]
+    fn ice_local_preference() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let preference = Arc::new(AtomicU32::new(1000));
+        let policy_state = Arc::clone(&preference);
+        let config =
+            Rtc::builder().set_ice_local_preference(move |_: &Candidate, same_kind: usize| {
+                policy_state.load(Ordering::Relaxed) - same_kind as u32
+            });
+        let mut rtc = config.clone().build(Instant::now());
+        let mut other = config.build(Instant::now());
+
+        let a = Candidate::host("1.2.3.4:5000".parse().unwrap(), "udp").unwrap();
+        let b = Candidate::host("1.2.3.5:5000".parse().unwrap(), "udp").unwrap();
+
+        // type preference 126 (host), component 1
+        let prio_a = rtc.add_local_candidate(a).unwrap().prio();
+        assert_eq!(prio_a, (126 << 24) | (1000 << 8) | 255);
+
+        preference.store(2000, Ordering::Relaxed);
+        let prio_b = rtc.add_local_candidate(b.clone()).unwrap().prio();
+        assert_eq!(prio_b, (126 << 24) | (1999 << 8) | 255);
+        assert_eq!(
+            other.add_local_candidate(b).unwrap().prio(),
+            (126 << 24) | (2000 << 8) | 255
+        );
     }
 
     #[test]
