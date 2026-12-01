@@ -207,6 +207,13 @@ where
     ))
 }
 
+/// The candidate extensions (RFC 8839 §5.1 cand-extension) we care about.
+enum CandidateExtension {
+    TcpType(TcpType),
+    Ufrag(String),
+    Other,
+}
+
 /// Parser for candidate, without attribute prefix (a=).
 fn candidate<Input>() -> impl Parser<Input, Output = Candidate>
 where
@@ -269,29 +276,33 @@ where
             string(" rport "),
             port(),
         )),
-        // *(SP cand-extension), where cand-extension = extension-att-name SP extension-att-value.
-        // RFC 8839 §5.1 allows any number of extensions in any order. We pick out the ones
-        // we use (tcptype, ufrag) and ignore the rest (generation, network-id, network-cost,
-        // and any unknown extension).
-        many::<Vec<(String, String)>, _, _>(attempt(
-            (token(' '), not_sp(), token(' '), not_sp()).map(|(_, name, _, value)| (name, value)),
-        ))
-        .and_then(|exts| {
+        // RFC 8839 §5.1 allows any number of extensions in any order.
+        many::<Vec<_>, _, _>(choice((
+            // (" tcptype ", tcptype)
+            (
+                attempt(string(" tcptype ")),
+                not_sp().and_then(|s| {
+                    TcpType::from_str(s.as_str()).map_err(StreamErrorFor::<Input>::message_format)
+                }),
+            )
+                .map(|(_, t)| CandidateExtension::TcpType(t)),
+            // (" ufrag ", ufrag)
+            (attempt(string(" ufrag ")), not_sp()).map(|(_, u)| CandidateExtension::Ufrag(u)),
+            // generation, network-id, network-cost and any unknown extension
+            attempt((token(' '), not_sp(), token(' '), not_sp()))
+                .map(|_| CandidateExtension::Other),
+        )))
+        .map(|exts| {
             let mut tcptype = None;
             let mut ufrag = None;
-            for (name, value) in exts {
-                match name.as_str() {
-                    "tcptype" => {
-                        tcptype = Some(
-                            TcpType::from_str(value.as_str())
-                                .map_err(StreamErrorFor::<Input>::message_format)?,
-                        );
-                    }
-                    "ufrag" => ufrag = Some(value),
-                    _ => {}
+            for ext in exts {
+                match ext {
+                    CandidateExtension::TcpType(t) => tcptype = Some(t),
+                    CandidateExtension::Ufrag(u) => ufrag = Some(u),
+                    CandidateExtension::Other => {}
                 }
             }
-            Ok::<_, StreamErrorFor<Input>>((tcptype, ufrag))
+            (tcptype, ufrag)
         }),
     )
         .map(
