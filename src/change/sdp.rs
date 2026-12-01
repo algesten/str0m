@@ -901,10 +901,7 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
         let mut lines = v
             .iter()
             .map(|m| {
-                // Candidates should only be in the first BUNDLE mid
-                let include_candidates = m.index() == 0;
-
-                let attrs = params.media_attributes(include_candidates);
+                let attrs = params.media_attributes();
 
                 // Already made send stream SSRCs
                 let mut ssrcs = session.streams.ssrcs_tx(m.mid());
@@ -939,6 +936,16 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
 
         if let Some(pending) = params.pending {
             pending.apply_to(&mut lines);
+        }
+
+        // The first enabled m-line is the BUNDLE tag and carries the ICE candidates.
+        if let Some(line) = lines.iter_mut().find(|line| !line.disabled) {
+            let candidates = params
+                .candidates
+                .iter()
+                .cloned()
+                .map(MediaAttribute::Candidate);
+            line.attrs.splice(0..0, candidates);
         }
 
         // Mids go into the session part of the SDP.
@@ -1694,25 +1701,16 @@ impl<'a, 'b> AsSdpParams<'a, 'b> {
         }
     }
 
-    fn media_attributes(&self, include_candidates: bool) -> Vec<MediaAttribute> {
+    fn media_attributes(&self) -> Vec<MediaAttribute> {
         use MediaAttribute::*;
 
-        let mut v = if include_candidates {
-            self.candidates
-                .iter()
-                .map(|c| Candidate(c.clone()))
-                .collect()
-        } else {
-            vec![]
-        };
-
-        v.push(IceUfrag(self.creds.ufrag.clone()));
-        v.push(IcePwd(self.creds.pass.clone()));
-        v.push(IceOptions("trickle".into()));
-        v.push(Fingerprint(self.fingerprint.clone()));
-        v.push(Setup(self.setup));
-
-        v
+        vec![
+            IceUfrag(self.creds.ufrag.clone()),
+            IcePwd(self.creds.pass.clone()),
+            IceOptions("trickle".into()),
+            Fingerprint(self.fingerprint.clone()),
+            Setup(self.setup),
+        ]
     }
 }
 
