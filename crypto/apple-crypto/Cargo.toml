@@ -11,7 +11,7 @@ readme = "README.md"
 rust-version = "1.89.0"
 
 [dependencies]
-str0m-proto = { workspace = true, features = ["dtls"] }
+str0m-proto = { workspace = true, features = ["dtls-dimpl"] }
 dimpl.workspace = true
 time.workspace = true
 

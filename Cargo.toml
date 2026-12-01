@@ -58,6 +58,7 @@ arrayvec = "0.7.6"
 serde = { version = "1.0.152", features = ["derive"] }
 dimpl = { version = "0.9.0", default-features = false }
 drv = { version = "0.4.3" }
+zeroize = "1.9.0"
 time = "0.3.47"
 base64ct = "1"
 
@@ -138,9 +139,6 @@ arrayvec.workspace = true
 serde.workspace = true
 time.workspace = true
 base64ct.workspace = true
-
-# DTLS made for str0m (required dependency)
-dimpl.workspace = true
 
 str0m-proto = { workspace = true, features = ["dtls"] }
 is.workspace = true

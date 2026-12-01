@@ -1741,7 +1741,14 @@ impl Rtc {
         // Poll DTLS output - collect packets, handle events
         let mut just_connected = false;
         loop {
-            match self.dtls.poll_output(&mut self.dtls_buf) {
+            let output = match self.dtls.poll_output(&mut self.dtls_buf) {
+                Ok(output) => output,
+                Err(error) => {
+                    self.disconnect();
+                    return Err(error.into());
+                }
+            };
+            match output {
                 DtlsOutput::Packet(_) => {
                     unreachable!("We don't expect DTLS packets here since we use poll_packet");
                 }
@@ -1753,16 +1760,10 @@ impl Rtc {
                     }
                 }
                 DtlsOutput::KeyingMaterial(km, profile) => {
-                    use config::KeyingMaterial;
-                    let km_bytes = km.as_ref().to_vec();
                     debug!("DTLS set SRTP keying material and profile: {}", profile);
                     let active = self.dtls.is_active().expect("DTLS must be inited by now");
-                    self.session.set_keying_material(
-                        KeyingMaterial::new(&km_bytes),
-                        &self.crypto_provider,
-                        profile,
-                        active,
-                    );
+                    self.session
+                        .set_keying_material(km, &self.crypto_provider, profile, active);
                 }
                 DtlsOutput::PeerCert(der) => {
                     debug!("DTLS verify remote fingerprint");
