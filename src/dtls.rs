@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use crate::crypto::Fingerprint;
 use crate::crypto::Sha256Provider;
-use crate::crypto::dtls::{DtlsCert, DtlsOutput, ProtocolVersion};
+use crate::crypto::dtls::{DtlsCert, DtlsImplError, DtlsOutput, ProtocolVersion};
 use crate::crypto::dtls::{DtlsInstance, DtlsProvider, DtlsVersion};
 use crate::crypto::{CryptoError, DtlsError};
 use crate::io::DatagramSend;
@@ -128,12 +128,12 @@ impl Dtls {
     }
 
     /// Poll for output from the DTLS instance.
-    pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a> {
+    pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> Result<DtlsOutput<'a>, DtlsError> {
         if !self.is_inited() {
-            return DtlsOutput::Timeout(not_happening());
+            return Ok(DtlsOutput::Timeout(not_happening()));
         }
 
-        let next = self.instance.poll_output(buf);
+        let next = self.instance.poll_output(buf).map_err(provider_error)?;
 
         if let DtlsOutput::Packet(packet) = next {
             if packet.len() > self.mtu_warn() {
@@ -142,10 +142,10 @@ impl Dtls {
             self.pending_packets.push_back(packet.to_vec().into());
 
             // Return timeout indicating we want another poll straight away
-            return DtlsOutput::Timeout(already_happened());
+            return Ok(DtlsOutput::Timeout(already_happened()));
         }
 
-        next
+        Ok(next)
     }
 
     pub fn poll_packet(&mut self) -> Option<DatagramSend> {
@@ -159,9 +159,7 @@ impl Dtls {
             return Ok(());
         }
 
-        self.instance
-            .handle_packet(packet)
-            .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
+        self.instance.handle_packet(packet).map_err(provider_error)
     }
 
     /// Send application data over DTLS.
@@ -178,9 +176,10 @@ impl Dtls {
             return Err(make_handshake_pending_err());
         }
 
-        let accepted = self.instance.send_application_data(data).map_err(|e| {
-            DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e)))
-        })?;
+        let accepted = self
+            .instance
+            .send_application_data(data)
+            .map_err(provider_error)?;
 
         if accepted != data.len() {
             return Err(make_handshake_pending_err());
@@ -195,17 +194,17 @@ impl Dtls {
             return Ok(());
         }
 
-        self.instance
-            .handle_timeout(now)
-            .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
+        self.instance.handle_timeout(now).map_err(provider_error)
     }
 
     /// Initiate graceful shutdown by sending a close_notify alert.
     pub fn close(&mut self) -> Result<(), DtlsError> {
-        self.instance
-            .close()
-            .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
+        self.instance.close().map_err(provider_error)
     }
+}
+
+fn provider_error(error: DtlsImplError) -> DtlsError {
+    DtlsError::CryptoError(CryptoError::DtlsImpl(error))
 }
 
 #[cfg(test)]
@@ -252,7 +251,7 @@ mod tests {
             let mut connected = false;
             let mut buf = [0; 2048];
             loop {
-                let timeout = match from.poll_output(&mut buf) {
+                let timeout = match from.poll_output(&mut buf).unwrap() {
                     DtlsOutput::Connected => {
                         connected = true;
                         false
@@ -311,4 +310,142 @@ mod tests {
         let err = client.handle_input(data).unwrap_err();
         assert!(!is_would_block(&err));
     }
+}
+
+#[cfg(test)]
+mod provider_error_tests {
+    use std::error::Error;
+    use std::fmt;
+
+    use super::*;
+
+    #[test]
+    fn provider_errors_keep_their_source() {
+        let mut dtls = refusing_dtls();
+        let errors = [
+            dtls.handle_receive(&[1]).unwrap_err(),
+            dtls.handle_timeout(Instant::now()).unwrap_err(),
+            dtls.handle_input(&[1]).unwrap_err(),
+            dtls.close().unwrap_err(),
+        ];
+        for error in errors {
+            let error = crate::RtcError::from(error);
+            assert!(has_refusal_source(&error), "{error}");
+        }
+    }
+
+    #[test]
+    fn failed_poll_queues_no_packet() {
+        let mut dtls = refusing_dtls();
+        let error = dtls.poll_output(&mut [0; 128]).unwrap_err();
+        assert!(matches!(
+            error,
+            DtlsError::CryptoError(CryptoError::DtlsImpl(
+                DtlsImplError::UnsupportedProviderOutput
+            ))
+        ));
+        assert!(dtls.poll_packet().is_none());
+    }
+
+    fn refusing_dtls() -> Dtls {
+        let cert = DtlsCert {
+            certificate: vec![],
+            private_key: vec![],
+        };
+        let mut dtls = Dtls::new(
+            &cert,
+            &Refusing,
+            &Refusing,
+            Instant::now(),
+            DtlsVersion::Dtls12,
+            1200..=1400,
+        )
+        .unwrap();
+        dtls.set_active(true);
+        dtls
+    }
+
+    fn has_refusal_source(error: &(dyn Error + 'static)) -> bool {
+        let mut next = Some(error);
+        while let Some(e) = next {
+            if e.downcast_ref::<Refusal>().is_some() {
+                return true;
+            }
+            next = e.source();
+        }
+        false
+    }
+
+    /// A provider whose every DTLS operation fails.
+    #[derive(Debug)]
+    struct Refusing;
+
+    impl Sha256Provider for Refusing {
+        fn sha256(&self, _: &[u8]) -> [u8; 32] {
+            [7; 32]
+        }
+    }
+
+    impl DtlsProvider for Refusing {
+        fn generate_certificate(&self) -> Option<DtlsCert> {
+            None
+        }
+
+        fn new_dtls(
+            &self,
+            _: &DtlsCert,
+            _: Instant,
+            _: DtlsVersion,
+            _: Option<usize>,
+        ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
+            Ok(Box::new(Refusing))
+        }
+    }
+
+    impl DtlsInstance for Refusing {
+        fn set_active(&mut self, _: bool) {}
+
+        fn handle_packet(&mut self, _: &[u8]) -> Result<(), DtlsImplError> {
+            Err(refusal())
+        }
+
+        fn poll_output<'a>(&mut self, _: &'a mut [u8]) -> Result<DtlsOutput<'a>, DtlsImplError> {
+            Err(DtlsImplError::UnsupportedProviderOutput)
+        }
+
+        fn handle_timeout(&mut self, _: Instant) -> Result<(), DtlsImplError> {
+            Err(refusal())
+        }
+
+        fn send_application_data(&mut self, _: &[u8]) -> Result<usize, DtlsImplError> {
+            Err(refusal())
+        }
+
+        fn is_active(&self) -> bool {
+            true
+        }
+
+        fn protocol_version(&self) -> Option<ProtocolVersion> {
+            None
+        }
+
+        fn close(&mut self) -> Result<(), DtlsImplError> {
+            Err(refusal())
+        }
+    }
+
+    fn refusal() -> DtlsImplError {
+        DtlsImplError::Other(Box::new(Refusal))
+    }
+
+    #[derive(Debug)]
+    struct Refusal;
+
+    impl fmt::Display for Refusal {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("refused by the test provider")
+        }
+    }
+
+    impl Error for Refusal {}
 }

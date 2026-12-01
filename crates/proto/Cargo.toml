@@ -12,8 +12,11 @@ edition = "2024"
 rust-version = "1.89.0"
 
 [features]
-default = ["dtls"]
-dtls = ["dep:dimpl"]
+default = ["dtls-dimpl"]
+# The DTLS provider contract (`crypto` module), without a DTLS engine.
+dtls = []
+# Conversions from the dimpl DTLS engine's values, for providers built on dimpl.
+dtls-dimpl = ["dtls", "dep:dimpl"]
 openssl = ["dep:openssl"]
 pii = []
 
@@ -21,7 +24,7 @@ pii = []
 _internal_test_exports = []
 
 [dependencies]
-# DTLS made for str0m (optional dependency for types and traits)
+# DTLS engine whose values the `dtls-dimpl` feature converts.
 dimpl = { workspace = true, optional = true }
 
 time.workspace = true

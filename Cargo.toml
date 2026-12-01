@@ -139,9 +139,6 @@ serde.workspace = true
 time.workspace = true
 base64ct.workspace = true
 
-# DTLS made for str0m (required dependency)
-dimpl.workspace = true
-
 str0m-proto = { workspace = true, features = ["dtls"] }
 is.workspace = true
 

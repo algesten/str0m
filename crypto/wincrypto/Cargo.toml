@@ -11,7 +11,7 @@ edition = "2024"
 rust-version = "1.89.0"
 
 [dependencies]
-str0m-proto = { workspace = true, features = ["dtls"] }
+str0m-proto = { workspace = true, features = ["dtls-dimpl"] }
 dimpl.workspace = true
 windows = { version = "0.62", features = [
   "Win32_Security_Cryptography",
