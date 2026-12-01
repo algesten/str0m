@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use jiff::{SignedDuration, Timestamp};
 
 use crate::Candidate;
 use crate::CandidateKind;
@@ -9,7 +11,7 @@ use str0m_proto::Id;
 use str0m_proto::Pii;
 
 // When running ice-lite we need a cutoff when we consider the remote definitely gone.
-const RECENT_BINDING_REQUEST: Duration = Duration::from_secs(15);
+const RECENT_BINDING_REQUEST: SignedDuration = SignedDuration::from_secs(15);
 
 /// A pair of candidates, local and remote, in the ice agent.
 pub struct CandidatePair {
@@ -42,16 +44,16 @@ pub struct CandidatePair {
 
     /// The next time we are to do a binding attempt, cached, since we
     /// potentially recalculate this many times per second otherwise.
-    cached_next_attempt_time: Option<Instant>,
+    cached_next_attempt_time: Option<Timestamp>,
 
     /// Number of remote binding requests we seen for this pair.
     remote_binding_requests: u64,
 
     /// Last remote binding request.
-    remote_binding_request_time: Option<Instant>,
+    remote_binding_request_time: Option<Timestamp>,
 
     /// Last remote binding request carrying USE-CANDIDATE.
-    remote_nomination_time: Option<Instant>,
+    remote_nomination_time: Option<Timestamp>,
 
     /// State of nomination for this candidate pair.
     nomination_state: NominationState,
@@ -110,10 +112,10 @@ pub struct BindingAttempt {
     trans_id: TransId,
 
     /// The time we sent the binding request.
-    request_sent: Instant,
+    request_sent: Timestamp,
 
     /// The time we got a binding response, if ever.
-    respone_recv: Option<Instant>,
+    respone_recv: Option<Timestamp>,
 
     /// Whether the binding attempt is nominated.
     nominated: bool,
@@ -219,29 +221,29 @@ impl CandidatePair {
         self.state
     }
 
-    pub fn increase_remote_binding_requests(&mut self, now: Instant) {
+    pub fn increase_remote_binding_requests(&mut self, now: Timestamp) {
         self.remote_binding_requests += 1;
         self.remote_binding_request_time = Some(now);
         trace!("Recorded binding request: {:?}", self);
     }
 
-    pub fn remote_binding_request_time(&self) -> Option<Instant> {
+    pub fn remote_binding_request_time(&self) -> Option<Timestamp> {
         self.remote_binding_request_time
     }
 
-    pub fn record_remote_nomination(&mut self, now: Instant) {
+    pub fn record_remote_nomination(&mut self, now: Timestamp) {
         self.remote_nomination_time = Some(now);
     }
 
-    pub fn remote_nomination_time(&self) -> Option<Instant> {
+    pub fn remote_nomination_time(&self) -> Option<Timestamp> {
         self.remote_nomination_time
     }
 
-    pub fn is_ice_lite_alive(&self, now: Instant) -> bool {
+    pub fn is_ice_lite_alive(&self, now: Timestamp) -> bool {
         let Some(t) = self.remote_binding_request_time else {
             return true; // No timestamp yet = hasn't had a chance to fail
         };
-        now - t < RECENT_BINDING_REQUEST
+        now.duration_since(t) < RECENT_BINDING_REQUEST
     }
 
     pub fn is_nominated(&self) -> bool {
@@ -288,7 +290,7 @@ impl CandidatePair {
     /// Returns the transaction id to use in the STUN message.
     pub fn new_attempt(
         &mut self,
-        now: Instant,
+        now: Timestamp,
         timing_config: &StunTiming,
         controlling: bool,
     ) -> TransId {
@@ -344,7 +346,7 @@ impl CandidatePair {
     /// ### Panics
     ///
     /// Panics if the trans_id doesn't belong to this pair.
-    pub fn record_binding_response(&mut self, now: Instant, trans_id: TransId, valid_idx: usize) {
+    pub fn record_binding_response(&mut self, now: Timestamp, trans_id: TransId, valid_idx: usize) {
         self.cached_next_attempt_time = None;
 
         self.valid_idx = Some(valid_idx);
@@ -358,7 +360,7 @@ impl CandidatePair {
         attempt.respone_recv = Some(now);
 
         self.responses_received += 1;
-        self.total_round_trip_time += now - attempt.request_sent;
+        self.total_round_trip_time += elapsed(attempt.request_sent, now);
 
         if attempt.nominated && self.nomination_state == NominationState::Attempt {
             self.nomination_state = NominationState::Success;
@@ -405,7 +407,7 @@ impl CandidatePair {
     /// The time of the last binding request attempt.
     ///
     /// `None` means there has been no attempts.
-    fn last_attempt_time(&self) -> Option<Instant> {
+    fn last_attempt_time(&self) -> Option<Timestamp> {
         self.binding_attempts.back().map(|b| b.request_sent)
     }
 
@@ -417,7 +419,7 @@ impl CandidatePair {
         self.binding_attempts
             .iter()
             .rev()
-            .find_map(|b| b.respone_recv.map(|r| r - b.request_sent))
+            .find_map(|b| b.respone_recv.map(|r| elapsed(b.request_sent, r)))
     }
 
     /// Total number of STUN binding responses received on this pair over
@@ -436,7 +438,7 @@ impl CandidatePair {
     /// the time when we started having an outage.
     ///
     /// The returned value is the number of unanswered attempts and the oldest time.
-    fn unanswered(&self) -> Option<(usize, Instant)> {
+    fn unanswered(&self) -> Option<(usize, Timestamp)> {
         self.binding_attempts
             .iter()
             .rev()
@@ -447,21 +449,24 @@ impl CandidatePair {
     }
 
     /// When we should do the next retry.
-    pub fn next_binding_attempt(&mut self, now: Instant, timing_config: &StunTiming) -> Instant {
+    pub fn next_binding_attempt(
+        &mut self,
+        now: Timestamp,
+        timing_config: &StunTiming,
+    ) -> Timestamp {
         if let Some(cached) = self.cached_next_attempt_time {
             return cached;
         }
 
         let next = if matches!(self.nomination_state, NominationState::Nominated) {
             // Cheating a bit to make the nomination "skip the queue".
-            // Must handle underflow gracefully, machine may be running for < 60s.
             now.checked_sub(Duration::from_secs(60)).unwrap_or(now)
         } else if let Some(last) = self.last_attempt_time() {
             // When we have unanswered for longer than STUN_MAX_RTO_MILLIS / 2, start
             // checking more often.
             let unanswered_count = self
                 .unanswered()
-                .filter(|(_, since)| now - *since > timing_config.max_rto() / 2)
+                .filter(|(_, since)| now > *since + timing_config.max_rto() / 2)
                 .map(|(count, _)| count);
 
             let send_count = unanswered_count.unwrap_or(self.binding_attempts.len());
@@ -486,14 +491,14 @@ impl CandidatePair {
     /// Tells if this candidate pair is still possible to use for connectivity.
     ///
     /// Returns `false` if the candidate has failed.
-    pub fn is_still_possible(&self, now: Instant, timing_config: &StunTiming) -> bool {
+    pub fn is_still_possible(&self, now: Timestamp, timing_config: &StunTiming) -> bool {
         // If we've recently received a binding request from the remote peer, the pair
         // is still viable even if our own binding requests aren't getting responses.
         // This handles the case where the remote peer is still sending us requests
         // (indicating connectivity) but may not be responding to our requests due to
         // asymmetric behavior in some browser versions (e.g., Chrome v144+).
         if let Some(t) = self.remote_binding_request_time {
-            if now - t < RECENT_BINDING_REQUEST {
+            if now.duration_since(t) < RECENT_BINDING_REQUEST {
                 return true;
             }
         }
@@ -540,7 +545,7 @@ impl CandidatePair {
     }
 
     #[cfg(test)]
-    pub fn remote_binding_requests(&self) -> (u64, Option<Instant>) {
+    pub fn remote_binding_requests(&self) -> (u64, Option<Timestamp>) {
         (
             self.remote_binding_requests,
             self.remote_binding_request_time,
@@ -601,8 +606,14 @@ impl fmt::Debug for CandidatePair {
     }
 }
 
+fn elapsed(from: Timestamp, to: Timestamp) -> Duration {
+    Duration::try_from(to.duration_since(from)).unwrap_or(Duration::ZERO)
+}
+
 #[cfg(test)]
 mod tests {
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
     use super::*;
 
     #[test]
@@ -611,7 +622,7 @@ mod tests {
 
         let mut pair = CandidatePair::new(0, CandidateKind::Host, 0, CandidateKind::Host, 0);
 
-        let mut now = Instant::now();
+        let mut now = T0;
 
         for _ in 0..20 {
             let id = pair.new_attempt(now, &stun_timing, false);
@@ -628,16 +639,14 @@ mod tests {
             now = pair.next_binding_attempt(now, &stun_timing);
         }
 
-        let duration = now.duration_since(offline_at);
-
-        assert_eq!(duration, stun_timing.timeout())
+        assert_eq!(now, offline_at + stun_timing.timeout())
     }
 
     #[test]
     fn last_successful_rtt_returns_most_recent() {
         let stun_timing = StunTiming::default();
         let mut pair = CandidatePair::new(0, CandidateKind::Host, 0, CandidateKind::Host, 0);
-        let now = Instant::now();
+        let now = T0;
 
         assert_eq!(pair.last_successful_rtt(), None);
         assert_eq!(pair.responses_received(), 0);
