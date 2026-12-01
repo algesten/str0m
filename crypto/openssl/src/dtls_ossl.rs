@@ -100,7 +100,9 @@ enum State<S> {
     Init(Ssl, S),
     Handshaking(MidHandshakeSslStream<S>),
     Established(SslStream<S>),
-    Empty,
+    /// The handshake failed fatally. OpenSSL consumed the stream and nothing can
+    /// revive the session, so this state is terminal.
+    Failed,
 }
 
 impl<S> UnwindSafe for State<S> {}
@@ -146,6 +148,10 @@ where
         matches!(self.state, State::Established(_))
     }
 
+    fn is_failed(&self) -> bool {
+        matches!(self.state, State::Failed)
+    }
+
     fn handshaken(&mut self) -> Result<&mut SslStream<S>, io::Error> {
         let active = self.is_active().expect("set_active must be called");
         let v = self.state.handshaken(active)?;
@@ -163,12 +169,13 @@ where
         self.keying_mat.take()
     }
 
-    fn inner_mut(&mut self) -> &mut S {
+    /// The stream under OpenSSL, or `None` once a failed handshake has dropped it.
+    fn inner_mut(&mut self) -> Option<&mut S> {
         match &mut self.state {
-            State::Init(_, s) => s,
-            State::Handshaking(v) => v.get_mut(),
-            State::Established(v) => v.get_mut(),
-            State::Empty => panic!("inner_mut on empty dtls state"),
+            State::Init(_, s) => Some(s),
+            State::Handshaking(v) => Some(v.get_mut()),
+            State::Established(v) => Some(v.get_mut()),
+            State::Failed => None,
         }
     }
 }
@@ -182,10 +189,14 @@ where
             return Ok(v);
         }
 
-        let taken = mem::replace(self, State::Empty);
+        // OpenSSL takes the stream by value to drive the handshake. `Failed` stands in
+        // for it, so the state is only live again if OpenSSL hands a stream back below.
+        let taken = mem::replace(self, State::Failed);
 
         let result = match taken {
-            State::Empty | State::Established(_) => unreachable!(),
+            State::Failed => return Err(handshake_failed()),
+            // Returned above. Handing the stream on keeps this match total.
+            State::Established(stream) => Ok(stream),
             State::Init(ssl, stream) => {
                 if active {
                     debug!("Connect");
@@ -221,6 +232,10 @@ where
             }),
         }
     }
+}
+
+fn handshake_failed() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, "DTLS handshake failed")
 }
 
 fn export_srtp_keying_material<S>(
@@ -315,8 +330,16 @@ impl OsslDtlsImpl {
         self.tls.is_connected()
     }
 
+    fn is_failed(&self) -> bool {
+        self.tls.is_failed()
+    }
+
     fn handle_receive(&mut self, m: &[u8]) -> Result<Option<Vec<u8>>, CryptoError> {
-        self.tls.inner_mut().set_incoming(m);
+        // After a failed handshake there is no stream to buffer into: drop the datagram.
+        let Some(stream) = self.tls.inner_mut() else {
+            return Err(handshake_failed().into());
+        };
+        stream.set_incoming(m);
 
         // Try to complete handshake
         if self.tls.is_handshaking() {
@@ -350,7 +373,7 @@ impl OsslDtlsImpl {
     }
 
     fn poll_datagram(&mut self) -> Option<Vec<u8>> {
-        let x = self.tls.inner_mut().pop_outgoing();
+        let x = self.tls.inner_mut()?.pop_outgoing();
         if let Some(x) = &x {
             trace!("Poll datagram: {}", x.len());
         }
@@ -631,6 +654,11 @@ impl DtlsInstance for OsslDtlsInstance {
     }
 
     fn send_application_data(&mut self, data: &[u8]) -> Result<usize, DtlsImplError> {
+        // A failed handshake never completes, so queued data could never be sent.
+        if self.inner.is_failed() {
+            return Err(dtls_crypto_error(DtlsCryptoOperation::Encrypt));
+        }
+
         // If handshake not complete, queue for later
         if !self.inner.is_connected() {
             self.queued_app_data.push_back(data.to_vec());
