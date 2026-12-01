@@ -46,12 +46,12 @@ impl InstantEpoch {
     }
 
     pub fn to_timestamp(self, i: Instant) -> Timestamp {
-        let after = i.saturating_duration_since(self.instant);
-        let before = self.instant.saturating_duration_since(i);
-        self.timestamp
-            .checked_add(after)
-            .and_then(|t| t.checked_sub(before))
-            .unwrap_or(Timestamp::MAX)
+        if let Some(after) = i.checked_duration_since(self.instant) {
+            self.timestamp.checked_add(after).unwrap_or(Timestamp::MAX)
+        } else {
+            let before = self.instant.duration_since(i);
+            self.timestamp.checked_sub(before).unwrap_or(Timestamp::MIN)
+        }
     }
 }
 

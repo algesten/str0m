@@ -200,6 +200,9 @@ impl Dtls {
 
     /// Converts a timeout from [`Dtls::poll_output`].
     pub fn to_timestamp(&self, timeout: Instant) -> Timestamp {
+        if timeout <= self.epoch.instant {
+            return Timestamp::MIN;
+        }
         self.epoch.to_timestamp(timeout)
     }
 
