@@ -16,7 +16,8 @@
 //! # Example
 //!
 //! ```
-//! use std::time::{Duration, Instant};
+//! use std::time::Duration;
+//! use jiff::Timestamp;
 //! use str0m_netem::{Netem, NetemConfig, Input, Output, LossModel, RandomLoss, Probability};
 //!
 //! let config = NetemConfig::new()
@@ -28,7 +29,7 @@
 //! let mut netem: Netem<Vec<u8>> = Netem::new(config);
 //!
 //! // Send a packet
-//! let now = Instant::now();
+//! let now = Timestamp::now();
 //! netem.handle_input(Input::Packet(now, vec![1, 2, 3]));
 //!
 //! // Poll for output
@@ -53,9 +54,10 @@ mod loss;
 pub use config::{Bitrate, DataSize, GilbertElliot, Link};
 pub use config::{LossModel, NetemConfig, Probability, RandomLoss};
 
+use jiff::Timestamp;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fastrand::Rng;
 
@@ -75,13 +77,13 @@ pub struct Netem<T> {
     last_delay: Duration,
 
     /// Virtual time when the last packet would finish transmitting (for rate limiting).
-    rate_virtual_time: Option<Instant>,
+    rate_virtual_time: Option<Timestamp>,
 
     /// Counter for reordering (every N packets, one gets reordered).
     reorder_counter: u32,
 
     /// Current time from the last input.
-    current_time: Option<Instant>,
+    current_time: Option<Timestamp>,
 
     /// Number of packets for the current time.
     packet_count: u64,
@@ -90,7 +92,7 @@ pub struct Netem<T> {
     timeout_pending: bool,
 
     /// Send time of the last queued packet (for reordering).
-    last_send_at: Option<Instant>,
+    last_send_at: Option<Timestamp>,
 
     /// Total bytes currently queued (for buffer overflow detection).
     queued_bytes: usize,
@@ -133,7 +135,7 @@ impl<T: Clone + WithLen> Netem<T> {
         }
     }
 
-    fn progress_time(&mut self, now: Instant) {
+    fn progress_time(&mut self, now: Timestamp) {
         if let Some(last_time) = self.current_time {
             if now < last_time {
                 // Time does not go backwards.
@@ -172,15 +174,15 @@ impl<T: Clone + WithLen> Netem<T> {
     ///
     /// This can be used to decide which of multiple Netem instances
     /// should be polled next.
-    pub fn poll_timeout(&self) -> Instant {
+    pub fn poll_timeout(&self) -> Timestamp {
         self.queue
             .peek()
             .map(|Reverse(p)| p.send_at)
-            .unwrap_or_else(not_happening)
+            .unwrap_or(Timestamp::MAX)
     }
 
     /// Process an incoming packet.
-    fn process_packet(&mut self, now: Instant, data: T) {
+    fn process_packet(&mut self, now: Timestamp, data: T) {
         // Check for packet loss
         if self
             .loss_state
@@ -202,7 +204,7 @@ impl<T: Clone + WithLen> Netem<T> {
     }
 
     /// Calculate delay and enqueue a packet.
-    fn enqueue_packet(&mut self, now: Instant, data: T) {
+    fn enqueue_packet(&mut self, now: Timestamp, data: T) {
         // Calculate delay with jitter
         let delay = self.calculate_delay();
 
@@ -368,17 +370,17 @@ impl<T: AsRef<[u8]>> WithLen for T {
 #[derive(Debug)]
 pub enum Input<T> {
     /// A timeout has occurred at the given instant.
-    Timeout(Instant),
+    Timeout(Timestamp),
 
     /// A packet arrived at the given instant with the given data.
-    Packet(Instant, T),
+    Packet(Timestamp, T),
 }
 
 /// Output events from the network emulator.
 #[derive(Debug)]
 pub enum Output<T> {
     /// Request a timeout at the given instant.
-    Timeout(Instant),
+    Timeout(Timestamp),
 
     /// A packet is ready to be sent.
     Packet(T),
@@ -388,17 +390,13 @@ pub enum Output<T> {
 #[derive(Debug)]
 struct QueuedPacket<T> {
     /// When this packet should be sent.
-    send_at: Instant,
+    send_at: Timestamp,
 
     /// The packet data.
     data: T,
 
     /// Ever increasing counter to break ties when send_at is the same.
     packet_index: u64,
-}
-
-fn not_happening() -> Instant {
-    Instant::now() + Duration::from_secs(3600 * 24 * 365 * 10)
 }
 
 impl<T> PartialEq for QueuedPacket<T> {
@@ -427,8 +425,10 @@ impl<T> Ord for QueuedPacket<T> {
 mod tests {
     use super::*;
 
-    fn instant() -> Instant {
-        Instant::now()
+    const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
+    fn instant() -> Timestamp {
+        T0
     }
 
     #[test]
@@ -519,7 +519,7 @@ mod tests {
         match output {
             Some(Output::Timeout(t)) => {
                 // Should be delayed by ~100ms (100 bytes at 1000 bytes/sec)
-                let delay = t - now;
+                let delay = Duration::try_from(t.duration_since(now)).unwrap();
                 assert!(delay >= Duration::from_millis(90));
                 assert!(delay <= Duration::from_millis(110));
             }
@@ -591,7 +591,7 @@ mod tests {
         match output {
             Some(Output::Timeout(t)) => {
                 // Should be delayed by ~100ms (100 bytes at 1000 bytes/sec)
-                let delay = t - now;
+                let delay = Duration::try_from(t.duration_since(now)).unwrap();
                 assert!(
                     delay >= Duration::from_millis(90),
                     "Reordered packet should respect rate limiting, got delay {:?}",

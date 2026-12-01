@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::media::{Direction, MediaKind};
 use str0m::rtp::RawPacket;
@@ -9,12 +10,14 @@ use tracing::info_span;
 mod common;
 use common::{TestRtc, init_crypto_default, init_log, negotiate, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 pub fn no_pre_ice_feedback() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let l_rtc = Rtc::builder().enable_raw_packets(true).build(now);
     let r_rtc = Rtc::builder().enable_raw_packets(true).build(now);
 

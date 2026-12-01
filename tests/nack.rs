@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::{Input as NetemInput, NetemConfig, Output as NetemOutput, Probability, RandomLoss};
 use str0m::format::Codec;
@@ -11,6 +12,8 @@ use str0m::{Event, Input, Output, Reason, Rtc, RtcError};
 
 mod common;
 use common::{connect_l_r, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 #[test]
 fn nack_receive_retransmits_without_another_timeout() -> Result<(), RtcError> {
@@ -311,7 +314,7 @@ pub fn nack_delay() -> Result<(), RtcError> {
 
     let mut counts: Vec<u64> = vec![0, 1, 2, 4, 3, 5, 6, 7, 8, 9, 10];
 
-    let mut dropped = (Instant::now(), 0.into());
+    let mut dropped = (T0, 0.into());
 
     loop {
         if l.start + l.duration() > write_at {
@@ -362,7 +365,7 @@ pub fn nack_delay() -> Result<(), RtcError> {
                     .iter()
                     .any(|r| SeqNo::from(r.pid as u64) == dropped.1)
                 {
-                    Some(*t - dropped.0)
+                    Some(t.duration_since(dropped.0).unsigned_abs())
                 } else {
                     None
                 }
@@ -393,7 +396,7 @@ pub fn nack_delay() -> Result<(), RtcError> {
                     .iter()
                     .any(|r| SeqNo::from(r.pid as u64) == dropped.1)
                 {
-                    Some(*t - dropped.0)
+                    Some(t.duration_since(dropped.0).unsigned_abs())
                 } else {
                     None
                 }
@@ -419,7 +422,7 @@ pub fn nack_retries_follow_measured_rtt_in_both_receive_modes() -> Result<(), Rt
     init_crypto_default();
 
     for rtp_mode in [true, false] {
-        let now = Instant::now();
+        let now = T0;
         let rtc = |rtp_mode| {
             Rtc::builder()
                 .set_rtp_mode(rtp_mode)
@@ -507,10 +510,10 @@ pub fn nack_retries_follow_measured_rtt_in_both_receive_modes() -> Result<(), Rt
             })
             .collect::<Vec<_>>();
         assert_eq!(nacks.len(), 5);
-        assert!(nacks[0] - gap_detected <= Duration::from_millis(33));
+        assert!(nacks[0] <= gap_detected + Duration::from_millis(33));
         assert!(
             nacks.windows(2).all(|pair| {
-                let spacing = pair[1] - pair[0];
+                let spacing = pair[1].duration_since(pair[0]).unsigned_abs();
                 (Duration::from_millis(200)..=Duration::from_millis(250)).contains(&spacing)
             }),
             "retries must follow the measured RTT, not the default or the poll interval: {nacks:?}"
@@ -712,7 +715,7 @@ pub fn rtx_recovery_does_not_change_primary_jitter() -> Result<(), RtcError> {
             );
         }
         let now = l.last;
-        let time = ((now - start).as_micros() * 90_000 / 1_000_000) as u32;
+        let time = (now.duration_since(start).as_micros() * 90_000 / 1_000_000) as u32;
         l.direct_api().stream_tx(&ssrc).unwrap().write_rtp(
             RtpWrite::new(
                 pt,

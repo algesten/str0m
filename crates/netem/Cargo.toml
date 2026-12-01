@@ -14,3 +14,4 @@ rust-version = "1.89.0"
 [dependencies]
 fastrand.workspace = true
 str0m-proto.workspace = true
+jiff.workspace = true

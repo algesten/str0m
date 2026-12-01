@@ -1,15 +1,17 @@
+use jiff::Timestamp;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use str0m::Rtc;
 use str0m::crypto::{CryptoError, CryptoProvider, SecureRandom, from_feature_flags};
 use str0m::media::{Direction, MediaKind};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 // The process-wide source is shared by both peers and isolated in this test binary.
 #[test]
 fn sdp_entropy_error_does_not_apply_media_changes() {
-    let now = Instant::now();
+    let now = T0;
     let mut caller = Rtc::builder()
         .set_crypto_provider(Arc::new(CryptoProvider {
             secure_random: Some(&CONTROLLED_RANDOM),

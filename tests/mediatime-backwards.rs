@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::format::Codec;
 use str0m::media::{Direction, MediaKind, MediaTime};
@@ -10,6 +11,8 @@ use tracing::info;
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 pub fn mediatime_backwards() -> Result<(), RtcError> {
     init_log();
@@ -19,9 +22,7 @@ pub fn mediatime_backwards() -> Result<(), RtcError> {
     let mut r = TestRtc::new(Peer::Right);
 
     // Enable raw packets to trace the RTP headers
-    r.rtc = str0m::Rtc::builder()
-        .enable_raw_packets(true)
-        .build(Instant::now());
+    r.rtc = str0m::Rtc::builder().enable_raw_packets(true).build(T0);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
     r.add_host_candidate((Ipv4Addr::new(2, 2, 2, 2), 2000).into());

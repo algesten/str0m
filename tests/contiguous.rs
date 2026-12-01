@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use str0m::Rtc;
 use str0m::format::Codec;
 use str0m::media::{Direction, MediaData, MediaKind};
@@ -9,6 +10,8 @@ use tracing::info_span;
 
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 #[test]
 pub fn contiguous_all_the_way() -> Result<(), RtcError> {
@@ -146,9 +149,7 @@ impl Server {
 
         // We need to lower the default reordering buffer size, or we won't make it
         // past the dropped packet.
-        let rtc_r = Rtc::builder()
-            .set_reordering_size_video(5)
-            .build(Instant::now());
+        let rtc_r = Rtc::builder().set_reordering_size_video(5).build(T0);
 
         let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
 
@@ -196,7 +197,7 @@ impl Server {
             }
 
             // Keep RTC time progressed to be "in sync" with the test data.
-            while (l.last - max) < relative {
+            while l.last < max + relative {
                 progress(&mut l, &mut r)?;
             }
 

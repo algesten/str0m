@@ -1,6 +1,6 @@
 //! Keep named Writer handles compatible with non-lexical Rtc borrows.
 
-use std::time::Instant;
+use jiff::Timestamp;
 
 use str0m::media::{KeyframeRequestKind, MediaKind};
 use str0m::{Input, Output, Rtc, RtcError};
@@ -8,10 +8,12 @@ use str0m::{Input, Output, Rtc, RtcError};
 mod common;
 use common::init_crypto_default;
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 fn named_writer_releases_rtc_after_keyframe_request() -> Result<(), RtcError> {
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = Rtc::new(now);
     let mid = "video".into();
     rtc.direct_api().declare_media(mid, MediaKind::Video);

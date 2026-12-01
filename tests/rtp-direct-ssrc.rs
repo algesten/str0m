@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::{NetemConfig, Probability, RandomLoss};
 use str0m::format::Codec;
@@ -336,7 +337,7 @@ fn vp8_patch() -> Vp8Patch {
 }
 
 fn rtx_payload_for_seq<'a>(
-    events: &'a [(Instant, Event)],
+    events: &'a [(Timestamp, Event)],
     rtx_pt: Pt,
     original_seq_bytes: &[u8; 2],
 ) -> Option<&'a [u8]> {

@@ -1,6 +1,7 @@
 #[macro_use]
 extern crate tracing;
 
+use jiff::Timestamp;
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
@@ -9,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rouille::Server;
 use rouille::{Request, Response};
@@ -86,7 +87,7 @@ fn web_request(request: &Request, addr: SocketAddr, tx: SyncSender<Rtc>) -> Resp
         // Uncomment this to see statistics
         // .set_stats_interval(Some(Duration::from_secs(1)))
         // .set_ice_lite(true)
-        .build(Instant::now());
+        .build(Timestamp::now());
 
     // Add the shared UDP socket as a host candidate
     let candidate = Candidate::host(addr, "udp").expect("a host candidate");
@@ -129,7 +130,7 @@ fn run(socket: UdpSocket, rx: Receiver<Rtc>) -> Result<(), RtcError> {
         }
 
         // Poll clients until they return timeout
-        let mut timeout = Instant::now() + Duration::from_millis(100);
+        let mut timeout = Timestamp::now() + Duration::from_millis(100);
         for client in clients.iter_mut() {
             let t = poll_until_timeout(client, &mut to_propagate, &socket);
             timeout = timeout.min(t);
@@ -142,7 +143,9 @@ fn run(socket: UdpSocket, rx: Receiver<Rtc>) -> Result<(), RtcError> {
         }
 
         // The read timeout is not allowed to be 0. In case it is 0, we set 1 millisecond.
-        let duration = (timeout - Instant::now()).max(Duration::from_millis(1));
+        let duration = timeout.duration_since(Timestamp::now());
+        let duration = Duration::try_from(duration).unwrap_or_default();
+        let duration = duration.max(Duration::from_millis(1));
 
         socket
             .set_read_timeout(Some(duration))
@@ -162,7 +165,7 @@ fn run(socket: UdpSocket, rx: Receiver<Rtc>) -> Result<(), RtcError> {
         }
 
         // Drive time forward in all clients.
-        let now = Instant::now();
+        let now = Timestamp::now();
         for client in &mut clients {
             client.handle_input(Input::Timeout(now));
         }
@@ -185,11 +188,11 @@ fn poll_until_timeout(
     client: &mut Client,
     queue: &mut VecDeque<Propagated>,
     socket: &UdpSocket,
-) -> Instant {
+) -> Timestamp {
     loop {
         if !client.rtc.is_alive() {
             // This client will be cleaned up in the next run of the main loop.
-            return Instant::now();
+            return Timestamp::now();
         }
 
         let propagated = client.poll_output(socket);
@@ -245,7 +248,7 @@ fn read_socket_input<'a>(socket: &UdpSocket, buf: &'a mut Vec<u8>) -> Option<Inp
             };
 
             Some(Input::Receive(
-                Instant::now(),
+                Timestamp::now(),
                 Receive {
                     proto: Protocol::Udp,
                     source,
@@ -295,7 +298,7 @@ struct TrackIn {
 #[derive(Debug)]
 struct TrackInEntry {
     id: Arc<TrackIn>,
-    last_keyframe_request: Option<Instant>,
+    last_keyframe_request: Option<Timestamp>,
 }
 
 #[derive(Debug)]
@@ -463,7 +466,7 @@ impl Client {
 
         if track_entry
             .last_keyframe_request
-            .map(|t| t.elapsed() < Duration::from_secs(1))
+            .map(|t| Timestamp::now() < t + Duration::from_secs(1))
             .unwrap_or(false)
         {
             return;
@@ -471,7 +474,7 @@ impl Client {
 
         _ = writer.request_keyframe(rid, kind);
 
-        track_entry.last_keyframe_request = Some(Instant::now());
+        track_entry.last_keyframe_request = Some(Timestamp::now());
     }
 
     fn handle_incoming_keyframe_req(&self, mut req: KeyframeRequest) -> Propagated {
@@ -692,7 +695,7 @@ enum Propagated {
     Noop,
 
     /// Poll client has reached timeout.
-    Timeout(Instant),
+    Timeout(Timestamp),
 
     /// A new incoming track opened.
     TrackOpen(ClientId, Weak<TrackIn>),

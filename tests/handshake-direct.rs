@@ -1,9 +1,10 @@
-﻿use std::net::{Ipv4Addr, SocketAddr};
+use jiff::{SignedDuration, Timestamp};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::config::{DtlsVersion, Fingerprint};
@@ -108,7 +109,7 @@ fn run_direct_handshake(
     init_log();
     init_crypto_default();
 
-    let test_start = Instant::now();
+    let test_start = Timestamp::now();
 
     let client_crypto_name =
         std::env::var("L_CRYPTO").unwrap_or_else(|_| default_crypto_name().into());
@@ -193,7 +194,7 @@ fn run_direct_handshake(
                             dtls_fingerprint,
                             sctp_init,
                         }) => {
-                            timing.got_offer = Some(Instant::now());
+                            timing.got_offer = Some(Timestamp::now());
                             (ice_ufrag, ice_pwd, dtls_fingerprint, sctp_init)
                         }
                         Ok(_) => panic!("Server expected Credentials, got something else"),
@@ -213,7 +214,7 @@ fn run_direct_handshake(
                     snap.map(|(_, d)| d),
                     remote_sctp_init,
                 )?;
-                timing.sent_answer = Some(Instant::now());
+                timing.sent_answer = Some(Timestamp::now());
 
                 // Run the event loop with message exchange
                 run_rtc_loop_with_exchange(
@@ -278,7 +279,7 @@ fn run_direct_handshake(
                         sctp_init: local_sctp_init,
                     })
                     .expect("Failed to send client credentials");
-                timing.sent_offer = Some(Instant::now());
+                timing.sent_offer = Some(Timestamp::now());
 
                 // Configure with remote credentials (is_client = true)
                 configure_rtc(
@@ -293,7 +294,7 @@ fn run_direct_handshake(
                     snap.map(|(_, d)| d),
                     remote_sctp_init,
                 )?;
-                timing.got_answer = Some(Instant::now());
+                timing.got_answer = Some(Timestamp::now());
 
                 // Run the event loop with message exchange
                 run_rtc_loop_with_exchange(
@@ -340,7 +341,7 @@ fn run_direct_handshake(
     let server_timing = server_result.expect("Server returned error");
     let client_timing = client_result.expect("Client returned error");
 
-    let total_time = test_start.elapsed();
+    let total_time = Timestamp::now().duration_since(test_start);
     let variant = if use_snap { "SNAP" } else { "standard" };
 
     client_timing.print(&format!("CLIENT ({})", variant));
@@ -431,8 +432,8 @@ fn init_rtc(
     if let Some(crypto) = peer.crypto_provider() {
         rtc_config = rtc_config.set_crypto_provider(crypto);
     }
-    let mut rtc = rtc_config.build(Instant::now());
-    timing.rtc_built = Some(Instant::now());
+    let mut rtc = rtc_config.build(Timestamp::now());
+    timing.rtc_built = Some(Timestamp::now());
 
     let fingerprint = rtc.direct_api().local_dtls_fingerprint().to_string();
 
@@ -502,7 +503,7 @@ fn configure_rtc(
         });
     }
 
-    rtc.handle_input(Input::Timeout(Instant::now()))?;
+    rtc.handle_input(Input::Timeout(Timestamp::now()))?;
 
     Ok(())
 }
@@ -532,24 +533,24 @@ enum Message {
 /// Timing report for major events
 #[derive(Debug, Default)]
 struct TimingReport {
-    start: Option<Instant>,
-    rtc_built: Option<Instant>,
-    sent_offer: Option<Instant>,
-    got_offer: Option<Instant>,
-    sent_answer: Option<Instant>,
-    got_answer: Option<Instant>,
-    ice_checking: Option<Instant>,
-    ice_completed: Option<Instant>,
-    channel_open: Option<Instant>,
-    sent_data: Option<Instant>,
-    received_data: Option<Instant>,
+    start: Option<Timestamp>,
+    rtc_built: Option<Timestamp>,
+    sent_offer: Option<Timestamp>,
+    got_offer: Option<Timestamp>,
+    sent_answer: Option<Timestamp>,
+    got_answer: Option<Timestamp>,
+    ice_checking: Option<Timestamp>,
+    ice_completed: Option<Timestamp>,
+    channel_open: Option<Timestamp>,
+    sent_data: Option<Timestamp>,
+    received_data: Option<Timestamp>,
     dtls_protocol_version: Option<ProtocolVersion>,
 }
 
 impl TimingReport {
     fn new() -> Self {
         Self {
-            start: Some(Instant::now()),
+            start: Some(Timestamp::now()),
             ..Default::default()
         }
     }
@@ -560,61 +561,61 @@ impl TimingReport {
         if let Some(t) = self.rtc_built {
             println!(
                 "  Rtc built:       {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.sent_offer {
             println!(
                 "  Sent offer:      {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.got_offer {
             println!(
                 "  Got offer:       {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.sent_answer {
             println!(
                 "  Sent answer:     {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.got_answer {
             println!(
                 "  Got answer:      {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.ice_checking {
             println!(
                 "  ICE Checking:    {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.ice_completed {
             println!(
                 "  ICE Completed:   {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.channel_open {
             println!(
                 "  Channel Open:    {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.sent_data {
             println!(
                 "  Sent data:       {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
         if let Some(t) = self.received_data {
             println!(
                 "  Received data:   {:>8.3}ms",
-                (t - start).as_secs_f64() * 1000.0
+                t.duration_since(start).as_secs_f64() * 1000.0
             );
         }
     }
@@ -653,7 +654,7 @@ fn run_rtc_loop_with_exchange(
             break;
         }
 
-        if timing.start.unwrap().elapsed() > Duration::from_secs(10) {
+        if Timestamp::now().duration_since(timing.start.unwrap()) > SignedDuration::from_secs(10) {
             println!("[{}] Overall timeout reached", role);
             break;
         }
@@ -696,8 +697,8 @@ fn run_rtc_loop_with_exchange(
             }
         };
 
-        let now = Instant::now();
-        let wait = timeout.saturating_duration_since(now);
+        let now = Timestamp::now();
+        let wait = Duration::try_from(timeout.duration_since(now)).unwrap_or_default();
         println!("[{}] poll_output returned timeout in {:?}", role, wait);
 
         match io.incoming.recv_timeout(wait) {
@@ -722,7 +723,7 @@ fn run_rtc_loop_with_exchange(
                     contents: contents.as_slice().try_into()?,
                 };
                 io.span
-                    .in_scope(|| rtc.handle_input(Input::Receive(Instant::now(), receive)))?;
+                    .in_scope(|| rtc.handle_input(Input::Receive(Timestamp::now(), receive)))?;
             }
             Ok(Message::Exit) => {
                 println!("[{}] Received Exit signal", role);
@@ -734,7 +735,7 @@ fn run_rtc_loop_with_exchange(
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 println!("[{}] Timeout fired, calling handle_input(Timeout)", role);
                 io.span
-                    .in_scope(|| rtc.handle_input(Input::Timeout(Instant::now())))?;
+                    .in_scope(|| rtc.handle_input(Input::Timeout(Timestamp::now())))?;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 println!("[{}] Channel disconnected", role);
@@ -758,10 +759,10 @@ fn handle_event(
     match event {
         Event::IceConnectionStateChange(ice_state) => match ice_state {
             IceConnectionState::Checking if timing.ice_checking.is_none() => {
-                timing.ice_checking = Some(Instant::now());
+                timing.ice_checking = Some(Timestamp::now());
             }
             IceConnectionState::Completed => {
-                timing.ice_completed = Some(Instant::now());
+                timing.ice_completed = Some(Timestamp::now());
             }
             _ => {}
         },
@@ -772,7 +773,7 @@ fn handle_event(
                 cid,
                 label
             );
-            timing.channel_open = Some(Instant::now());
+            timing.channel_open = Some(Timestamp::now());
             *channel_id = Some(*cid);
             *state = DataExchangeState::ChannelOpen;
 
@@ -781,7 +782,7 @@ fn handle_event(
                 if let Some(mut chan) = rtc.channel(*cid) {
                     chan.write(true, b"sixseven").expect("Failed to write");
                     println!("[CLIENT] Sent 'sixseven'");
-                    timing.sent_data = Some(Instant::now());
+                    timing.sent_data = Some(Timestamp::now());
                     *state = DataExchangeState::SentMessage;
                 }
             }
@@ -796,17 +797,17 @@ fn handle_event(
             if is_client {
                 if msg == "sevenofnine" {
                     println!("[CLIENT] Got reply 'sevenofnine' - sending Exit and completing");
-                    timing.received_data = Some(Instant::now());
+                    timing.received_data = Some(Timestamp::now());
                     let _ = outgoing.send(Message::Exit);
                     *state = DataExchangeState::Complete;
                 }
             } else if msg == "sixseven" {
-                timing.received_data = Some(Instant::now());
+                timing.received_data = Some(Timestamp::now());
                 let cid = data.id;
                 if let Some(mut chan) = rtc.channel(cid) {
                     chan.write(true, b"sevenofnine").expect("Failed to write");
                     println!("[SERVER] Sent reply 'sevenofnine'");
-                    timing.sent_data = Some(Instant::now());
+                    timing.sent_data = Some(Timestamp::now());
                     *state = DataExchangeState::SentMessage;
                 }
             }

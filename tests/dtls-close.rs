@@ -8,8 +8,8 @@
     feature = "apple-crypto",
 ))]
 
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::Instant;
 
 use str0m::media::MediaKind;
 use str0m::rtp::rtcp::Rtcp;
@@ -20,6 +20,8 @@ use tracing::info_span;
 mod common;
 use common::{TestRtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 fn direct_pair() -> (TestRtc, TestRtc) {
     direct_pair_with_config(|c| c)
 }
@@ -28,7 +30,7 @@ fn direct_pair_with_config(configure: impl Fn(RtcConfig) -> RtcConfig) -> (TestR
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(info_span!("L"), configure(Rtc::builder()).build(now));
     let mut r = TestRtc::new_with_rtc(info_span!("R"), configure(Rtc::builder()).build(now));
 

@@ -1,7 +1,8 @@
 //! Tests for ICE candidate handling and configuration.
 
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::RtcConfig;
 use str0m::RtcError;
@@ -10,6 +11,8 @@ use tracing::info_span;
 
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Test connection with only host candidates.
 #[test]
@@ -217,7 +220,7 @@ fn ice_custom_credentials() -> Result<(), RtcError> {
 
     let rtc = RtcConfig::new()
         .set_local_ice_credentials(custom_creds.clone())
-        .build(Instant::now());
+        .build(T0);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
     let mut r = TestRtc::new(Peer::Right);
@@ -279,7 +282,7 @@ fn ice_stun_timeout_initial_rto() -> Result<(), RtcError> {
     let custom_rto = Duration::from_millis(50);
     let mut config = RtcConfig::new();
     config.set_initial_stun_rto(custom_rto);
-    let start = Instant::now();
+    let start = T0;
     let rtc = config.build(start);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
@@ -304,7 +307,7 @@ fn ice_stun_timeout_initial_rto() -> Result<(), RtcError> {
         .in_scope(|| l.rtc.sdp_api().accept_answer(pending, answer))?;
 
     // Track transmit times from L only (don't deliver to R, so L will retransmit)
-    let mut transmit_times: Vec<Instant> = Vec::new();
+    let mut transmit_times: Vec<Timestamp> = Vec::new();
 
     // Progress L only, capture STUN transmit times
     for _ in 0..30 {
@@ -336,7 +339,9 @@ fn ice_stun_timeout_initial_rto() -> Result<(), RtcError> {
     );
 
     // Check the interval between first and second transmit matches initial RTO
-    let first_interval = transmit_times[1].duration_since(transmit_times[0]);
+    let first_interval = transmit_times[1]
+        .duration_since(transmit_times[0])
+        .unsigned_abs();
 
     // Allow some tolerance (35-65ms for 50ms RTO)
     let min_expected = custom_rto - Duration::from_millis(15);
@@ -369,7 +374,7 @@ fn ice_stun_timeout_max_rto() -> Result<(), RtcError> {
     let mut config = RtcConfig::new();
     config.set_initial_stun_rto(initial_rto);
     config.set_max_stun_rto(max_rto);
-    let start = Instant::now();
+    let start = T0;
     let rtc = config.build(start);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
@@ -393,7 +398,7 @@ fn ice_stun_timeout_max_rto() -> Result<(), RtcError> {
         .in_scope(|| l.rtc.sdp_api().accept_answer(pending, answer))?;
 
     // Track transmit times from L only (don't deliver to R)
-    let mut transmit_times: Vec<Instant> = Vec::new();
+    let mut transmit_times: Vec<Timestamp> = Vec::new();
 
     for _ in 0..50 {
         l.rtc.handle_input(str0m::Input::Timeout(l.last)).unwrap();
@@ -423,9 +428,15 @@ fn ice_stun_timeout_max_rto() -> Result<(), RtcError> {
     );
 
     // Check intervals - first should be ~100ms, subsequent should be capped at ~150ms
-    let interval_1_2 = transmit_times[1].duration_since(transmit_times[0]);
-    let interval_2_3 = transmit_times[2].duration_since(transmit_times[1]);
-    let interval_3_4 = transmit_times[3].duration_since(transmit_times[2]);
+    let interval_1_2 = transmit_times[1]
+        .duration_since(transmit_times[0])
+        .unsigned_abs();
+    let interval_2_3 = transmit_times[2]
+        .duration_since(transmit_times[1])
+        .unsigned_abs();
+    let interval_3_4 = transmit_times[3]
+        .duration_since(transmit_times[2])
+        .unsigned_abs();
 
     // First interval should be around initial RTO (100ms)
     assert!(
@@ -467,7 +478,7 @@ fn ice_stun_max_retransmits() -> Result<(), RtcError> {
     config.set_max_stun_retransmits(max_retransmits);
     config.set_initial_stun_rto(Duration::from_millis(20));
     config.set_max_stun_rto(Duration::from_millis(40));
-    let start = Instant::now();
+    let start = T0;
     let rtc = config.build(start);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
@@ -546,7 +557,7 @@ fn ice_lite_mode() -> Result<(), RtcError> {
     init_crypto_default();
 
     let mut l = TestRtc::new(Peer::Left);
-    let rtc = RtcConfig::new().set_ice_lite(true).build(Instant::now());
+    let rtc = RtcConfig::new().set_ice_lite(true).build(T0);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());

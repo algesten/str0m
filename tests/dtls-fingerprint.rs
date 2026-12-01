@@ -9,10 +9,11 @@
     feature = "apple-crypto",
 ))]
 
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::crypto::{CryptoProvider, Fingerprint, Sha1Provider};
 use str0m::{Candidate, RtcConfig, RtcError};
@@ -20,6 +21,8 @@ use tracing::info_span;
 
 mod common;
 use common::{TestRtc, init_crypto_default, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Connects L to R, where L expects R's certificate to have the fingerprint
 /// `expected(R's DER certificate)`. Returns L's error, if any.
@@ -40,7 +43,7 @@ fn connect_with_provider(
         .expect("the provider generates certificates");
     let finger_r = expected(&cert.certificate);
 
-    let now = Instant::now();
+    let now = T0;
     let provider = Arc::new(provider);
     let mut l = TestRtc::new_with_rtc(
         info_span!("L"),
@@ -148,7 +151,7 @@ fn wrong_sha1_fingerprint_is_rejected() {
 fn media_transport_fingerprint_overrides_session_in_negotiation() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(info_span!("L"), RtcConfig::new().build(now));
     let mut r = TestRtc::new_with_rtc(info_span!("R"), RtcConfig::new().build(now));
     l.add_local_candidate(
@@ -209,7 +212,7 @@ fn stronger_fingerprint_mismatch_must_be_rejected() {
         hash_func: "sha-256".into(),
         bytes: vec![0; 32],
     };
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(info_span!("L"), RtcConfig::new().build(now));
     let mut r = TestRtc::new_with_rtc(
         info_span!("R"),

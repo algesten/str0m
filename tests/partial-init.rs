@@ -1,11 +1,13 @@
-use std::time::Instant;
+use jiff::Timestamp;
 
 use str0m::{Output, Rtc, RtcError};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Regression test for a panic when SCTP was started and attempted to transmit data before DTLS was started.
 #[test]
 pub fn sctp_without_dtls() -> Result<(), RtcError> {
-    let mut rtc = Rtc::new(Instant::now());
+    let mut rtc = Rtc::new(T0);
 
     rtc.direct_api().start_sctp(true).unwrap();
     loop {

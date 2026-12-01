@@ -362,7 +362,7 @@ fn send_frames(
     let start = l.last;
 
     let mut frame = 0_u32;
-    while l.last - start < duration {
+    while l.last < start + duration {
         let now = l.last;
         let rtp_time = MediaTime::new(frame as u64 * 3_000, Frequency::NINETY_KHZ);
         for rid in rids {

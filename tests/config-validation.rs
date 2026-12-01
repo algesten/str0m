@@ -1,7 +1,8 @@
 //! Tests for configuration edge cases and validation.
 
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::media::{Direction, MediaKind};
 use str0m::{Event, RtcConfig, RtcError};
@@ -9,6 +10,8 @@ use tracing::info_span;
 
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, negotiate, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Test set_reordering_size_audio() and set_reordering_size_video() with custom sizes.
 #[test]
@@ -47,7 +50,7 @@ fn config_reordering_size_custom() -> Result<(), RtcError> {
     );
 
     // Build and verify the Rtc works with custom config
-    let rtc = config.build(Instant::now());
+    let rtc = config.build(T0);
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
     let mut r = TestRtc::new(Peer::Right);
 
@@ -124,15 +127,11 @@ fn config_raw_packets_enabled() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let rtc = RtcConfig::new()
-        .enable_raw_packets(true)
-        .build(Instant::now());
+    let rtc = RtcConfig::new().enable_raw_packets(true).build(T0);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
 
-    let rtc_r = RtcConfig::new()
-        .enable_raw_packets(true)
-        .build(Instant::now());
+    let rtc_r = RtcConfig::new().enable_raw_packets(true).build(T0);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
@@ -194,13 +193,13 @@ fn config_stats_interval_custom() -> Result<(), RtcError> {
     let stats_interval = Duration::from_secs(1);
     let rtc = RtcConfig::new()
         .set_stats_interval(Some(stats_interval))
-        .build(Instant::now());
+        .build(T0);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
 
     let rtc_r = RtcConfig::new()
         .set_stats_interval(Some(stats_interval))
-        .build(Instant::now());
+        .build(T0);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
@@ -300,15 +299,11 @@ fn config_stats_disabled() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let rtc = RtcConfig::new()
-        .set_stats_interval(None)
-        .build(Instant::now());
+    let rtc = RtcConfig::new().set_stats_interval(None).build(T0);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
 
-    let rtc_r = RtcConfig::new()
-        .set_stats_interval(None)
-        .build(Instant::now());
+    let rtc_r = RtcConfig::new().set_stats_interval(None).build(T0);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
 
     l.add_host_candidate((Ipv4Addr::new(1, 1, 1, 1), 1000).into());
@@ -375,12 +370,12 @@ fn config_fingerprint_verification_disabled() -> Result<(), RtcError> {
     let rtc_l = RtcConfig::new()
         .set_fingerprint_verification(false)
         .set_rtp_mode(true)
-        .build(Instant::now());
+        .build(T0);
 
     let rtc_r = RtcConfig::new()
         .set_fingerprint_verification(false)
         .set_rtp_mode(true)
-        .build(Instant::now());
+        .build(T0);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc_l);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
@@ -451,8 +446,8 @@ fn config_clone_multiple_instances() -> Result<(), RtcError> {
         .set_reordering_size_video(40);
 
     // Clone the config and create multiple instances
-    let rtc1 = config.clone().build(Instant::now());
-    let rtc2 = config.build(Instant::now());
+    let rtc1 = config.clone().build(T0);
+    let rtc2 = config.build(T0);
 
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc1);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc2);
@@ -520,7 +515,7 @@ fn config_send_buffer_sizes() -> Result<(), RtcError> {
     );
 
     // Build and verify the Rtc works with custom config
-    let rtc = config.build(Instant::now());
+    let rtc = config.build(T0);
     let mut l = TestRtc::new_with_rtc(info_span!("L"), rtc);
     let mut r = TestRtc::new(Peer::Right);
 

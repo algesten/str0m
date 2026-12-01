@@ -1,7 +1,8 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::crypto::{CryptoError, CryptoProvider, SecureRandom, from_feature_flags};
 use str0m::{Event, Rtc, RtcError};
@@ -9,6 +10,8 @@ use tracing::info_span;
 
 mod common;
 use common::{TestRtc, init_log, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// Counts the draws, and delegates to the random source of the feature flag provider.
 #[derive(Debug)]
@@ -32,7 +35,7 @@ impl SecureRandom for CountingRandom {
 pub fn sctp_draws_from_crypto_provider() -> Result<(), RtcError> {
     init_log();
 
-    let now = Instant::now();
+    let now = T0;
     let _without_random = Rtc::builder()
         .set_crypto_provider(Arc::new(CryptoProvider {
             secure_random: None,

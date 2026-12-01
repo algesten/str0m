@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::format::Codec;
 use str0m::media::{Direction, MediaKind};
@@ -7,6 +8,8 @@ use str0m::{DATAGRAM_MTU_TARGET_MAX, DATAGRAM_MTU_TARGET_MIN, Event, Rtc, RtcErr
 
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress_strict_mtu};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// End-to-end MTU compliance: walk a full ICE/DTLS/SCTP/SRTP session and
 /// assert every outgoing datagram on either side has `len() <= mtu`. The
@@ -16,7 +19,7 @@ fn run_mtu_compliance(mtu: usize) -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let l_rtc = Rtc::builder().set_mtu(mtu..=mtu).build(now);
     let r_rtc = Rtc::builder().set_mtu(mtu..=mtu).build(now);
 

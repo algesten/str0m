@@ -3,7 +3,7 @@
 //! harness recycles every datagram it sends, so the rest of the suite covers
 //! the reuse itself.
 
-use std::time::Instant;
+use jiff::Timestamp;
 
 use str0m::media::{KeyframeRequestKind, MediaKind};
 use str0m::net::{Protocol, Transmit};
@@ -13,10 +13,12 @@ use str0m::{Event, Input, Output, Rtc, RtcError};
 mod common;
 use common::{connect_l_r_with_rtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 fn recycling_changes_no_output_and_no_timeout() -> Result<(), RtcError> {
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = Rtc::new(now);
     rtc.handle_input(Input::Timeout(now))?;
     let deadline = loop {
@@ -49,7 +51,7 @@ fn transmit(contents: Vec<u8>) -> Transmit {
 #[test]
 fn recycling_keeps_a_pending_timeout() -> Result<(), RtcError> {
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut rtc = Rtc::new(now);
     let mid = "video".into();
     rtc.direct_api().declare_media(mid, MediaKind::Video);
@@ -76,7 +78,7 @@ fn recycling_keeps_a_pending_timeout() -> Result<(), RtcError> {
 fn recycling_keeps_a_pending_write() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let rtc1 = Rtc::builder().set_rtp_mode(true).build(now);
     let rtc2 = Rtc::builder().set_rtp_mode(true).build(now);
     let (mut l, mut r) = connect_l_r_with_rtc(rtc1, rtc2);

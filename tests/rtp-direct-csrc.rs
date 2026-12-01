@@ -8,6 +8,8 @@ use str0m::{Event, RtcError};
 mod common;
 use common::{connect_l_r, init_crypto_default, init_log, progress};
 
+const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
+
 const VP8_PAYLOAD: [u8; 6] = [0x90, 0xf0, 0x01, 0x02, 0xa3, 0x00];
 const VP8_REWRITTEN_PICTURE_ID_PAYLOAD: [u8; 6] = [0x90, 0xf0, 0x7e, 0x02, 0xa3, 0x00];
 
@@ -189,14 +191,7 @@ pub fn rtp_direct_csrc_max_entries() -> Result<(), RtcError> {
 #[should_panic(expected = "CSRC count must be <= 15")]
 pub fn rtp_direct_csrc_panics_on_too_many_entries() {
     let csrc_values = [0; 16];
-    RtpWrite::new(
-        Pt::new_with_value(96),
-        47_000.into(),
-        47_000_000,
-        std::time::Instant::now(),
-        [0],
-    )
-    .csrc(&csrc_values);
+    RtpWrite::new(Pt::new_with_value(96), 47_000.into(), 47_000_000, T0, [0]).csrc(&csrc_values);
 }
 
 #[test]

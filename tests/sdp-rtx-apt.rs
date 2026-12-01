@@ -1,4 +1,4 @@
-use std::time::Instant;
+use jiff::Timestamp;
 
 use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::error::SdpError;
@@ -8,6 +8,8 @@ use str0m::{Rtc, RtcError};
 
 mod common;
 use common::init_crypto_default;
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 fn offer_sdp(direction: &str, fmtp: &str) -> String {
     format!(
@@ -51,7 +53,7 @@ fn offer_with_conflicting_rtx_apt_is_rejected() {
             "a=fmtp:125 apt=120\r\na=fmtp:125 apt=121\r\n",
             "a=fmtp:125 apt=120;apt=121\r\n",
         ] {
-            let mut rtc = Rtc::builder().build(Instant::now());
+            let mut rtc = Rtc::builder().build(T0);
             let result = SdpOffer::from_sdp_string(&offer_sdp(direction, fmtp))
                 .map_err(RtcError::from)
                 .and_then(|offer| rtc.sdp_api().accept_offer(offer));
@@ -67,8 +69,8 @@ fn answer_with_conflicting_rtx_apt_is_rejected() {
     init_crypto_default();
 
     for same_line in [false, true] {
-        let mut local = Rtc::builder().build(Instant::now());
-        let mut remote = Rtc::builder().build(Instant::now());
+        let mut local = Rtc::builder().build(T0);
+        let mut remote = Rtc::builder().build(T0);
         let mut change = local.sdp_api();
         let mid = change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
         let (offer, pending) = change.apply().unwrap();
@@ -109,7 +111,7 @@ fn repeated_identical_rtx_apt_is_accepted() {
         "a=fmtp:125 apt=120\r\na=fmtp:125 apt=120\r\n",
         "a=fmtp:125 apt=120;apt=120\r\n",
     ] {
-        let mut rtc = Rtc::builder().build(Instant::now());
+        let mut rtc = Rtc::builder().build(T0);
         let offer = SdpOffer::from_sdp_string(&offer_sdp("recvonly", fmtp)).unwrap();
         let answer = rtc.sdp_api().accept_offer(offer).unwrap();
 
@@ -127,7 +129,7 @@ fn repeated_identical_rtx_apt_is_accepted() {
 fn distinct_rtx_payload_types_are_accepted() {
     init_crypto_default();
 
-    let mut rtc = Rtc::builder().build(Instant::now());
+    let mut rtc = Rtc::builder().build(T0);
     let sdp = offer_sdp(
         "recvonly",
         "a=fmtp:125 apt=120\r\na=rtpmap:126 rtx/90000\r\na=fmtp:126 apt=121\r\n",

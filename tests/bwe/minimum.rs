@@ -8,6 +8,8 @@ use str0m::bwe::Bitrate;
 
 use crate::common::{BweTestContext, connect_with_bwe, init_crypto_default, init_log};
 
+const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
+
 fn recovery_time(minimum: Bitrate) -> Result<Duration, RtcError> {
     let desired = Bitrate::mbps(5);
     let (mut l, mut r) = connect_with_bwe(Bitrate::mbps(2), desired);
@@ -65,8 +67,6 @@ fn minimum_recovers_with_a_fixed_layer() -> Result<(), RtcError> {
 
 #[test]
 fn minimum_fills_media_gaps_and_can_be_lowered_without_probing() -> Result<(), RtcError> {
-    use std::time::Instant;
-
     use str0m::{Event, Rtc};
 
     use crate::common::{TestRtc, connect_l_r_with_rtc};
@@ -82,12 +82,16 @@ fn minimum_fills_media_gaps_and_can_be_lowered_without_probing() -> Result<(), R
         let first = stats.next().expect("first traffic sample");
         let last = stats.next_back().expect("last traffic sample");
         let bytes = DataSize::bytes((last.peer_bytes_tx - first.peer_bytes_tx) as i64);
-        bytes / last.timestamp.duration_since(first.timestamp)
+        bytes
+            / last
+                .timestamp
+                .duration_since(first.timestamp)
+                .unsigned_abs()
     }
 
     init_log();
     init_crypto_default();
-    let start = Instant::now();
+    let start = T0;
     let sender = Rtc::builder()
         .set_rtp_mode(true)
         .enable_bwe(Some(Bitrate::mbps(1)))

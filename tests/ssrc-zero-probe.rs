@@ -1,4 +1,5 @@
-use std::time::{Duration, Instant};
+use jiff::Timestamp;
+use std::time::Duration;
 
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::media::{Direction, MediaKind};
@@ -7,6 +8,8 @@ use str0m::{Event, Rtc, RtcError};
 
 mod common;
 use common::{TestRtc, connect_l_r_with_rtc, init_crypto_default, progress};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 #[test]
 fn direct_audio_only_before_media() -> Result<(), RtcError> {
@@ -90,7 +93,7 @@ fn missing_feedback_keeps_probes_bounded() -> Result<(), RtcError> {
 fn no_twcc_extension_no_probes() -> Result<(), RtcError> {
     common::init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let rtc = Rtc::builder()
         .enable_bwe(Some(Bitrate::kbps(300)))
         .set_extension_map(ExtensionMap::empty())
@@ -288,7 +291,7 @@ fn renegotiating_inactive_signals_probe_state_transitions() -> Result<(), RtcErr
 #[test]
 fn video_padding_before_srtp_does_not_spin() -> Result<(), RtcError> {
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let mut l = Rtc::builder()
         .enable_bwe(Some(Bitrate::kbps(300)))
         .build(now);
@@ -410,7 +413,7 @@ fn assert_no_twcc_estimates(rtc: &TestRtc) {
 fn peers(feedback: bool) -> (TestRtc, TestRtc) {
     common::init_log();
     init_crypto_default();
-    let now = Instant::now();
+    let now = T0;
     let l = Rtc::builder()
         .set_rtp_mode(true)
         .enable_raw_packets(true)

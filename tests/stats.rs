@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::format::Codec;
 use str0m::media::{Direction, MediaKind};
@@ -11,6 +12,8 @@ use tracing::info_span;
 mod common;
 use common::{TestRtc, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 pub fn stats() -> Result<(), RtcError> {
     init_log();
@@ -19,7 +22,7 @@ pub fn stats() -> Result<(), RtcError> {
     let l_config = RtcConfig::new().set_stats_interval(Some(Duration::from_secs(10)));
     let r_config = RtcConfig::new().set_stats_interval(Some(Duration::from_secs(10)));
 
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(info_span!("L"), l_config.build(now));
     let mut r = TestRtc::new_with_rtc(info_span!("R"), r_config.build(now));
 
@@ -147,7 +150,7 @@ pub fn peer_media_stats_do_not_drop_when_streams_are_removed() -> Result<(), Rtc
     init_log();
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let config_l = RtcConfig::new()
         .set_rtp_mode(true)
         .set_stats_interval(Some(Duration::from_secs(1)));

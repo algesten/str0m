@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::NetemConfig;
 use str0m::channel::{ChannelConfig, ChannelId};
@@ -9,6 +10,8 @@ mod common;
 use common::{Peer, TestRtc, connect_l_r, connect_l_r_with_rtc};
 use common::{init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 /// Poll one peer while deliberately withholding all of its network output.
 ///
 /// This models an application that keeps driving its local RTC while packets
@@ -16,7 +19,7 @@ use common::{init_crypto_default, init_log, progress};
 /// are dropped instead of being handed to the remote `TestRtc`.
 fn poll_without_delivering_network(
     rtc: &mut TestRtc,
-    now: Instant,
+    now: Timestamp,
 ) -> Result<Vec<Event>, RtcError> {
     rtc.rtc.handle_input(Input::Timeout(now))?;
 
@@ -89,7 +92,7 @@ fn data_channel_configured_max_message_size() -> Result<(), RtcError> {
             (2 * 1024 * 1024, 3 * 1024 * 1024),
             (0, 384 * 1024),
         ] {
-            let now = Instant::now();
+            let now = T0;
             let build = |limit| {
                 Rtc::builder()
                     .set_snap_enabled(snap)
@@ -454,7 +457,7 @@ fn connect_with_channel(
         if let Some(crypto) = peer.crypto_provider() {
             builder = builder.set_crypto_provider(crypto);
         }
-        config(builder).build(Instant::now())
+        config(builder).build(T0)
     };
     let (mut l, mut r) = connect_l_r_with_rtc(build(Peer::Left), build(Peer::Right));
 

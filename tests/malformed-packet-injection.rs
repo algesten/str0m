@@ -4,9 +4,9 @@
 //! str0m's policy is that a panic means a bug in str0m, never bad input. Every test
 //! here feeds input through a public API and asserts we survive it.
 
+use jiff::Timestamp;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
-use std::time::Instant;
 
 use str0m::media::MediaKind;
 use str0m::net::{Protocol, Receive};
@@ -16,6 +16,8 @@ use str0m::{Input, RtcError};
 
 mod common;
 use common::{TestRtc, connect_l_r, init_crypto_default, init_log};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 const L_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 1000);
 const R_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(2, 2, 2, 2)), 2000);
@@ -229,7 +231,7 @@ fn twcc_vector_double_with_unknown_symbol() {
     let _: Twcc = twcc.clone();
 
     let res = catch(move || {
-        let count = twcc.into_iter(Instant::now(), 0.into()).count();
+        let count = twcc.into_iter(T0, 0.into()).count();
         // Reaching here at all is the point.
         let _ = count;
     });

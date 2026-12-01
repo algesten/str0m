@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod common;
 use common::{TestRtc, init_crypto_default, init_log, negotiate, progress};
@@ -9,6 +10,8 @@ use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid};
 use str0m::rtp::RtpWrite;
 use str0m::{Event, RtcError};
 use tracing::{Span, info_span};
+
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
 
 #[test]
 fn negotiates_all_supported_clock_rates() {
@@ -273,7 +276,7 @@ fn build_params(
             param.spec().format,
         );
     }
-    TestRtc::new_with_rtc(span, builder.build(Instant::now()))
+    TestRtc::new_with_rtc(span, builder.build(T0))
 }
 
 fn progress_until_cn_events(

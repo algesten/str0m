@@ -2111,6 +2111,7 @@ name = "str0m-netem"
 version = "0.5.0"
 dependencies = [
  "fastrand",
+ "jiff",
  "str0m-proto",
 ]
 

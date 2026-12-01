@@ -9,6 +9,8 @@ use str0m::{Event, Rtc, RtcError};
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
 
+const T0: jiff::Timestamp = jiff::Timestamp::UNIX_EPOCH;
+
 #[test]
 pub fn abs_capture_time_negotiation() -> Result<(), RtcError> {
     init_log();
@@ -18,7 +20,7 @@ pub fn abs_capture_time_negotiation() -> Result<(), RtcError> {
     let mut exts = ExtensionMap::standard();
     exts.set(9, Extension::AbsoluteCaptureTime);
 
-    let now = std::time::Instant::now();
+    let now = T0;
     let mut l_rtc = Rtc::builder();
     *l_rtc.extension_map() = exts.clone();
     let mut l = TestRtc::new_with_rtc(Peer::Left.span(), l_rtc.build(now));
@@ -103,7 +105,7 @@ pub fn abs_capture_time_sdp_roundtrip() -> Result<(), RtcError> {
     let mut exts = ExtensionMap::standard();
     exts.set(9, Extension::AbsoluteCaptureTime);
 
-    let now = std::time::Instant::now();
+    let now = T0;
     let mut l_rtc = Rtc::builder();
     *l_rtc.extension_map() = exts.clone();
     let mut l = TestRtc::new_with_rtc(Peer::Left.span(), l_rtc.build(now));

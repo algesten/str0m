@@ -24,8 +24,9 @@
     feature = "wincrypto",
     feature = "apple-crypto",
 ))]
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use netem::{NetemConfig, Probability, RandomLoss};
 use str0m::RtcError;
@@ -36,11 +37,13 @@ use tracing::info_span;
 mod common;
 use common::{TestRtc, init_crypto_default, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 fn dtls_retransmit_emitted_in_same_poll_pass() {
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(info_span!("L"), Rtc::new(now));
     let mut r = TestRtc::new_with_rtc(info_span!("R"), Rtc::new(now));
 
@@ -156,7 +159,7 @@ fn terminal_dtls_timeout_does_not_rearm_expired_deadline_for(
 ) {
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let left_rtc = Rtc::builder().set_dtls_version(client_dtls).build(now);
     let right_rtc = Rtc::builder().set_dtls_version(server_dtls).build(now);
     let mut left = TestRtc::new_with_rtc(info_span!("L"), left_rtc);
@@ -279,7 +282,7 @@ fn terminal_dtls_timeout_does_not_rearm_expired_deadline_for(
 fn dtls_handshake_completes_under_packet_loss() {
     init_crypto_default();
 
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(info_span!("L"), Rtc::new(now));
     let mut r = TestRtc::new_with_rtc(info_span!("R"), Rtc::new(now));
 

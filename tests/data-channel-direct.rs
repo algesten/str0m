@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::channel::ChannelConfig;
 use str0m::{Candidate, Event, RtcConfig, RtcError};
@@ -8,6 +9,8 @@ use tracing::info_span;
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 #[test]
 pub fn data_channel_direct() -> Result<(), RtcError> {
     init_log();
@@ -15,7 +18,7 @@ pub fn data_channel_direct() -> Result<(), RtcError> {
 
     let mut l = TestRtc::new(Peer::Left);
 
-    let rtc_r = RtcConfig::new().set_ice_lite(true).build(Instant::now());
+    let rtc_r = RtcConfig::new().set_ice_lite(true).build(T0);
     let mut r = TestRtc::new_with_rtc(info_span!("R"), rtc_r);
 
     let host1 = Candidate::host((Ipv4Addr::new(1, 1, 1, 1), 1000).into(), "udp")?;
@@ -117,7 +120,9 @@ pub fn data_channel_direct() -> Result<(), RtcError> {
             _ => None,
         })
         .expect("ChannelOpen event");
-    let channel_open_delay = channel_open_time.duration_since(ice_completed_time);
+    let channel_open_delay = channel_open_time
+        .duration_since(ice_completed_time)
+        .unsigned_abs();
     assert!(
         channel_open_delay < Duration::from_millis(250),
         "ChannelOpen should happen within 250ms of ICE completing, but took {:?}",

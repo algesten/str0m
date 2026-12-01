@@ -1,5 +1,6 @@
+use jiff::Timestamp;
 use std::net::Ipv4Addr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::format::Codec;
 use str0m::media::MediaKind;
@@ -10,8 +11,10 @@ use str0m::{Candidate, Event, Input, Output, Rtc, RtcError};
 mod common;
 use common::{Peer, PendingPacket, TestRtc, init_crypto_default, init_log, progress};
 
+const T0: Timestamp = Timestamp::UNIX_EPOCH;
+
 fn connect_direct() -> Result<(TestRtc, TestRtc), RtcError> {
-    let now = Instant::now();
+    let now = T0;
     let mut l = TestRtc::new_with_rtc(Peer::Left.span(), Rtc::new(now));
     // These tests hold a fragment across long pauses before completing it.
     let mut r = TestRtc::new_with_rtc(
@@ -51,7 +54,7 @@ fn connect_direct() -> Result<(TestRtc, TestRtc), RtcError> {
     Ok((l, r))
 }
 
-fn flush_transmits(rtc: &mut TestRtc, time: Instant) -> Result<Vec<PendingPacket>, RtcError> {
+fn flush_transmits(rtc: &mut TestRtc, time: Timestamp) -> Result<Vec<PendingPacket>, RtcError> {
     let mut packets = Vec::new();
 
     rtc.rtc.handle_input(Input::Timeout(time))?;
@@ -80,9 +83,9 @@ fn flush_transmits(rtc: &mut TestRtc, time: Instant) -> Result<Vec<PendingPacket
 
 fn wait_for_transmits(
     rtc: &mut TestRtc,
-    earliest: Instant,
+    earliest: Timestamp,
     max_wait: Duration,
-) -> Result<(Instant, Vec<PendingPacket>), RtcError> {
+) -> Result<(Timestamp, Vec<PendingPacket>), RtcError> {
     let deadline = earliest + max_wait;
 
     loop {
@@ -96,12 +99,16 @@ fn wait_for_transmits(
         assert!(
             time < deadline,
             "expected at least one packet by {:?}, but sender emitted none",
-            deadline.saturating_duration_since(earliest)
+            deadline.duration_since(earliest).unsigned_abs()
         );
     }
 }
 
-fn deliver_packet(rtc: &mut TestRtc, time: Instant, packet: PendingPacket) -> Result<(), RtcError> {
+fn deliver_packet(
+    rtc: &mut TestRtc,
+    time: Timestamp,
+    packet: PendingPacket,
+) -> Result<(), RtcError> {
     let input = Input::Receive(
         time,
         Receive {
@@ -282,7 +289,7 @@ fn measure_fresh_age_after_pause(pause_duration: Duration) -> Result<Duration, R
         })
         .expect("expected MediaData from the fresh post-pause frame");
 
-    let age = media.0.saturating_duration_since(media.1.network_time);
+    let age = Duration::try_from(media.0.duration_since(media.1.network_time)).unwrap_or_default();
 
     assert_eq!(*media.1.seq_range.start(), 10_002u64.into());
     assert_eq!(*media.1.seq_range.end(), 10_003u64.into());
@@ -451,7 +458,9 @@ fn collect_fresh_ages_after_repeated_pauses(
 
         assert_eq!(*media.seq_range.start(), fresh_seq.into());
         assert_eq!(*media.seq_range.end(), (fresh_seq + 1).into());
-        fresh_ages.push(event_time.saturating_duration_since(media.network_time));
+        fresh_ages.push(
+            Duration::try_from(event_time.duration_since(media.network_time)).unwrap_or_default(),
+        );
     }
 
     Ok(fresh_ages)

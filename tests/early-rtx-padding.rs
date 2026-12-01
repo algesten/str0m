@@ -3,8 +3,9 @@
 //! Negotiate and connect real peers, then inject encrypted packets through `Rtc::handle_input`.
 //! Known test keys let us cover each SRTP profile and authenticate deliberately malformed payloads.
 
+use jiff::Timestamp;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use str0m::_internal_test_exports::TestSrtp;
 use str0m::change::SdpOffer;
@@ -302,7 +303,7 @@ fn advance(receiver: &mut TestRtc, duration: Duration) {
     }
 }
 
-fn drain(receiver: &mut TestRtc) -> Instant {
+fn drain(receiver: &mut TestRtc) -> Timestamp {
     loop {
         match receiver.poll_output().unwrap() {
             Output::Event(event) => receiver.events.push((receiver.last, event)),
