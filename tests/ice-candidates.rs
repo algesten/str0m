@@ -605,3 +605,27 @@ fn ice_candidates_skip_rejected_first_mline() {
     assert!(!audio.contains("a=candidate"), "{answer}");
     assert!(video.contains("a=candidate"), "{answer}");
 }
+
+#[test]
+fn ice_candidates_omitted_when_all_mlines_are_rejected() {
+    init_crypto_default();
+    let now = Instant::now();
+
+    let mut offerer = Rtc::new(now);
+    let mut change = offerer.sdp_api();
+    change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+    let (offer, _) = change.apply().unwrap();
+
+    let mut answerer = RtcConfig::new().clear_codecs().enable_vp8(true).build(now);
+    answerer.add_local_candidate(
+        Candidate::host((Ipv4Addr::new(2, 2, 2, 2), 2000).into(), "udp").unwrap(),
+    );
+    let answer = answerer
+        .sdp_api()
+        .accept_offer(offer)
+        .unwrap()
+        .to_sdp_string();
+
+    assert!(answer.contains("m=audio 0 "), "audio is rejected: {answer}");
+    assert!(!answer.contains("a=candidate:"), "{answer}");
+}
