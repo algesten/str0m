@@ -5,6 +5,7 @@
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
+  * Send the ICE nomination at once on a pair that is being kept alive #1192
   * Align ALR detector defaults with GoogCC #1182
   * Put ICE candidates on the first bundled media section #1187
   * Expose local ICE candidate preference in `RtcConfig` #1180
