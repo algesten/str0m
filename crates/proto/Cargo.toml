@@ -14,7 +14,7 @@ rust-version = "1.89.0"
 [features]
 default = ["dtls-dimpl"]
 # The DTLS provider contract (`crypto` module), without a DTLS engine.
-dtls = []
+dtls = ["dep:zeroize"]
 # Conversions from the dimpl DTLS engine's values, for providers built on dimpl.
 dtls-dimpl = ["dtls", "dep:dimpl"]
 openssl = ["dep:openssl"]
@@ -26,6 +26,8 @@ _internal_test_exports = []
 [dependencies]
 # DTLS engine whose values the `dtls-dimpl` feature converts.
 dimpl = { workspace = true, optional = true }
+# Erases keying material when it is dropped.
+zeroize = { workspace = true, optional = true }
 
 time.workspace = true
 base64ct.workspace = true

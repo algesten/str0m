@@ -6,6 +6,8 @@ use std::ops::Deref;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::time::Instant;
 
+use zeroize::Zeroize;
+
 pub use super::provider::{DtlsInstance, DtlsProvider};
 
 #[cfg(feature = "dtls-dimpl")]
@@ -77,13 +79,24 @@ impl fmt::Debug for DtlsOutput<'_> {
     }
 }
 
-/// DTLS-SRTP keying material.
+/// DTLS-SRTP keying material, erased from memory when dropped.
 pub struct KeyingMaterial(Vec<u8>);
 
 impl KeyingMaterial {
     /// Copy exported keying material.
     pub fn new(material: &[u8]) -> Self {
         Self(material.to_vec())
+    }
+
+    /// Overwrite the whole allocation, including any spare capacity, with zeros.
+    fn erase(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for KeyingMaterial {
+    fn drop(&mut self) {
+        self.erase();
     }
 }
 
@@ -214,5 +227,29 @@ impl Error for DtlsImplError {
             Self::Other(error) => Some(error.as_ref()),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keying_material_is_erased_on_drop() {
+        assert!(std::mem::needs_drop::<KeyingMaterial>());
+
+        let mut material = KeyingMaterial::new(&[0xa5; 60]);
+        material.0.reserve(32);
+        let ptr = material.0.as_ptr();
+        let capacity = material.0.capacity();
+
+        material.erase();
+
+        assert!(material.is_empty());
+        assert_eq!(material.0.as_ptr(), ptr);
+        // SAFETY: the allocation is still owned by `material`, and `erase` wrote zeros to all of
+        // its `capacity` bytes, so every byte is initialized.
+        let allocation = unsafe { std::slice::from_raw_parts(ptr, capacity) };
+        assert!(allocation.iter().all(|byte| *byte == 0));
     }
 }

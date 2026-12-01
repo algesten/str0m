@@ -2085,6 +2085,7 @@ dependencies = [
  "serde",
  "subtle",
  "time",
+ "zeroize",
 ]
 
 [[package]]

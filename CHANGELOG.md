@@ -1,6 +1,7 @@
 # Unreleased
 
   * Correct RTCP RTT rounding and timestamp wraparound #1165
+  * Erase SRTP keying material from memory when it is dropped #1209
   * Own DTLS provider types in str0m-proto, make `poll_output` fallible (breaking) #1208
   * Preserve a rejected SDP application section without starting SCTP #1183
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
