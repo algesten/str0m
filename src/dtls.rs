@@ -26,7 +26,9 @@ pub struct Dtls {
     /// Remote fingerprint (set when received via poll_output).
     remote_fingerprint: Option<Fingerprint>,
 
-    role: DtlsRole,
+    /// Whether set_active has been called.
+    active_state: Option<bool>,
+    started: bool,
 
     /// Packets to be sent.
     pending_packets: VecDeque<DatagramSend>,
@@ -35,12 +37,6 @@ pub struct Dtls {
     /// the backend's fragmenter; outgoing records larger than the warn
     /// threshold log a warning.
     mtu: RangeInclusive<usize>,
-}
-
-enum DtlsRole {
-    Unset,
-    Pending(bool),
-    Started(bool),
 }
 
 pub(crate) fn is_would_block(error: &DtlsError) -> bool {
@@ -81,7 +77,8 @@ impl Dtls {
             instance,
             fingerprint,
             remote_fingerprint: None,
-            role: DtlsRole::Unset,
+            active_state: None,
+            started: false,
             pending_packets: VecDeque::new(),
             mtu,
         })
@@ -92,59 +89,43 @@ impl Dtls {
         *self.mtu.end()
     }
 
-    /// The negotiated client or server role, including before startup.
-    pub fn role(&self) -> Option<bool> {
-        match self.role {
-            DtlsRole::Unset => None,
-            DtlsRole::Pending(active) | DtlsRole::Started(active) => Some(active),
-        }
+    /// Tells if this instance has been inited (set_active called).
+    pub fn is_inited(&self) -> bool {
+        self.active_state.is_some()
     }
 
-    pub fn set_role(&mut self, active: bool) {
-        assert!(
-            matches!(self.role, DtlsRole::Unset),
-            "DTLS role already set"
-        );
-        self.role = DtlsRole::Pending(active);
+    /// Set whether this instance is active (client) or passive (server).
+    pub fn set_active(&mut self, active: bool) {
+        assert!(self.active_state.is_none(), "DTLS role already set");
+        debug!("DTLS setup is: {:?}", active);
+        self.active_state = Some(active);
+        self.instance.set_active(active)
+    }
+
+    /// If set_active was called, returns what was set.
+    pub fn is_active(&self) -> Option<bool> {
+        self.active_state
     }
 
     pub fn start(&mut self, now: Instant) -> Result<(), DtlsError> {
-        let active = self
-            .pending_role()
-            .expect("DTLS start requires a pending role");
+        let active = self.is_active().expect("DTLS start requires a role");
+        assert!(!self.started, "DTLS already started");
+        self.started = true;
 
-        debug!("DTLS setup is: {:?}", active);
-        self.instance.set_active(active);
-        self.role = DtlsRole::Started(active);
-
-        // Initialize the backend clock before handling the first flight.
+        // Initialize the backend clock before the first flight.
         self.handle_timeout(now)?;
         if active {
-            // An empty input prompts the client to emit its ClientHello.
+            // Drive handshake by sending an empty packet to trigger ClientHello.
             let _ = self.handle_receive(&[]);
         }
-
         Ok(())
     }
 
-    /// The negotiated role if the handshake is still waiting to start.
-    pub fn pending_role(&self) -> Option<bool> {
-        match self.role {
-            DtlsRole::Pending(active) => Some(active),
-            _ => None,
+    pub fn maybe_start(&mut self, active: bool, now: Instant) -> Result<(), DtlsError> {
+        if self.started || self.is_active() != Some(active) {
+            return Ok(());
         }
-    }
-
-    fn is_started(&self) -> bool {
-        self.is_active().is_some()
-    }
-
-    /// The client or server role configured on the DTLS backend.
-    pub fn is_active(&self) -> Option<bool> {
-        match self.role {
-            DtlsRole::Started(active) => Some(active),
-            _ => None,
-        }
+        self.start(now)
     }
 
     /// The local certificate fingerprint.
@@ -173,7 +154,7 @@ impl Dtls {
 
     /// Poll for output from the DTLS instance.
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a> {
-        if !self.is_started() {
+        if !self.started {
             return DtlsOutput::Timeout(not_happening());
         }
 
@@ -198,7 +179,7 @@ impl Dtls {
 
     /// Handle an incoming DTLS packet.
     pub fn handle_receive(&mut self, packet: &[u8]) -> Result<(), DtlsError> {
-        if !self.is_started() {
+        if !self.started {
             debug!("Ignoring DTLS datagram prior to DTLS start");
             return Ok(());
         }
@@ -218,7 +199,7 @@ impl Dtls {
         }
 
         // Don't rely on the inner instance for proper pre-init behavior.
-        if !self.is_started() {
+        if !self.started {
             return Err(make_handshake_pending_err());
         }
 
@@ -235,7 +216,7 @@ impl Dtls {
 
     /// Handle a timeout event.
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), DtlsError> {
-        if !self.is_started() {
+        if !self.started {
             return Ok(());
         }
 
@@ -320,8 +301,8 @@ mod tests {
         let now = Instant::now();
         let mut client = new_dtls(now, DtlsVersion::Auto);
         let mut server = new_dtls(now, DtlsVersion::Dtls12);
-        client.set_role(true);
-        server.set_role(false);
+        client.set_active(true);
+        server.set_active(false);
         client.start(now).unwrap();
         server.start(now).unwrap();
 

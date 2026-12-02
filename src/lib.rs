@@ -1564,12 +1564,15 @@ impl Rtc {
     }
 
     fn init_dtls(&mut self, active: bool) -> Result<(), RtcError> {
-        let has_dtls_role = self.dtls.role().is_some();
+        let has_dtls_role = self.dtls.is_inited();
         if has_dtls_role {
             return Ok(());
         }
-        self.dtls.set_role(active);
+
+        self.dtls.set_active(active);
+
         self.dtls.start(self.last_now)?;
+
         Ok(())
     }
 
@@ -1716,9 +1719,8 @@ impl Rtc {
             }
         }
 
-        let can_send = self.state == RtcState::Alive && self.send_addr.is_some();
-        if self.dtls.pending_role() == Some(true) && can_send {
-            self.dtls.start(self.last_now)?;
+        if self.state == RtcState::Alive && self.send_addr.is_some() {
+            self.dtls.maybe_start(true, self.last_now)?;
         }
 
         // Handle DTLS timeout before polling output so any retransmit packets
@@ -2223,17 +2225,13 @@ impl Rtc {
 
         self.peer_bytes_rx += bytes_rx as u64;
 
-        let waiting_for_dtls =
-            self.dtls.pending_role() == Some(false) && self.state == RtcState::Alive;
-        if waiting_for_dtls && matches!(r.contents.inner, Dtls(_)) {
-            self.dtls.start(recv_time.max(self.last_now))?;
-        }
-
         // Disjoint borrows so each subsystem gets its own armed `Wake`.
         let Rtc {
             ice,
             dtls,
             session,
+            state,
+            last_now,
             readiness,
             ..
         } = self;
@@ -2253,6 +2251,9 @@ impl Rtc {
             Dtls(dtls_packet) => {
                 // A failed receive can still change DTLS state and timers.
                 let _wake = readiness.wake();
+                if *state == RtcState::Alive {
+                    dtls.maybe_start(false, recv_time.max(*last_now))?;
+                }
                 dtls.handle_receive(dtls_packet)?;
             }
             Rtp(rtp) => session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake()),
