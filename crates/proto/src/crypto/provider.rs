@@ -53,6 +53,11 @@ pub struct CryptoProvider {
     ///
     /// SCTP checks the selected source during setup. If the source later fails during
     /// a protocol draw, sctp-proto's callback panics.
+    ///
+    /// str0m's other random values (ICE credentials, STUN transaction ids, ICE tie breakers,
+    /// SSRCs and other ids) also come from the first configured source, installed when the first
+    /// `Rtc` is built. Without one they fall back to fastrand if str0m's `fastrand` feature is
+    /// enabled, and panic otherwise. If the source fails during a draw, that draw panics.
     pub secure_random: Option<&'static dyn SecureRandom>,
 }
 

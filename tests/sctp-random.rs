@@ -77,8 +77,8 @@ pub fn sctp_draws_from_crypto_provider() -> Result<(), RtcError> {
         );
     }
 
-    // Only SCTP draws from the provider's random source: verification tags and
-    // initial TSNs on both sides, and the state cookie.
+    // SCTP draws from the provider's random source: verification tags and initial TSNs on
+    // both sides, and the state cookie. str0m's other random values come from it too.
     assert!(DRAWS.load(Ordering::SeqCst) >= 3);
 
     Ok(())

@@ -6,6 +6,14 @@ use str0m::media::{Direction, MediaKind, Mid};
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, negotiate};
 
+/// Draw str0m's random values from fastrand, so that `fastrand::seed` repeats them.
+///
+/// The fill is process-wide, so every test installs it before building an `Rtc`, which would
+/// otherwise install its crypto provider's random source.
+fn draw_from_fastrand() {
+    str0m_proto::set_fill(fastrand::fill);
+}
+
 fn repeat_next_mid() -> Mid {
     fastrand::seed(1);
     let mid = Mid::new();
@@ -39,6 +47,7 @@ fn add_audio(change: &mut SdpApi) -> Mid {
 pub fn media_and_channel_in_one_offer_get_distinct_mids() {
     init_log();
     init_crypto_default();
+    draw_from_fastrand();
 
     let mut l = TestRtc::new(Peer::Left);
     let mut r = TestRtc::new(Peer::Right);
@@ -58,6 +67,7 @@ pub fn media_and_channel_in_one_offer_get_distinct_mids() {
 pub fn two_media_in_one_offer_get_distinct_mids() {
     init_log();
     init_crypto_default();
+    draw_from_fastrand();
 
     let mut l = TestRtc::new(Peer::Left);
     let mut r = TestRtc::new(Peer::Right);
@@ -80,6 +90,7 @@ pub fn two_media_in_one_offer_get_distinct_mids() {
 pub fn media_offered_after_channel_avoids_its_mid() {
     init_log();
     init_crypto_default();
+    draw_from_fastrand();
 
     let mut l = TestRtc::new(Peer::Left);
     let mut r = TestRtc::new(Peer::Right);
@@ -131,6 +142,7 @@ fn assert_inconsistent_mid<T: std::fmt::Debug>(result: Result<T, RtcError>, mid:
 pub fn offer_with_duplicate_mids_is_rejected() {
     init_log();
     init_crypto_default();
+    draw_from_fastrand();
 
     let mut l = TestRtc::new(Peer::Left);
     let mut r = TestRtc::new(Peer::Right);
@@ -151,6 +163,7 @@ pub fn offer_with_duplicate_mids_is_rejected() {
 pub fn answer_with_duplicate_mids_is_rejected() {
     init_log();
     init_crypto_default();
+    draw_from_fastrand();
 
     let mut l = TestRtc::new(Peer::Left);
     let mut r = TestRtc::new(Peer::Right);

@@ -1245,6 +1245,10 @@ impl Rtc {
             // this expect message.
             .expect("a crash earlier if no crypto provider was set");
 
+        // Before the session id, ICE credentials and SSRCs are drawn, so this provider's random
+        // source is the one they come from.
+        crypto::install_random(crypto_provider.secure_random);
+
         let session = Session::new(&config);
 
         // Capture before any partial moves of `config` below.
