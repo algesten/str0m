@@ -63,6 +63,11 @@ When used standalone the default `sha1` feature provides
 Disable it if you want to supply your own provider via
 `IceAgent::with_hmac()`.
 
+The default `fastrand` feature supplies a fallback random source. If you
+disable default features, enable `fastrand` explicitly or call
+`str0m_proto::set_fill` with a cryptographically secure source before
+creating ICE credentials or an ICE agent.
+
 ## Design decisions
 
 The implementation makes several simplifying assumptions that suit
