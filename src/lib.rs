@@ -1564,21 +1564,14 @@ impl Rtc {
     }
 
     fn init_dtls(&mut self, active: bool) -> Result<(), RtcError> {
-        if self.dtls.is_inited() {
+        let has_dtls_role = self.dtls.is_inited();
+        if has_dtls_role {
             return Ok(());
         }
 
-        debug!("DTLS setup is: {:?}", active);
         self.dtls.set_active(active);
 
-        // Initialize the DTLS state (client or server) before any operations
-        // This ensures internal state like random (client) or last_now (server) is initialized
-        self.dtls.handle_timeout(self.last_now)?;
-
-        if active {
-            // Drive handshake by sending an empty packet to trigger ClientHello
-            let _ = self.dtls.handle_receive(&[]);
-        }
+        self.dtls.start(self.last_now)?;
 
         Ok(())
     }
@@ -1724,6 +1717,10 @@ impl Rtc {
                     });
                 }
             }
+        }
+
+        if self.state == RtcState::Alive && self.send_addr.is_some() {
+            self.dtls.maybe_start(true, self.last_now)?;
         }
 
         // Handle DTLS timeout before polling output so any retransmit packets
@@ -2233,6 +2230,8 @@ impl Rtc {
             ice,
             dtls,
             session,
+            state,
+            last_now,
             readiness,
             ..
         } = self;
@@ -2252,6 +2251,9 @@ impl Rtc {
             Dtls(dtls_packet) => {
                 // A failed receive can still change DTLS state and timers.
                 let _wake = readiness.wake();
+                if *state == RtcState::Alive {
+                    dtls.maybe_start(false, recv_time.max(*last_now))?;
+                }
                 dtls.handle_receive(dtls_packet)?;
             }
             Rtp(rtp) => session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake()),

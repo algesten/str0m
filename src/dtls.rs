@@ -28,6 +28,7 @@ pub struct Dtls {
 
     /// Whether set_active has been called.
     active_state: Option<bool>,
+    started: bool,
 
     /// Packets to be sent.
     pending_packets: VecDeque<DatagramSend>,
@@ -77,6 +78,7 @@ impl Dtls {
             fingerprint,
             remote_fingerprint: None,
             active_state: None,
+            started: false,
             pending_packets: VecDeque::new(),
             mtu,
         })
@@ -94,6 +96,8 @@ impl Dtls {
 
     /// Set whether this instance is active (client) or passive (server).
     pub fn set_active(&mut self, active: bool) {
+        assert!(self.active_state.is_none(), "DTLS role already set");
+        debug!("DTLS setup is: {:?}", active);
         self.active_state = Some(active);
         self.instance.set_active(active)
     }
@@ -101,6 +105,27 @@ impl Dtls {
     /// If set_active was called, returns what was set.
     pub fn is_active(&self) -> Option<bool> {
         self.active_state
+    }
+
+    pub fn start(&mut self, now: Instant) -> Result<(), DtlsError> {
+        let active = self.is_active().expect("DTLS start requires a role");
+        assert!(!self.started, "DTLS already started");
+        self.started = true;
+
+        // Initialize the backend clock before the first flight.
+        self.handle_timeout(now)?;
+        if active {
+            // Drive handshake by sending an empty packet to trigger ClientHello.
+            let _ = self.handle_receive(&[]);
+        }
+        Ok(())
+    }
+
+    pub fn maybe_start(&mut self, active: bool, now: Instant) -> Result<(), DtlsError> {
+        if self.started || self.is_active() != Some(active) {
+            return Ok(());
+        }
+        self.start(now)
     }
 
     /// The local certificate fingerprint.
@@ -129,7 +154,7 @@ impl Dtls {
 
     /// Poll for output from the DTLS instance.
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a> {
-        if !self.is_inited() {
+        if !self.started {
             return DtlsOutput::Timeout(not_happening());
         }
 
@@ -154,7 +179,7 @@ impl Dtls {
 
     /// Handle an incoming DTLS packet.
     pub fn handle_receive(&mut self, packet: &[u8]) -> Result<(), DtlsError> {
-        if !self.is_inited() {
+        if !self.started {
             debug!("Ignoring DTLS datagram prior to DTLS start");
             return Ok(());
         }
@@ -174,7 +199,7 @@ impl Dtls {
         }
 
         // Don't rely on the inner instance for proper pre-init behavior.
-        if !self.is_inited() {
+        if !self.started {
             return Err(make_handshake_pending_err());
         }
 
@@ -191,7 +216,7 @@ impl Dtls {
 
     /// Handle a timeout event.
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), DtlsError> {
-        if !self.is_inited() {
+        if !self.started {
             return Ok(());
         }
 
@@ -278,8 +303,8 @@ mod tests {
         let mut server = new_dtls(now, DtlsVersion::Dtls12);
         client.set_active(true);
         server.set_active(false);
-        client.handle_timeout(now).unwrap();
-        server.handle_timeout(now).unwrap();
+        client.start(now).unwrap();
+        server.start(now).unwrap();
 
         let data = b"retry after auto-sense";
         let err = client.handle_input(data).unwrap_err();

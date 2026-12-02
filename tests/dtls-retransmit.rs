@@ -34,7 +34,7 @@ use str0m::{Candidate, Input, Output, Reason, Rtc};
 use tracing::info_span;
 
 mod common;
-use common::{TestRtc, init_crypto_default, progress};
+use common::{Peer, TestRtc, init_crypto_default, negotiate, progress};
 
 #[test]
 fn dtls_retransmit_emitted_in_same_poll_pass() {
@@ -330,4 +330,32 @@ fn dtls_handshake_completes_under_packet_loss() {
             r.is_connected()
         );
     }
+}
+
+#[test]
+fn sdp_handshake_starts_when_late_ice_candidates_arrive() -> Result<(), RtcError> {
+    init_crypto_default();
+    let mut left = TestRtc::new(Peer::Left);
+    let mut right = TestRtc::new(Peer::Right);
+    negotiate(&mut left, &mut right, |changes| {
+        changes.add_channel("late-ice".into());
+    });
+
+    // Keep driving both endpoints while no candidate pair can carry the first flight.
+    let delay = Duration::from_secs(60);
+    while left.duration().min(right.duration()) < delay {
+        progress(&mut left, &mut right)?;
+    }
+    let left_host = left.add_host_candidate((Ipv4Addr::new(192, 0, 2, 1), 7001).into());
+    let right_host = right.add_host_candidate((Ipv4Addr::new(192, 0, 2, 2), 7002).into());
+    left.add_remote_candidate(right_host);
+    right.add_remote_candidate(left_host);
+
+    for _ in 0..1000 {
+        progress(&mut left, &mut right)?;
+        if left.is_connected() && right.is_connected() {
+            return Ok(());
+        }
+    }
+    panic!("original RTCs did not connect after late ICE trickle");
 }

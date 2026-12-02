@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
   * Speed up NACK processing for large retransmission queues #1195
   * Correct RTCP RTT rounding and timestamp wraparound #1165
   * Draw ICE credentials, STUN ids and SSRCs from the provider random source #1207
