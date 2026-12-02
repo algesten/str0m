@@ -112,7 +112,7 @@ impl<'a> SdpApi<'a> {
             }
         }
 
-        if self.rtc.dtls_role().is_none() {
+        if self.rtc.dtls.role().is_none() {
             // The side that makes the first offer is the controlling side, unless they
             // are ICE Lite, in which case the roles are reversed (see RFC 5245).
             self.rtc.ice.set_controlling(offer.session.ice_lite());
@@ -129,7 +129,7 @@ impl<'a> SdpApi<'a> {
         apply_offer(&mut self.rtc.session, offer)?;
 
         // Handle potentially new m=application line.
-        let client = self.rtc.dtls_role().expect("DTLS role is set");
+        let client = self.rtc.dtls.role().expect("DTLS role is set");
 
         // Generate local sctp-init for the answer:
         // When the remote included a=sctp-init, we reciprocate (§5.4).
@@ -234,7 +234,7 @@ impl<'a> SdpApi<'a> {
         apply_answer(&mut self.rtc.session, pending.changes, answer)?;
 
         // Handle potentially new m=application line.
-        let client = self.rtc.dtls_role().expect("DTLS role is set");
+        let client = self.rtc.dtls.role().expect("DTLS role is set");
 
         if expected_snap_answer && !has_snap {
             debug!("Remote answer did not accept SNAP, falling back to regular SCTP handshake");
@@ -677,7 +677,7 @@ fn apply_direct_changes(rtc: &mut Rtc, mut changes: Changes) {
 }
 
 fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
-    if rtc.dtls_role().is_none() {
+    if rtc.dtls.role().is_none() {
         // The side that makes the first offer is the controlling side, unless they
         // are ICE Lite, in which case the roles are reversed (see RFC 5245).
         rtc.ice.set_controlling(!rtc.ice.ice_lite());
@@ -792,7 +792,7 @@ fn add_ice_details(
 }
 
 fn set_dtls_role(rtc: &mut Rtc, remote_sdp: &Sdp) {
-    if rtc.dtls_role().is_some() {
+    if rtc.dtls.role().is_some() {
         return;
     }
 
@@ -809,7 +809,7 @@ fn set_dtls_role(rtc: &mut Rtc, remote_sdp: &Sdp) {
         }
     };
 
-    rtc.pending_dtls_role = Some(setup == Setup::Active);
+    rtc.dtls.set_role(setup == Setup::Active);
 }
 
 fn extract_max_message_size(app_line: &MediaLine) -> Option<u32> {
@@ -1682,7 +1682,7 @@ impl<'a, 'b> AsSdpParams<'a, 'b> {
             Setup::ActPass
         } else {
             // This is an answer — use the negotiated DTLS role
-            match rtc.dtls_role() {
+            match rtc.dtls.role() {
                 Some(true) => Setup::Active,
                 Some(false) => Setup::Passive,
                 None => Setup::ActPass,
