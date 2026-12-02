@@ -1755,7 +1755,7 @@ impl Rtc {
                     use config::KeyingMaterial;
                     let km_bytes = km.as_ref().to_vec();
                     debug!("DTLS set SRTP keying material and profile: {}", profile);
-                    let active = self.dtls.role().expect("DTLS must be inited by now");
+                    let active = self.dtls.is_active().expect("DTLS must be inited by now");
                     self.session.set_keying_material(
                         KeyingMaterial::new(&km_bytes),
                         &self.crypto_provider,

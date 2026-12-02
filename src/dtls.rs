@@ -136,7 +136,15 @@ impl Dtls {
     }
 
     fn is_started(&self) -> bool {
-        matches!(self.role, DtlsRole::Started(_))
+        self.is_active().is_some()
+    }
+
+    /// The client or server role configured on the DTLS backend.
+    pub fn is_active(&self) -> Option<bool> {
+        match self.role {
+            DtlsRole::Started(active) => Some(active),
+            _ => None,
+        }
     }
 
     /// The local certificate fingerprint.
