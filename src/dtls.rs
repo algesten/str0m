@@ -101,6 +101,10 @@ impl Dtls {
     }
 
     pub fn set_role(&mut self, active: bool) {
+        assert!(
+            matches!(self.role, DtlsRole::Unset),
+            "DTLS role already set"
+        );
         self.role = DtlsRole::Pending(active);
     }
 
