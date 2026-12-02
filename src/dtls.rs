@@ -109,9 +109,9 @@ impl Dtls {
     }
 
     pub fn start(&mut self, now: Instant) -> Result<(), DtlsError> {
-        let Some(active) = self.pending_role() else {
-            return Ok(());
-        };
+        let active = self
+            .pending_role()
+            .expect("DTLS start requires a pending role");
 
         debug!("DTLS setup is: {:?}", active);
         self.instance.set_active(active);
