@@ -28,16 +28,21 @@ struct IoBuffer {
     outgoing: VecDeque<Vec<u8>>,
 }
 
+/// Max incoming bytes that can be held while waiting for OpenSSL to read them.
+const MAX_INCOMING_BUFFERED: usize = 30_000;
+
 impl IoBuffer {
-    fn set_incoming(&mut self, buf: &[u8]) {
+    /// Queues a datagram for OpenSSL to read.
+    ///
+    /// Returns `false` and drops the datagram when it does not fit.
+    fn set_incoming(&mut self, buf: &[u8]) -> bool {
+        if self.incoming.len() + buf.len() > MAX_INCOMING_BUFFERED {
+            return false;
+        }
+
         self.incoming.extend_from_slice(buf);
 
-        // Each packet ought to be ~MTU 1400. If openssl is
-        // not consuming all incoming data, we got some problem.
-        assert!(
-            self.incoming.len() < 30_000,
-            "Incoming DTLS data is not being consumed"
-        );
+        true
     }
 
     fn pop_outgoing(&mut self) -> Option<Vec<u8>> {
@@ -63,7 +68,7 @@ impl io::Read for IoBuffer {
             self.incoming.drain(..max);
         }
 
-        Ok(n)
+        Ok(max)
     }
 }
 
@@ -339,7 +344,9 @@ impl OsslDtlsImpl {
         let Some(stream) = self.tls.inner_mut() else {
             return Err(handshake_failed().into());
         };
-        stream.set_incoming(m);
+        if !stream.set_incoming(m) {
+            debug!("Incoming DTLS buffer full, dropping {} bytes", m.len());
+        }
 
         // Try to complete handshake
         if self.tls.is_handshaking() {
@@ -536,6 +543,11 @@ impl DtlsInstance for OsslDtlsInstance {
     }
 
     fn handle_packet(&mut self, packet: &[u8]) -> Result<(), DtlsImplError> {
+        // The peer has closed the session: there is nothing more to read.
+        if self.close_notify_received {
+            return Ok(());
+        }
+
         // OpenSSL returns one record per read, and a datagram can carry several.
         // Read until OpenSSL has no more input, so that nothing is left behind.
         let mut read = self.inner.handle_receive(packet);
