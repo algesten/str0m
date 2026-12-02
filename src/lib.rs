@@ -1564,7 +1564,8 @@ impl Rtc {
     }
 
     fn init_dtls(&mut self, active: bool) -> Result<(), RtcError> {
-        if self.dtls.role().is_some() {
+        let has_dtls_role = self.dtls.role().is_some();
+        if has_dtls_role {
             return Ok(());
         }
         self.dtls.set_role(active);

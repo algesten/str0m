@@ -112,7 +112,8 @@ impl<'a> SdpApi<'a> {
             }
         }
 
-        if self.rtc.dtls.role().is_none() {
+        let has_dtls_role = self.rtc.dtls.role().is_some();
+        if !has_dtls_role {
             // The side that makes the first offer is the controlling side, unless they
             // are ICE Lite, in which case the roles are reversed (see RFC 5245).
             self.rtc.ice.set_controlling(offer.session.ice_lite());
@@ -677,7 +678,8 @@ fn apply_direct_changes(rtc: &mut Rtc, mut changes: Changes) {
 }
 
 fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
-    if rtc.dtls.role().is_none() {
+    let has_dtls_role = rtc.dtls.role().is_some();
+    if !has_dtls_role {
         // The side that makes the first offer is the controlling side, unless they
         // are ICE Lite, in which case the roles are reversed (see RFC 5245).
         rtc.ice.set_controlling(!rtc.ice.ice_lite());
@@ -792,7 +794,8 @@ fn add_ice_details(
 }
 
 fn set_dtls_role(rtc: &mut Rtc, remote_sdp: &Sdp) {
-    if rtc.dtls.role().is_some() {
+    let has_dtls_role = rtc.dtls.role().is_some();
+    if has_dtls_role {
         return;
     }
 
