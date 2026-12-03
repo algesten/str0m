@@ -1,6 +1,6 @@
 # Unreleased
 
-  * Accept SDP candidate attributes in any order (RFC compatibility) #1218
+  * Accept SDP ICE candidate extensions in any order #1218
   * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
   * Speed up NACK processing for large retransmission queues #1195
   * Correct RTCP RTT rounding and timestamp wraparound #1165
