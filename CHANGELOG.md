@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Accept SDP candidate attributes in any order (RFC compatibility) #1218
   * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
   * Speed up NACK processing for large retransmission queues #1195
   * Correct RTCP RTT rounding and timestamp wraparound #1165
@@ -14,7 +15,6 @@
   * Put ICE candidates on the first bundled media section #1187
   * Expose local ICE candidate preference in `RtcConfig` #1180
   * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170
-  * Accept SDP candidate attributes in any order (RFC compatibility) #1218
 
 # 0.26.0
 
