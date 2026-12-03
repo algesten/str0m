@@ -14,6 +14,7 @@
   * Put ICE candidates on the first bundled media section #1187
   * Expose local ICE candidate preference in `RtcConfig` #1180
   * Use provider SCTP randomness and return SCTP setup errors (breaking) #1170
+  * Accept SDP candidate attributes in any order (RFC compatibility) #1218
 
 # 0.26.0
 
