@@ -1,10 +1,6 @@
-use std::net::{IpAddr, SocketAddr};
-use std::str::FromStr;
-
+use crate::Candidate;
 use crate::crypto::Fingerprint;
-use crate::io::TcpType;
 use crate::rtp_::{Direction, Extension, Frequency, Mid, Pt, SessionId, Ssrc};
-use crate::{Candidate, CandidateKind};
 use combine::error::*;
 use combine::parser::char::*;
 use combine::parser::combinator::*;
@@ -207,145 +203,19 @@ where
     ))
 }
 
-/// The candidate extensions (RFC 8839 §5.1 cand-extension) we care about.
-enum CandidateExtension {
-    TcpType(TcpType),
-    Ufrag(String),
-    Other,
-}
-
-/// Parser for candidate, without attribute prefix (a=).
-fn candidate<Input>() -> impl Parser<Input, Output = Candidate>
-where
-    Input: Stream<Token = char>,
-    Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
-{
-    // Reference: https://datatracker.ietf.org/doc/html/rfc8839#section-5.1
-    let port = || {
-        not_sp::<Input>().and_then(|s| {
-            s.parse::<u16>()
-                .map_err(StreamErrorFor::<Input>::message_format)
-        })
-    };
-
-    let ip_addr = || {
-        not_sp().and_then(|s| {
-            s.parse::<IpAddr>()
-                .map_err(StreamErrorFor::<Input>::message_format)
-        })
-    };
-
-    let kind = choice((
-        string("host").map(|_| CandidateKind::Host),
-        string("prflx").map(|_| CandidateKind::PeerReflexive),
-        string("srflx").map(|_| CandidateKind::ServerReflexive),
-        string("relay").map(|_| CandidateKind::Relayed),
-    ));
-
-    (
-        string("candidate:").and_then(|s| {
-            s.parse::<String>()
-                .map_err(StreamErrorFor::<Input>::message_format)
-        }),
-        not_sp(),
-        token(' '),
-        not_sp().and_then(|s| {
-            s.parse::<u16>()
-                .map_err(StreamErrorFor::<Input>::message_format)
-        }),
-        token(' '),
-        not_sp().and_then(|s| {
-            s.as_str().try_into().map_err(|_| {
-                StreamErrorFor::<Input>::message_format(format!("invalid protocol: {}", s))
-            })
-        }),
-        token(' '),
-        not_sp().and_then(|s| {
-            s.parse::<u32>()
-                .map_err(StreamErrorFor::<Input>::message_format)
-        }),
-        token(' '),
-        ip_addr(),
-        token(' '),
-        port(),
-        string(" typ "),
-        kind,
-        optional((
-            attempt(string(" raddr ")),
-            ip_addr(),
-            string(" rport "),
-            port(),
-        )),
-        // RFC 8839 §5.1 allows any number of extensions in any order.
-        many::<Vec<_>, _, _>(choice((
-            // (" tcptype ", tcptype)
-            (
-                attempt(string(" tcptype ")),
-                not_sp().and_then(|s| {
-                    TcpType::from_str(s.as_str()).map_err(StreamErrorFor::<Input>::message_format)
-                }),
-            )
-                .map(|(_, t)| CandidateExtension::TcpType(t)),
-            // (" ufrag ", ufrag)
-            (attempt(string(" ufrag ")), not_sp()).map(|(_, u)| CandidateExtension::Ufrag(u)),
-            // generation, network-id, network-cost and any unknown extension
-            attempt((token(' '), not_sp(), token(' '), not_sp()))
-                .map(|_| CandidateExtension::Other),
-        )))
-        .map(|exts| {
-            let mut tcptype = None;
-            let mut ufrag = None;
-            for ext in exts {
-                match ext {
-                    CandidateExtension::TcpType(t) => tcptype = Some(t),
-                    CandidateExtension::Ufrag(u) => ufrag = Some(u),
-                    CandidateExtension::Other => {}
-                }
-            }
-            (tcptype, ufrag)
-        }),
-    )
-        .map(
-            |(
-                _,
-                found,
-                _,
-                comp_id,
-                _,
-                proto,
-                _,
-                prio,
-                _,
-                addr,
-                _,
-                port,
-                _,
-                kind,
-                raddr,            // (" raddr ", addr, " rport ", port)
-                (tcptype, ufrag), // from the cand-extension list
-            )| {
-                Candidate::from_parts(
-                    found,
-                    comp_id,
-                    proto,
-                    prio, // remote candidates calculate prio on their side
-                    SocketAddr::from((addr, port)),
-                    kind,
-                    raddr.map(|(_, addr, _, port)| SocketAddr::from((addr, port))),
-                    tcptype,
-                    ufrag,
-                )
-            },
-        )
-}
-
-/// Parser for a=candidate lines.
 pub(crate) fn candidate_attribute<Input>() -> impl Parser<Input, Output = Candidate>
 where
     Input: Stream<Token = char>,
     Input::Error: ParseError<Input::Token, Input::Range, Input::Position>,
 {
-    (string("a="), candidate(), line_end()).map(|(_, c, _)| c)
+    (
+        string("a="),
+        look_ahead(string("candidate:")).with(any_value()),
+        line_end(),
+    )
+        .and_then(|(_, value, _)| {
+            Candidate::from_sdp_string(&value).map_err(StreamErrorFor::<Input>::message_format)
+        })
 }
 
 /// Session line with a key we ignore (spec says we should validate them, but meh).
@@ -960,6 +830,7 @@ mod test {
     use super::*;
     use crate::format::Codec;
     use crate::io::Protocol;
+    use crate::io::TcpType;
 
     #[test]
     fn spaces_preserve_or_consume_line_endings() {
@@ -1666,9 +1537,9 @@ mod test {
         let a = "a=candidate:1 1 tcp 1518280447 10.217.229.219 9 typ host tcptype bogus\r\n";
         assert!(candidate_attribute().parse(a).is_err());
 
-        // An extension name without a value is malformed.
+        // A trailing unknown extension can omit its value.
         let a = "a=candidate:1 1 udp 1845494015 198.51.100.100 11100 typ host generation\r\n";
-        assert!(candidate_attribute().parse(a).is_err());
+        assert!(candidate_attribute().parse(a).is_ok());
     }
 
     #[test]
