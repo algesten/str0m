@@ -86,13 +86,6 @@ fn count_sr(rtc: &mut TestRtc, ssrc: Ssrc) -> usize {
         .count()
 }
 
-/// Drains raw packet events and counts received SR requests for `ssrc`.
-fn count_sr_req(rtc: &mut TestRtc, ssrc: Ssrc) -> usize {
-    drain_rtcp_rx(rtc)
-        .filter(|rtcp| matches!(rtcp, Rtcp::SrReq(req) if req.ssrc == ssrc))
-        .count()
-}
-
 fn drain_rtcp_rx(rtc: &mut TestRtc) -> impl Iterator<Item = Rtcp> {
     let events: Vec<_> = rtc.events.drain(..).collect();
     events.into_iter().filter_map(|(_, event)| {
@@ -104,4 +97,11 @@ fn drain_rtcp_rx(rtc: &mut TestRtc) -> impl Iterator<Item = Rtcp> {
         };
         Some(rtcp)
     })
+}
+
+/// Drains raw packet events and counts received SR requests for `ssrc`.
+fn count_sr_req(rtc: &mut TestRtc, ssrc: Ssrc) -> usize {
+    drain_rtcp_rx(rtc)
+        .filter(|rtcp| matches!(rtcp, Rtcp::SrReq(req) if req.ssrc == ssrc))
+        .count()
 }
