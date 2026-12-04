@@ -440,4 +440,18 @@ impl<'a> DirectApi<'a> {
     pub fn send_pli_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
         self.rtc.session.send_pli_feedback(sender_ssrc, media_ssrc);
     }
+
+    /// Send a Sender Report request (RTCP-SR-REQ, PT=205 FMT=5) for a media stream,
+    /// choosing the `sender_ssrc` of the outgoing RTCP feedback.
+    ///
+    /// The request is queued into the regular RTCP compound packet. `media_ssrc` is the
+    /// SSRC of the stream a Sender Report is requested for. A peer that supports
+    /// [RFC 6051](https://www.rfc-editor.org/rfc/rfc6051#section-3.2) answers with a
+    /// Sender Report, which lets the receiver synchronize tracks sooner.
+    ///
+    /// str0m answers a request for one of its own send streams by sending a Sender
+    /// Report on the next timeout.
+    pub fn send_sr_req(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
+        self.rtc.session.send_sr_req(sender_ssrc, media_ssrc);
+    }
 }

@@ -48,6 +48,10 @@ impl RtcpHeader {
                         // each fci is one word: [pid, blp]
                         fci_length / 4
                     }
+                    TransportType::SenderReportRequest => {
+                        // RTCP-SR-REQ has no Feedback Control Information.
+                        1
+                    }
                     TransportType::TransportWide => {
                         // TODO
                         0
