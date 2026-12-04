@@ -2,6 +2,9 @@
 
   * Correct RTCP RTT rounding and timestamp wraparound #1165
   * Preserve a rejected SDP application section without starting SCTP #1183
+  * Return an error for DTLS datagrams after a failed OpenSSL handshake
+  * Read every DTLS record in a datagram with the OpenSSL backend
+  * Limit how much unread DTLS input the OpenSSL backend buffers
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
