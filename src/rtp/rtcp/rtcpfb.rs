@@ -13,6 +13,7 @@ pub enum RtcpFb {
     Goodbye(Ssrc),                            // tx -> rx
     Nack(Ssrc, ReportList<NackEntry>),        // rx -> tx
     Pli(Ssrc),                                // rx -> tx
+    SrReq(Ssrc),                              // rx -> tx
     Fir(FirEntry),                            // rx -> tx
     Twcc(Twcc),                               // rx -> tx
     Remb(Remb),                               // rx -> tx
@@ -64,6 +65,9 @@ impl RtcpFb {
                 Rtcp::Pli(v) => {
                     q.push(RtcpFb::Pli(v.ssrc));
                 }
+                Rtcp::SrReq(v) => {
+                    q.push(RtcpFb::SrReq(v.ssrc));
+                }
                 Rtcp::Fir(v) => {
                     q.extend(v.reports.into_iter().map(RtcpFb::Fir));
                 }
@@ -91,6 +95,7 @@ impl RtcpFb {
             RtcpFb::Goodbye(v) => *v,
             RtcpFb::Nack(v, _) => *v,
             RtcpFb::Pli(v) => *v,
+            RtcpFb::SrReq(v) => *v,
             RtcpFb::Fir(v) => v.ssrc,
             RtcpFb::Twcc(v) => v.ssrc,
             RtcpFb::Remb(v) => v.ssrcs.first().map(|ssrc| (*ssrc).into()).unwrap_or(v.ssrc),

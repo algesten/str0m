@@ -27,13 +27,13 @@ use crate::rtp_::Direction;
 use crate::rtp_::ExtensionValues;
 use crate::rtp_::MediaTime;
 use crate::rtp_::MidRid;
-use crate::rtp_::Pli;
 use crate::rtp_::Pt;
 use crate::rtp_::SRTCP_OVERHEAD;
 use crate::rtp_::SeqNo;
 use crate::rtp_::SeqNoWindow;
 use crate::rtp_::{Bitrate, ExtensionMap, Goodbye, Mid, ReportList, Rtcp, RtcpFb};
 use crate::rtp_::{Dlrr, DlrrItem, ExtendedReport, ReportBlock};
+use crate::rtp_::{Pli, SrReq};
 use crate::rtp_::{RtpHeader, SessionId, TwccPacketId};
 use crate::rtp_::{SrtpContext, Ssrc};
 use crate::rtp_::{TwccRecvRegister, TwccSendRegister};
@@ -492,6 +492,16 @@ impl Session {
     /// SSRC is set to `sender_ssrc`.
     pub(crate) fn send_pli_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
         self.feedback_tx.push_back(Rtcp::Pli(Pli {
+            sender_ssrc,
+            ssrc: media_ssrc,
+        }));
+    }
+
+    /// Enqueue a Sender Report request (RTCP-SR-REQ, PT=205 FMT=5) for `media_ssrc`, to
+    /// be sent as part of the regular RTCP compound packet. The feedback packet's sender
+    /// SSRC is set to `sender_ssrc`.
+    pub(crate) fn send_sr_req(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
+        self.feedback_tx.push_back(Rtcp::SrReq(SrReq {
             sender_ssrc,
             ssrc: media_ssrc,
         }));
