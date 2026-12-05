@@ -52,6 +52,10 @@ impl RtcpHeader {
                         // TODO
                         0
                     }
+                    TransportType::SenderReportRequest => {
+                        // RTCP-SR-REQ has no Feedback Control Information.
+                        1
+                    }
                 }
             }
             RtcpType::PayloadSpecificFeedback => {

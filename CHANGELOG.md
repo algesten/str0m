@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Add `DirectApi::send_sr_req` to request an RTCP Sender Report (breaking) #1220
   * Accept SDP ICE candidate extensions in any order #1218
   * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
   * Speed up NACK processing for large retransmission queues #1195

@@ -32,6 +32,7 @@ use crate::rtp_::Pt;
 use crate::rtp_::SRTCP_OVERHEAD;
 use crate::rtp_::SeqNo;
 use crate::rtp_::SeqNoWindow;
+use crate::rtp_::SrReq;
 use crate::rtp_::{Bitrate, ExtensionMap, Goodbye, Mid, ReportList, Rtcp, RtcpFb};
 use crate::rtp_::{Dlrr, DlrrItem, ExtendedReport, ReportBlock};
 use crate::rtp_::{RtpHeader, SessionId, TwccPacketId};
@@ -469,6 +470,26 @@ impl Session {
         Some(())
     }
 
+    /// Enqueue a Picture Loss Indication (PLI, PT=206 FMT=1) for `media_ssrc`, to be
+    /// sent as part of the regular RTCP compound packet. The feedback packet's sender
+    /// SSRC is set to `sender_ssrc`.
+    pub(crate) fn send_pli_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
+        self.feedback_tx.push_back(Rtcp::Pli(Pli {
+            sender_ssrc,
+            ssrc: media_ssrc,
+        }));
+    }
+
+    /// Enqueue a Sender Report request (RTCP-SR-REQ, PT=205 FMT=5) for `media_ssrc`, to
+    /// be sent as part of the regular RTCP compound packet. The feedback packet's sender
+    /// SSRC is set to `sender_ssrc`.
+    pub(crate) fn send_sr_req(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
+        self.feedback_tx.push_back(Rtcp::SrReq(SrReq {
+            sender_ssrc,
+            ssrc: media_ssrc,
+        }));
+    }
+
     /// Enqueue an application-specific feedback message (PSFB FMT=15, PT=206) for
     /// transmission as part of the regular RTCP compound packet.
     pub(crate) fn send_app_specific_feedback(
@@ -485,16 +506,6 @@ impl Session {
         };
         self.feedback_tx
             .push_back(Rtcp::AppSpecificFeedback(feedback));
-    }
-
-    /// Enqueue a Picture Loss Indication (PLI, PT=206 FMT=1) for `media_ssrc`, to be
-    /// sent as part of the regular RTCP compound packet. The feedback packet's sender
-    /// SSRC is set to `sender_ssrc`.
-    pub(crate) fn send_pli_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
-        self.feedback_tx.push_back(Rtcp::Pli(Pli {
-            sender_ssrc,
-            ssrc: media_ssrc,
-        }));
     }
 
     pub fn handle_rtp_receive(&mut self, now: Instant, message: &[u8], wake: &mut Wake) {

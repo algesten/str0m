@@ -65,6 +65,11 @@ pub enum TransportType {
     ///
     /// Definition: <https://tools.ietf.org/html/draft-holmer-rmcat-transport-wide-cc-extensions-01>
     TransportWide = 15,
+
+    /// Sender Report request (RTCP-SR-REQ).
+    ///
+    /// Definition: <https://www.rfc-editor.org/rfc/rfc6051#section-3.2>
+    SenderReportRequest = 5,
 }
 
 impl TryFrom<u8> for TransportType {
@@ -75,6 +80,7 @@ impl TryFrom<u8> for TransportType {
         match v {
             1 => Ok(Nack),
             15 => Ok(TransportWide),
+            5 => Ok(SenderReportRequest),
             _ => {
                 trace!("Uknown TransportType: {}", v);
                 Err("Uknown TransportType")

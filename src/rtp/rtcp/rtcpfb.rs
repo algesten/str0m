@@ -16,6 +16,7 @@ pub enum RtcpFb {
     Fir(FirEntry),                            // rx -> tx
     Twcc(Twcc),                               // rx -> tx
     Remb(Remb),                               // rx -> tx
+    SrReq(Ssrc),                              // rx -> tx
     AppSpecificFeedback(AppSpecificFeedback), // not stream-routed
 }
 
@@ -73,6 +74,9 @@ impl RtcpFb {
                 Rtcp::Remb(v) => {
                     q.push(RtcpFb::Remb(v));
                 }
+                Rtcp::SrReq(v) => {
+                    q.push(RtcpFb::SrReq(v.ssrc));
+                }
                 Rtcp::AppSpecificFeedback(v) => {
                     q.push(RtcpFb::AppSpecificFeedback(v));
                 }
@@ -94,6 +98,7 @@ impl RtcpFb {
             RtcpFb::Fir(v) => v.ssrc,
             RtcpFb::Twcc(v) => v.ssrc,
             RtcpFb::Remb(v) => v.ssrcs.first().map(|ssrc| (*ssrc).into()).unwrap_or(v.ssrc),
+            RtcpFb::SrReq(v) => *v,
             RtcpFb::AppSpecificFeedback(v) => v.media_ssrc,
         }
     }

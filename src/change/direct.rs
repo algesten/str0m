@@ -406,6 +406,34 @@ impl<'a> DirectApi<'a> {
         Some(stream)
     }
 
+    /// Send a Picture Loss Indication (PLI, PT=206 FMT=1) for a media stream,
+    /// choosing the `sender_ssrc` of the outgoing RTCP feedback.
+    ///
+    /// The PLI is queued into the regular RTCP compound packet. The `sender_ssrc`
+    /// sets the feedback packet's sender SSRC. `media_ssrc` is the SSRC of the
+    /// stream a keyframe is requested for.
+    ///
+    /// Unlike requesting a keyframe on a local receive stream, this does not require a
+    /// receive stream for `media_ssrc` and lets the caller choose the sender SSRC, so it
+    /// can relay a keyframe request for a stream sourced by the remote peer.
+    pub fn send_pli_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
+        self.rtc.session.send_pli_feedback(sender_ssrc, media_ssrc);
+    }
+
+    /// Send a Sender Report request (RTCP-SR-REQ, PT=205 FMT=5) for a media stream,
+    /// choosing the `sender_ssrc` of the outgoing RTCP feedback.
+    ///
+    /// The request is queued into the regular RTCP compound packet. `media_ssrc` is the
+    /// SSRC of the stream a Sender Report is requested for. A peer that supports
+    /// [RFC 6051](https://www.rfc-editor.org/rfc/rfc6051#section-3.2) answers with a
+    /// Sender Report, which lets the receiver synchronize tracks sooner.
+    ///
+    /// str0m answers a request for one of its own send streams by sending a Sender
+    /// Report on the next timeout.
+    pub fn send_sr_req(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
+        self.rtc.session.send_sr_req(sender_ssrc, media_ssrc);
+    }
+
     /// Send an application-specific feedback message (PSFB FMT=15, PT=206).
     ///
     /// The message is sent in its own standalone SRTCP compound datagram, prefixed
@@ -425,19 +453,5 @@ impl<'a> DirectApi<'a> {
             .send_app_specific_feedback(sender_ssrc, media_ssrc, payload);
         // Only queues RTCP feedback, drained from the transmit path; no timer.
         m.no_timeout();
-    }
-
-    /// Send a Picture Loss Indication (PLI, PT=206 FMT=1) for a media stream,
-    /// choosing the `sender_ssrc` of the outgoing RTCP feedback.
-    ///
-    /// The PLI is queued into the regular RTCP compound packet. The `sender_ssrc`
-    /// sets the feedback packet's sender SSRC. `media_ssrc` is the SSRC of the
-    /// stream a keyframe is requested for.
-    ///
-    /// Unlike requesting a keyframe on a local receive stream, this does not require a
-    /// receive stream for `media_ssrc` and lets the caller choose the sender SSRC, so it
-    /// can relay a keyframe request for a stream sourced by the remote peer.
-    pub fn send_pli_feedback(&mut self, sender_ssrc: Ssrc, media_ssrc: Ssrc) {
-        self.rtc.session.send_pli_feedback(sender_ssrc, media_ssrc);
     }
 }
