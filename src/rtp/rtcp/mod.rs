@@ -443,7 +443,12 @@ impl<'a> TryFrom<&'a [u8]> for Rtcp {
 
                 match tlfb {
                     TransportType::Nack => Rtcp::Nack(buf.try_into()?),
-                    TransportType::SenderReportRequest => Rtcp::SrReq(buf.try_into()?),
+                    TransportType::SenderReportRequest => {
+                        if header.length_words() != 3 {
+                            return Err("Invalid SR-REQ packet length");
+                        }
+                        Rtcp::SrReq(buf.try_into()?)
+                    }
                     TransportType::TransportWide => Rtcp::Twcc(buf.try_into()?),
                 }
             }

@@ -151,7 +151,7 @@ pub struct StreamTx {
     rtx_ratio_cap: Option<f32>,
 
     /// Last time we produced a SR.
-    last_sender_report: Instant,
+    last_sender_report: Option<Instant>,
 
     /// If we have a pending incoming keyframe request.
     pending_request_keyframe: Option<KeyframeRequestKind>,
@@ -383,7 +383,7 @@ impl StreamTx {
             blank_packet: RtpPacket::blank(),
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
             rtx_ratio_cap: DEFAULT_RTX_RATIO_CAP,
-            last_sender_report: already_happened(),
+            last_sender_report: None,
             pending_request_keyframe: None,
             pending_request_remb: None,
             stats: StreamTxStats::new(enable_stats),
@@ -1008,7 +1008,10 @@ impl StreamTx {
             // First handle_timeout sets the kind. No sender report until then.
             return not_happening();
         }
-        self.last_sender_report + intervals.for_audio(self.is_audio())
+        let Some(last) = self.last_sender_report else {
+            return already_happened();
+        };
+        last + intervals.for_audio(self.is_audio())
     }
 
     pub(crate) fn poll_keyframe_request(&mut self) -> Option<KeyframeRequestKind> {
@@ -1046,7 +1049,7 @@ impl StreamTx {
             }
             SrReq(_) => {
                 // Makes the stream due for a Sender Report on the next timeout.
-                self.last_sender_report = already_happened();
+                self.last_sender_report = None;
             }
             Fir(_) => {
                 self.stats.increase_firs();
@@ -1113,7 +1116,7 @@ impl StreamTx {
         }
 
         // Update timestamp to move time when next is created.
-        self.last_sender_report = now;
+        self.last_sender_report = Some(now);
     }
 
     fn create_sender_report(&self, now: Instant) -> SenderReport {
@@ -1361,7 +1364,7 @@ impl StreamTx {
         // Reset timing related fields
         self.last_used = already_happened();
         self.rtp_and_wallclock = None;
-        self.last_sender_report = already_happened();
+        self.last_sender_report = None;
 
         // Reset blank packet's SSRC
         self.blank_packet.header.ssrc = new_ssrc;
@@ -1789,7 +1792,7 @@ mod test {
         let mut stream = StreamTx::new(42.into(), None, MidRid(Mid::from("0"), None), false, 1200);
         let now = Instant::now();
         stream.kind = Some(MediaKind::Audio);
-        stream.last_sender_report = now;
+        stream.last_sender_report = Some(now);
 
         assert_eq!(
             stream.sender_report_at(RtcpReportIntervals {
@@ -1806,7 +1809,7 @@ mod test {
         let mut stream = StreamTx::new(ssrc, None, MidRid(Mid::from("0"), None), false, 1200);
         stream.kind = Some(MediaKind::Video);
         let now = Instant::now();
-        stream.last_sender_report = now;
+        stream.last_sender_report = Some(now);
         let intervals = RtcpReportIntervals {
             audio: Duration::from_secs(5),
             video: Duration::from_secs(7200),

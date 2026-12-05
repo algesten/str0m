@@ -44,8 +44,8 @@ impl<'a> TryFrom<&'a [u8]> for SrReq {
     type Error = &'static str;
 
     fn try_from(buf: &'a [u8]) -> Result<Self, Self::Error> {
-        if buf.len() < 8 {
-            return Err("SrReq less than 8 bytes");
+        if buf.len() != 8 {
+            return Err("SR-REQ body must be 8 bytes");
         }
 
         let sender_ssrc = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]).into();
