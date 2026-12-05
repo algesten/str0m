@@ -805,6 +805,15 @@ mod tests {
     /// first application data can share a datagram with that flight.
     #[test]
     fn delivers_data_bundled_with_final_handshake_flight() {
+        check_final_handshake_flight(false);
+    }
+
+    #[test]
+    fn final_flight_with_close_does_not_flush_queued_writes_after_shutdown() {
+        check_final_handshake_flight(true);
+    }
+
+    fn check_final_handshake_flight(close: bool) {
         let mut client = new_instance(true);
         let mut server = new_instance(false);
         client.handle_packet(&[]).unwrap();
@@ -827,13 +836,21 @@ mod tests {
         assert!(!client.inner.is_connected());
 
         server.send_application_data(b"early").unwrap();
+        if close {
+            client.send_application_data(b"queued").unwrap();
+            server.close().unwrap();
+        }
         let (early, _) = drain_output(&mut server);
         let datagram = [final_flight.concat(), early.concat()].concat();
 
         client.handle_packet(&datagram).unwrap();
 
         let (_, events) = drain_output(&mut client);
-        assert_eq!(events, [Event::Connected, Event::Data(b"early".to_vec())]);
+        let mut expected = vec![Event::Connected, Event::Data(b"early".to_vec())];
+        if close {
+            expected.push(Event::CloseNotify);
+        }
+        assert_eq!(events, expected);
     }
 
     const HANDSHAKE_ROUNDS: usize = 20;
