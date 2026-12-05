@@ -588,6 +588,13 @@ impl DtlsInstance for OsslDtlsInstance {
 
         self.collect_output();
 
+        // The peer can close in the final handshake flight, before queued writes
+        // ever become eligible for transmission.
+        if self.close_notify_received {
+            self.queued_app_data.clear();
+            return Ok(());
+        }
+
         // If we just became connected, flush any queued application data
         if self.inner.is_connected() {
             self.flush_queued_app_data()?;
