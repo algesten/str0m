@@ -1801,6 +1801,23 @@ mod test {
     }
 
     #[test]
+    fn sr_req_wakes_stream_with_a_long_regular_interval() {
+        let ssrc = 42.into();
+        let mut stream = StreamTx::new(ssrc, None, MidRid(Mid::from("0"), None), false, 1200);
+        stream.kind = Some(MediaKind::Video);
+        let now = Instant::now();
+        stream.last_sender_report = now;
+        let intervals = RtcpReportIntervals {
+            audio: Duration::from_secs(5),
+            video: Duration::from_secs(7200),
+        };
+
+        assert!(!stream.need_sr(now, intervals));
+        stream.handle_rtcp(now, RtcpFb::SrReq(ssrc));
+        assert!(stream.need_sr(now, intervals));
+    }
+
+    #[test]
     fn resend_history_is_retired_with_reset_buffers_and_ssrc() {
         let start = Instant::now();
         let codecs = CodecConfig::new_with_defaults();

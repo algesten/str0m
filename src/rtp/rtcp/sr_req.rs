@@ -75,4 +75,10 @@ mod test {
         Rtcp::read_packet(&buf[..n], &mut parsed);
         assert_eq!(parsed.pop_front(), Some(Rtcp::SrReq(req)));
     }
+
+    #[test]
+    fn sr_req_has_no_feedback_control_information() {
+        let two_ssrcs_and_one_fci_word = [0; 12];
+        assert!(SrReq::try_from(two_ssrcs_and_one_fci_word.as_slice()).is_err());
+    }
 }
