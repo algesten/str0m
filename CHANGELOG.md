@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Make the `rust-crypto` DTLS certificate without `aws-lc-rs` #1222
   * Add `DirectApi::send_sr_req` to request an RTCP Sender Report (breaking) #1220
   * Accept SDP ICE candidate extensions in any order #1218
   * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
