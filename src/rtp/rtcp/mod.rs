@@ -33,9 +33,6 @@ pub use nack::{Nack, NackEntry};
 mod pli;
 pub use pli::Pli;
 
-mod sr_req;
-pub use sr_req::SrReq;
-
 mod fir;
 pub use fir::{Fir, FirEntry};
 
@@ -45,10 +42,14 @@ pub use twcc::{Twcc, TwccPacketId, TwccRecvRegister, TwccSendRecord, TwccSendReg
 mod rtcpfb;
 pub use rtcpfb::RtcpFb;
 
-mod psfbapp;
 mod remb;
-pub use psfbapp::AppSpecificFeedback;
 pub use remb::Remb;
+
+mod sr_req;
+pub use sr_req::SrReq;
+
+mod psfbapp;
+pub use psfbapp::AppSpecificFeedback;
 
 use super::SeqNo;
 use super::Ssrc;
@@ -87,14 +88,14 @@ pub enum Rtcp {
     Nack(Nack),
     /// Picture Loss Indiciation. When decoding a picture is not possible.
     Pli(Pli),
-    /// Sender Report request (RTCP-SR-REQ). Asks a sender for an immediate Sender Report.
-    SrReq(SrReq),
     /// Full Intra Request. Complete restart of a video decoder.
     Fir(Fir),
     /// Transport Wide Congestion Control. Feedback for every received RTP packet.
     Twcc(Twcc),
     /// Receiver Estimated Maximum Bitrate. Feedback to the sender about the maximum bitrate.
     Remb(Remb),
+    /// Sender Report request (RTCP-SR-REQ). Asks a sender for an immediate Sender Report.
+    SrReq(SrReq),
     /// Application-specific Payload-Specific Feedback (FMT=15, PT=206) that is not REMB.
     /// Used for application-specific PSFB feedback (RFC 4585 Section 6.4).
     AppSpecificFeedback(AppSpecificFeedback),
@@ -243,10 +244,10 @@ impl Rtcp {
             Rtcp::Goodbye(v) => v.reports.is_full(),
             Rtcp::Nack(v) => v.reports.is_full(),
             Rtcp::Pli(_) => true,
-            Rtcp::SrReq(_) => true,
             Rtcp::Fir(v) => v.reports.is_full(),
             Rtcp::Twcc(_) => true,
             Rtcp::Remb(_) => true,
+            Rtcp::SrReq(_) => true,
             Rtcp::AppSpecificFeedback(_) => true,
         }
     }
@@ -269,13 +270,13 @@ impl Rtcp {
             Rtcp::Nack(v) => v.reports.is_empty(),
             // Nack is never empty
             Rtcp::Pli(_) => false,
-            Rtcp::SrReq(_) => false,
             // Fir can be merged to empty.
             Rtcp::Fir(v) => v.reports.is_empty(),
             // A twcc report is never empty.
             Rtcp::Twcc(_) => false,
             // A REMB report is never empty.
             Rtcp::Remb(_) => false,
+            Rtcp::SrReq(_) => false,
             // An AppSpecificFeedback report is never empty.
             Rtcp::AppSpecificFeedback(_) => false,
         }
@@ -352,10 +353,10 @@ impl Rtcp {
             SourceDescription(_) => 2,
             Nack(_) => 3,
             Pli(_) => 4,
-            SrReq(_) => 5,
-            Fir(_) => 6,
-            Twcc(_) => 7,
-            Remb(_) => 8,
+            Fir(_) => 5,
+            Twcc(_) => 6,
+            Remb(_) => 7,
+            SrReq(_) => 8,
             AppSpecificFeedback(_) => 9,
             ExtendedReport(_) => 10,
 
@@ -375,10 +376,10 @@ impl RtcpPacket for Rtcp {
             Rtcp::Goodbye(v) => v.header(),
             Rtcp::Nack(v) => v.header(),
             Rtcp::Pli(v) => v.header(),
-            Rtcp::SrReq(v) => v.header(),
             Rtcp::Fir(v) => v.header(),
             Rtcp::Twcc(v) => v.header(),
             Rtcp::Remb(v) => v.header(),
+            Rtcp::SrReq(v) => v.header(),
             Rtcp::AppSpecificFeedback(v) => v.header(),
         }
     }
@@ -392,10 +393,10 @@ impl RtcpPacket for Rtcp {
             Rtcp::Goodbye(v) => v.length_words(),
             Rtcp::Nack(v) => v.length_words(),
             Rtcp::Pli(v) => v.length_words(),
-            Rtcp::SrReq(v) => v.length_words(),
             Rtcp::Fir(v) => v.length_words(),
             Rtcp::Twcc(v) => v.length_words(),
             Rtcp::Remb(v) => v.length_words(),
+            Rtcp::SrReq(v) => v.length_words(),
             Rtcp::AppSpecificFeedback(v) => v.length_words(),
         }
     }
@@ -409,10 +410,10 @@ impl RtcpPacket for Rtcp {
             Rtcp::Goodbye(v) => v.write_to(buf),
             Rtcp::Nack(v) => v.write_to(buf),
             Rtcp::Pli(v) => v.write_to(buf),
-            Rtcp::SrReq(v) => v.write_to(buf),
             Rtcp::Fir(v) => v.write_to(buf),
             Rtcp::Twcc(v) => v.write_to(buf),
             Rtcp::Remb(v) => v.write_to(buf),
+            Rtcp::SrReq(v) => v.write_to(buf),
             Rtcp::AppSpecificFeedback(v) => v.write_to(buf),
         }
     }
@@ -443,13 +444,13 @@ impl<'a> TryFrom<&'a [u8]> for Rtcp {
 
                 match tlfb {
                     TransportType::Nack => Rtcp::Nack(buf.try_into()?),
+                    TransportType::TransportWide => Rtcp::Twcc(buf.try_into()?),
                     TransportType::SenderReportRequest => {
                         if header.length_words() != 3 {
                             return Err("Invalid SR-REQ packet length");
                         }
                         Rtcp::SrReq(buf.try_into()?)
                     }
-                    TransportType::TransportWide => Rtcp::Twcc(buf.try_into()?),
                 }
             }
             RtcpType::PayloadSpecificFeedback => {

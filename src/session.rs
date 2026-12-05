@@ -27,13 +27,14 @@ use crate::rtp_::Direction;
 use crate::rtp_::ExtensionValues;
 use crate::rtp_::MediaTime;
 use crate::rtp_::MidRid;
+use crate::rtp_::Pli;
 use crate::rtp_::Pt;
 use crate::rtp_::SRTCP_OVERHEAD;
 use crate::rtp_::SeqNo;
 use crate::rtp_::SeqNoWindow;
+use crate::rtp_::SrReq;
 use crate::rtp_::{Bitrate, ExtensionMap, Goodbye, Mid, ReportList, Rtcp, RtcpFb};
 use crate::rtp_::{Dlrr, DlrrItem, ExtendedReport, ReportBlock};
-use crate::rtp_::{Pli, SrReq};
 use crate::rtp_::{RtpHeader, SessionId, TwccPacketId};
 use crate::rtp_::{SrtpContext, Ssrc};
 use crate::rtp_::{TwccRecvRegister, TwccSendRegister};
@@ -469,24 +470,6 @@ impl Session {
         Some(())
     }
 
-    /// Enqueue an application-specific feedback message (PSFB FMT=15, PT=206) for
-    /// transmission as part of the regular RTCP compound packet.
-    pub(crate) fn send_app_specific_feedback(
-        &mut self,
-        sender_ssrc: Ssrc,
-        media_ssrc: Ssrc,
-        payload: impl Into<Arc<[u8]>>,
-    ) {
-        use crate::rtp_::AppSpecificFeedback as RtcpAppFeedback;
-        let feedback = RtcpAppFeedback {
-            sender_ssrc,
-            media_ssrc,
-            payload: payload.into(),
-        };
-        self.feedback_tx
-            .push_back(Rtcp::AppSpecificFeedback(feedback));
-    }
-
     /// Enqueue a Picture Loss Indication (PLI, PT=206 FMT=1) for `media_ssrc`, to be
     /// sent as part of the regular RTCP compound packet. The feedback packet's sender
     /// SSRC is set to `sender_ssrc`.
@@ -505,6 +488,24 @@ impl Session {
             sender_ssrc,
             ssrc: media_ssrc,
         }));
+    }
+
+    /// Enqueue an application-specific feedback message (PSFB FMT=15, PT=206) for
+    /// transmission as part of the regular RTCP compound packet.
+    pub(crate) fn send_app_specific_feedback(
+        &mut self,
+        sender_ssrc: Ssrc,
+        media_ssrc: Ssrc,
+        payload: impl Into<Arc<[u8]>>,
+    ) {
+        use crate::rtp_::AppSpecificFeedback as RtcpAppFeedback;
+        let feedback = RtcpAppFeedback {
+            sender_ssrc,
+            media_ssrc,
+            payload: payload.into(),
+        };
+        self.feedback_tx
+            .push_back(Rtcp::AppSpecificFeedback(feedback));
     }
 
     pub fn handle_rtp_receive(&mut self, now: Instant, message: &[u8], wake: &mut Wake) {

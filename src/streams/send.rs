@@ -1044,18 +1044,18 @@ impl StreamTx {
                 self.stats.increase_plis();
                 self.pending_request_keyframe = Some(KeyframeRequestKind::Pli);
             }
-            SrReq(_) => {
-                // Makes the stream due for a Sender Report on the next timeout.
-                self.last_sender_report = already_happened();
-            }
             Fir(_) => {
                 self.stats.increase_firs();
                 self.pending_request_keyframe = Some(KeyframeRequestKind::Fir);
             }
+            Twcc(_) => unreachable!("TWCC should be handled on session level"),
             Remb(r) => {
                 self.pending_request_remb = Some(Bitrate::from(r.bitrate as f64));
             }
-            Twcc(_) => unreachable!("TWCC should be handled on session level"),
+            SrReq(_) => {
+                // Makes the stream due for a Sender Report on the next timeout.
+                self.last_sender_report = already_happened();
+            }
             _ => {}
         }
     }
