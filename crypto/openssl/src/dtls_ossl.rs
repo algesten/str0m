@@ -787,6 +787,69 @@ mod tests {
         assert!(server.is_closing());
     }
 
+    fn connected_pair() -> (OsslDtlsInstance, OsslDtlsInstance) {
+        let mut client = new_instance(true);
+        let mut server = new_instance(false);
+        // An empty datagram makes the active side send its ClientHello.
+        client.handle_packet(&[]).unwrap();
+
+        for _ in 0..HANDSHAKE_ROUNDS {
+            for packet in drain_output(&mut client).0 {
+                server.handle_packet(&packet).unwrap();
+            }
+            for packet in drain_output(&mut server).0 {
+                client.handle_packet(&packet).unwrap();
+            }
+            if client.inner.is_connected() && server.inner.is_connected() {
+                // Discard the events of the last handshake step.
+                drain_output(&mut client);
+                drain_output(&mut server);
+                return (client, server);
+            }
+        }
+
+        panic!("DTLS handshake did not complete");
+    }
+
+    fn new_instance(active: bool) -> OsslDtlsInstance {
+        let cert = crate::cert::generate_certificate_impl().unwrap();
+        let mut instance = OsslDtlsInstance::new(&cert, DATAGRAM_MTU_TARGET).unwrap();
+        instance.set_active(active);
+        instance
+    }
+
+    const HANDSHAKE_ROUNDS: usize = 20;
+
+    /// Poll until idle, returning the packets to send and the events for the application.
+    fn drain_output(dtls: &mut OsslDtlsInstance) -> (Vec<Vec<u8>>, Vec<Event>) {
+        let mut buf = [0; 2048];
+        let mut packets = Vec::new();
+        let mut events = Vec::new();
+
+        loop {
+            match dtls.poll_output(&mut buf) {
+                DtlsOutput::Packet(packet) => packets.push(packet.to_vec()),
+                DtlsOutput::Connected => events.push(Event::Connected),
+                DtlsOutput::ApplicationData(data) => events.push(Event::Data(data.to_vec())),
+                DtlsOutput::CloseNotify => events.push(Event::CloseNotify),
+                // The handshake timer is due within a second. Idle is an hour away.
+                DtlsOutput::Timeout(at) if at > Instant::now() + IDLE_THRESHOLD => break,
+                _ => {}
+            }
+        }
+
+        (packets, events)
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Connected,
+        Data(Vec<u8>),
+        CloseNotify,
+    }
+
+    const IDLE_THRESHOLD: Duration = Duration::from_secs(60);
+
     /// Once the peer has closed, OpenSSL answers every read with zero bytes. A
     /// datagram that arrives late must not keep the read loop going.
     #[test]
@@ -813,11 +876,6 @@ mod tests {
     #[test]
     fn delivers_data_bundled_with_final_handshake_flight() {
         check_final_handshake_flight(false);
-    }
-
-    #[test]
-    fn final_flight_with_close_does_not_flush_queued_writes_after_shutdown() {
-        check_final_handshake_flight(true);
     }
 
     fn check_final_handshake_flight(close: bool) {
@@ -860,66 +918,8 @@ mod tests {
         assert_eq!(events, expected);
     }
 
-    const HANDSHAKE_ROUNDS: usize = 20;
-
-    fn connected_pair() -> (OsslDtlsInstance, OsslDtlsInstance) {
-        let mut client = new_instance(true);
-        let mut server = new_instance(false);
-        // An empty datagram makes the active side send its ClientHello.
-        client.handle_packet(&[]).unwrap();
-
-        for _ in 0..HANDSHAKE_ROUNDS {
-            for packet in drain_output(&mut client).0 {
-                server.handle_packet(&packet).unwrap();
-            }
-            for packet in drain_output(&mut server).0 {
-                client.handle_packet(&packet).unwrap();
-            }
-            if client.inner.is_connected() && server.inner.is_connected() {
-                // Discard the events of the last handshake step.
-                drain_output(&mut client);
-                drain_output(&mut server);
-                return (client, server);
-            }
-        }
-
-        panic!("DTLS handshake did not complete");
+    #[test]
+    fn final_flight_with_close_does_not_flush_queued_writes_after_shutdown() {
+        check_final_handshake_flight(true);
     }
-
-    fn new_instance(active: bool) -> OsslDtlsInstance {
-        let cert = crate::cert::generate_certificate_impl().unwrap();
-        let mut instance = OsslDtlsInstance::new(&cert, DATAGRAM_MTU_TARGET).unwrap();
-        instance.set_active(active);
-        instance
-    }
-
-    #[derive(Debug, PartialEq)]
-    enum Event {
-        Connected,
-        Data(Vec<u8>),
-        CloseNotify,
-    }
-
-    /// Poll until idle, returning the packets to send and the events for the application.
-    fn drain_output(dtls: &mut OsslDtlsInstance) -> (Vec<Vec<u8>>, Vec<Event>) {
-        let mut buf = [0; 2048];
-        let mut packets = Vec::new();
-        let mut events = Vec::new();
-
-        loop {
-            match dtls.poll_output(&mut buf) {
-                DtlsOutput::Packet(packet) => packets.push(packet.to_vec()),
-                DtlsOutput::Connected => events.push(Event::Connected),
-                DtlsOutput::ApplicationData(data) => events.push(Event::Data(data.to_vec())),
-                DtlsOutput::CloseNotify => events.push(Event::CloseNotify),
-                // The handshake timer is due within a second. Idle is an hour away.
-                DtlsOutput::Timeout(at) if at > Instant::now() + IDLE_THRESHOLD => break,
-                _ => {}
-            }
-        }
-
-        (packets, events)
-    }
-
-    const IDLE_THRESHOLD: Duration = Duration::from_secs(60);
 }
