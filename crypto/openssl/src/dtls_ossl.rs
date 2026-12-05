@@ -28,16 +28,21 @@ struct IoBuffer {
     outgoing: VecDeque<Vec<u8>>,
 }
 
+/// Max incoming bytes that can be held while waiting for OpenSSL to read them.
+const MAX_INCOMING_BUFFERED: usize = 30_000;
+
 impl IoBuffer {
-    fn set_incoming(&mut self, buf: &[u8]) {
+    /// Queues a datagram for OpenSSL to read.
+    ///
+    /// Returns `false` and drops the datagram when it does not fit.
+    fn set_incoming(&mut self, buf: &[u8]) -> bool {
+        if self.incoming.len() + buf.len() > MAX_INCOMING_BUFFERED {
+            return false;
+        }
+
         self.incoming.extend_from_slice(buf);
 
-        // Each packet ought to be ~MTU 1400. If openssl is
-        // not consuming all incoming data, we got some problem.
-        assert!(
-            self.incoming.len() < 30_000,
-            "Incoming DTLS data is not being consumed"
-        );
+        true
     }
 
     fn pop_outgoing(&mut self) -> Option<Vec<u8>> {
@@ -63,7 +68,7 @@ impl io::Read for IoBuffer {
             self.incoming.drain(..max);
         }
 
-        Ok(n)
+        Ok(max)
     }
 }
 
@@ -100,7 +105,9 @@ enum State<S> {
     Init(Ssl, S),
     Handshaking(MidHandshakeSslStream<S>),
     Established(SslStream<S>),
-    Empty,
+    /// The handshake failed fatally. OpenSSL consumed the stream and nothing can
+    /// revive the session, so this state is terminal.
+    Failed,
 }
 
 impl<S> UnwindSafe for State<S> {}
@@ -146,6 +153,10 @@ where
         matches!(self.state, State::Established(_))
     }
 
+    fn is_failed(&self) -> bool {
+        matches!(self.state, State::Failed)
+    }
+
     fn handshaken(&mut self) -> Result<&mut SslStream<S>, io::Error> {
         let active = self.is_active().expect("set_active must be called");
         let v = self.state.handshaken(active)?;
@@ -163,12 +174,13 @@ where
         self.keying_mat.take()
     }
 
-    fn inner_mut(&mut self) -> &mut S {
+    /// The stream under OpenSSL, or `None` once a failed handshake has dropped it.
+    fn inner_mut(&mut self) -> Option<&mut S> {
         match &mut self.state {
-            State::Init(_, s) => s,
-            State::Handshaking(v) => v.get_mut(),
-            State::Established(v) => v.get_mut(),
-            State::Empty => panic!("inner_mut on empty dtls state"),
+            State::Init(_, s) => Some(s),
+            State::Handshaking(v) => Some(v.get_mut()),
+            State::Established(v) => Some(v.get_mut()),
+            State::Failed => None,
         }
     }
 }
@@ -182,10 +194,14 @@ where
             return Ok(v);
         }
 
-        let taken = mem::replace(self, State::Empty);
+        // OpenSSL takes the stream by value to drive the handshake. `Failed` stands in
+        // for it, so the state is only live again if OpenSSL hands a stream back below.
+        let taken = mem::replace(self, State::Failed);
 
         let result = match taken {
-            State::Empty | State::Established(_) => unreachable!(),
+            State::Failed => return Err(handshake_failed()),
+            // Returned above. Handing the stream on keeps this match total.
+            State::Established(stream) => Ok(stream),
             State::Init(ssl, stream) => {
                 if active {
                     debug!("Connect");
@@ -221,6 +237,10 @@ where
             }),
         }
     }
+}
+
+fn handshake_failed() -> io::Error {
+    io::Error::new(io::ErrorKind::NotConnected, "DTLS handshake failed")
 }
 
 fn export_srtp_keying_material<S>(
@@ -315,15 +335,25 @@ impl OsslDtlsImpl {
         self.tls.is_connected()
     }
 
+    fn is_failed(&self) -> bool {
+        self.tls.is_failed()
+    }
+
     fn handle_receive(&mut self, m: &[u8]) -> Result<Option<Vec<u8>>, CryptoError> {
-        self.tls.inner_mut().set_incoming(m);
+        // After a failed handshake there is no stream to buffer into: drop the datagram.
+        let Some(stream) = self.tls.inner_mut() else {
+            return Err(handshake_failed().into());
+        };
+        if !stream.set_incoming(m) {
+            debug!("Incoming DTLS buffer full, dropping {} bytes", m.len());
+        }
 
         // Try to complete handshake
         if self.tls.is_handshaking() {
             match self.tls.complete_handshake_until_block() {
                 Ok(true) => {
-                    // Handshake just completed
-                    return Ok(None);
+                    // Handshake just completed. Application data can follow the
+                    // final flight in the same datagram, so go on to read it.
                 }
                 Ok(false) => {
                     // Still handshaking
@@ -336,7 +366,12 @@ impl OsslDtlsImpl {
             }
         }
 
-        // Read application data
+        self.read_application_data()
+    }
+
+    /// Read one record of application data. `Ok(None)` means OpenSSL has consumed
+    /// all the input it was given.
+    fn read_application_data(&mut self) -> Result<Option<Vec<u8>>, CryptoError> {
         use io::Read;
         let mut buf = vec![0; 2000];
         match self.tls.read(&mut buf) {
@@ -350,7 +385,7 @@ impl OsslDtlsImpl {
     }
 
     fn poll_datagram(&mut self) -> Option<Vec<u8>> {
-        let x = self.tls.inner_mut().pop_outgoing();
+        let x = self.tls.inner_mut()?.pop_outgoing();
         if let Some(x) = &x {
             trace!("Poll datagram: {}", x.len());
         }
@@ -508,9 +543,17 @@ impl DtlsInstance for OsslDtlsInstance {
     }
 
     fn handle_packet(&mut self, packet: &[u8]) -> Result<(), DtlsImplError> {
-        match self.inner.handle_receive(packet) {
-            Ok(Some(data)) => {
-                if data.is_empty() {
+        // The peer has closed the session: there is nothing more to read.
+        if self.close_notify_received {
+            return Ok(());
+        }
+
+        // OpenSSL returns one record per read, and a datagram can carry several.
+        // Read until OpenSSL has no more input, so that nothing is left behind.
+        let mut read = self.inner.handle_receive(packet);
+        loop {
+            match read {
+                Ok(Some(data)) if data.is_empty() => {
                     // Zero-length read — confirm it's a close_notify via SSL_get_shutdown
                     let is_shutdown =
                         if let State::Established(ref mut stream) = self.inner.tls.state {
@@ -531,26 +574,26 @@ impl DtlsInstance for OsslDtlsInstance {
                             self.close_notify_sent = true;
                         }
                     }
-                } else {
-                    self.pending_application_data.push_back(data);
+                    // Every read after this one is zero-length too.
+                    break;
                 }
-            }
-            Ok(None) => {}
-            Err(e) => {
+                Ok(Some(data)) => self.pending_application_data.push_back(data),
+                Ok(None) => break,
                 // Ignore WouldBlock errors
-                if let CryptoError::Io(ref io_err) = e {
-                    if io_err.kind() == std::io::ErrorKind::WouldBlock {
-                        // This is fine
-                    } else {
-                        return Err(dtls_crypto_error(DtlsCryptoOperation::Decrypt));
-                    }
-                } else {
-                    return Err(dtls_crypto_error(DtlsCryptoOperation::Decrypt));
-                }
+                Err(CryptoError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => return Err(dtls_crypto_error(DtlsCryptoOperation::Decrypt)),
             }
+            read = self.inner.read_application_data();
         }
 
         self.collect_output();
+
+        // The peer can close in the final handshake flight, before queued writes
+        // ever become eligible for transmission.
+        if self.close_notify_received {
+            self.queued_app_data.clear();
+            return Ok(());
+        }
 
         // If we just became connected, flush any queued application data
         if self.inner.is_connected() {
@@ -603,12 +646,6 @@ impl DtlsInstance for OsslDtlsInstance {
             }
         }
 
-        // Return close_notify event (after packets so reciprocal alert goes out first)
-        if self.close_notify_received && !self.close_notify_emitted {
-            self.close_notify_emitted = true;
-            return DtlsOutput::CloseNotify;
-        }
-
         // Return application data
         if let Some(data) = self.pending_application_data.pop_front() {
             if data.len() <= buf.len() {
@@ -617,6 +654,13 @@ impl DtlsInstance for OsslDtlsInstance {
             } else {
                 self.pending_application_data.push_front(data);
             }
+        }
+
+        // Return close_notify event (after packets so reciprocal alert goes out first,
+        // and after application data, all of which was read before the alert)
+        if self.close_notify_received && !self.close_notify_emitted {
+            self.close_notify_emitted = true;
+            return DtlsOutput::CloseNotify;
         }
 
         // No output - return far future timeout
@@ -631,6 +675,11 @@ impl DtlsInstance for OsslDtlsInstance {
     }
 
     fn send_application_data(&mut self, data: &[u8]) -> Result<usize, DtlsImplError> {
+        // A failed handshake never completes, so queued data could never be sent.
+        if self.inner.is_failed() {
+            return Err(dtls_crypto_error(DtlsCryptoOperation::Encrypt));
+        }
+
         // If handshake not complete, queue for later
         if !self.inner.is_connected() {
             self.queued_app_data.push_back(data.to_vec());
@@ -708,5 +757,169 @@ impl DtlsProvider for OsslDtlsProvider {
                     .to_string(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivers_data_bundled_before_close_notify() {
+        let (mut client, mut server) = connected_pair();
+
+        client.send_application_data(b"first").unwrap();
+        client.send_application_data(b"second").unwrap();
+        client.close().unwrap();
+        let (records, _) = drain_output(&mut client);
+        assert_eq!(records.len(), 3);
+
+        server.handle_packet(&records.concat()).unwrap();
+
+        let (reciprocal, events) = drain_output(&mut server);
+        let expected = [
+            Event::Data(b"first".to_vec()),
+            Event::Data(b"second".to_vec()),
+            Event::CloseNotify,
+        ];
+        assert_eq!(events, expected);
+        assert_eq!(reciprocal.len(), 1, "close_notify is answered once");
+        assert!(server.is_closing());
+    }
+
+    fn connected_pair() -> (OsslDtlsInstance, OsslDtlsInstance) {
+        let mut client = new_instance(true);
+        let mut server = new_instance(false);
+        // An empty datagram makes the active side send its ClientHello.
+        client.handle_packet(&[]).unwrap();
+
+        for _ in 0..HANDSHAKE_ROUNDS {
+            for packet in drain_output(&mut client).0 {
+                server.handle_packet(&packet).unwrap();
+            }
+            for packet in drain_output(&mut server).0 {
+                client.handle_packet(&packet).unwrap();
+            }
+            if client.inner.is_connected() && server.inner.is_connected() {
+                // Discard the events of the last handshake step.
+                drain_output(&mut client);
+                drain_output(&mut server);
+                return (client, server);
+            }
+        }
+
+        panic!("DTLS handshake did not complete");
+    }
+
+    fn new_instance(active: bool) -> OsslDtlsInstance {
+        let cert = crate::cert::generate_certificate_impl().unwrap();
+        let mut instance = OsslDtlsInstance::new(&cert, DATAGRAM_MTU_TARGET).unwrap();
+        instance.set_active(active);
+        instance
+    }
+
+    const HANDSHAKE_ROUNDS: usize = 20;
+
+    /// Poll until idle, returning the packets to send and the events for the application.
+    fn drain_output(dtls: &mut OsslDtlsInstance) -> (Vec<Vec<u8>>, Vec<Event>) {
+        let mut buf = [0; 2048];
+        let mut packets = Vec::new();
+        let mut events = Vec::new();
+
+        loop {
+            match dtls.poll_output(&mut buf) {
+                DtlsOutput::Packet(packet) => packets.push(packet.to_vec()),
+                DtlsOutput::Connected => events.push(Event::Connected),
+                DtlsOutput::ApplicationData(data) => events.push(Event::Data(data.to_vec())),
+                DtlsOutput::CloseNotify => events.push(Event::CloseNotify),
+                // The handshake timer is due within a second. Idle is an hour away.
+                DtlsOutput::Timeout(at) if at > Instant::now() + IDLE_THRESHOLD => break,
+                _ => {}
+            }
+        }
+
+        (packets, events)
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Connected,
+        Data(Vec<u8>),
+        CloseNotify,
+    }
+
+    const IDLE_THRESHOLD: Duration = Duration::from_secs(60);
+
+    /// Once the peer has closed, OpenSSL answers every read with zero bytes. A
+    /// datagram that arrives late must not keep the read loop going.
+    #[test]
+    fn stops_reading_after_close_notify() {
+        let (mut client, mut server) = connected_pair();
+
+        client.send_application_data(b"late").unwrap();
+        client.close().unwrap();
+        let (records, _) = drain_output(&mut client);
+        let [late, close_notify] = &records[..] else {
+            panic!("expected two records, got {}", records.len());
+        };
+
+        server.handle_packet(close_notify).unwrap();
+        assert_eq!(drain_output(&mut server).1, [Event::CloseNotify]);
+
+        // The result is not the point here: the call has to return.
+        let _ = server.handle_packet(late);
+        assert_eq!(drain_output(&mut server).1, []);
+    }
+
+    /// The passive side is connected as soon as it has sent its last flight, so its
+    /// first application data can share a datagram with that flight.
+    #[test]
+    fn delivers_data_bundled_with_final_handshake_flight() {
+        check_final_handshake_flight(false);
+    }
+
+    fn check_final_handshake_flight(close: bool) {
+        let mut client = new_instance(true);
+        let mut server = new_instance(false);
+        client.handle_packet(&[]).unwrap();
+
+        let mut final_flight = Vec::new();
+        for _ in 0..HANDSHAKE_ROUNDS {
+            for packet in drain_output(&mut client).0 {
+                server.handle_packet(&packet).unwrap();
+            }
+            let (packets, _) = drain_output(&mut server);
+            if server.inner.is_connected() {
+                final_flight = packets;
+                break;
+            }
+            for packet in packets {
+                client.handle_packet(&packet).unwrap();
+            }
+        }
+        assert!(server.inner.is_connected());
+        assert!(!client.inner.is_connected());
+
+        server.send_application_data(b"early").unwrap();
+        if close {
+            client.send_application_data(b"queued").unwrap();
+            server.close().unwrap();
+        }
+        let (early, _) = drain_output(&mut server);
+        let datagram = [final_flight.concat(), early.concat()].concat();
+
+        client.handle_packet(&datagram).unwrap();
+
+        let (_, events) = drain_output(&mut client);
+        let mut expected = vec![Event::Connected, Event::Data(b"early".to_vec())];
+        if close {
+            expected.push(Event::CloseNotify);
+        }
+        assert_eq!(events, expected);
+    }
+
+    #[test]
+    fn final_flight_with_close_does_not_flush_queued_writes_after_shutdown() {
+        check_final_handshake_flight(true);
     }
 }
