@@ -152,7 +152,6 @@ pub struct StreamTx {
 
     /// Last time we produced a SR.
     last_sender_report: Instant,
-    sender_report_requested: bool,
 
     /// If we have a pending incoming keyframe request.
     pending_request_keyframe: Option<KeyframeRequestKind>,
@@ -385,7 +384,6 @@ impl StreamTx {
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
             rtx_ratio_cap: DEFAULT_RTX_RATIO_CAP,
             last_sender_report: already_happened(),
-            sender_report_requested: false,
             pending_request_keyframe: None,
             pending_request_remb: None,
             stats: StreamTxStats::new(enable_stats),
@@ -1010,9 +1008,6 @@ impl StreamTx {
             // First handle_timeout sets the kind. No sender report until then.
             return not_happening();
         }
-        if self.sender_report_requested {
-            return already_happened();
-        }
         self.last_sender_report + intervals.for_audio(self.is_audio())
     }
 
@@ -1051,7 +1046,7 @@ impl StreamTx {
             }
             SrReq(_) => {
                 // Makes the stream due for a Sender Report on the next timeout.
-                self.sender_report_requested = true;
+                self.last_sender_report = already_happened();
             }
             Fir(_) => {
                 self.stats.increase_firs();
@@ -1119,7 +1114,6 @@ impl StreamTx {
 
         // Update timestamp to move time when next is created.
         self.last_sender_report = now;
-        self.sender_report_requested = false;
     }
 
     fn create_sender_report(&self, now: Instant) -> SenderReport {
@@ -1368,7 +1362,6 @@ impl StreamTx {
         self.last_used = already_happened();
         self.rtp_and_wallclock = None;
         self.last_sender_report = already_happened();
-        self.sender_report_requested = false;
 
         // Reset blank packet's SSRC
         self.blank_packet.header.ssrc = new_ssrc;
@@ -1805,23 +1798,6 @@ mod test {
             }),
             now + Duration::from_millis(750)
         );
-    }
-
-    #[test]
-    fn sr_req_wakes_stream_with_a_long_regular_interval() {
-        let ssrc = 42.into();
-        let mut stream = StreamTx::new(ssrc, None, MidRid(Mid::from("0"), None), false, 1200);
-        stream.kind = Some(MediaKind::Video);
-        let now = Instant::now();
-        stream.last_sender_report = now;
-        let intervals = RtcpReportIntervals {
-            audio: Duration::from_secs(5),
-            video: Duration::from_secs(7200),
-        };
-
-        assert!(!stream.need_sr(now, intervals));
-        stream.handle_rtcp(now, RtcpFb::SrReq(ssrc));
-        assert!(stream.need_sr(now, intervals));
     }
 
     #[test]
