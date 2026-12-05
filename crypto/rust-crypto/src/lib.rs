@@ -4,6 +4,7 @@
 // Avoid rewriting existing code: nested conditions are often more readable than long if-chains.
 #![allow(clippy::collapsible_if)]
 
+mod cert;
 mod dtls;
 mod sha1;
 mod sha256;

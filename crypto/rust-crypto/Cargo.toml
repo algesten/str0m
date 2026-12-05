@@ -13,12 +13,13 @@ rust-version = "1.89.0"
 
 [dependencies]
 str0m-proto = { workspace = true, features = ["dtls"] }
-dimpl = { workspace = true, features = ["rust-crypto", "rcgen"] }
+dimpl = { workspace = true, features = ["rust-crypto"] }
 time.workspace = true
 hmac.workspace = true
 aes-gcm.workspace = true
 aes.workspace = true
 ctr.workspace = true
-p256.workspace = true
+p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
+x509-cert = { workspace = true, features = ["builder", "std"] }
 sha1.workspace = true
 sha2.workspace = true
