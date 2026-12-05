@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Drain bundled OpenSSL DTLS records and bound unread input #1221
   * Add `DirectApi::send_sr_req` to request an RTCP Sender Report (breaking) #1220
   * Accept SDP ICE candidate extensions in any order #1218
   * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
@@ -8,9 +9,6 @@
   * Draw ICE credentials, STUN ids and SSRCs from the provider random source #1207
   * Require a random source when the `fastrand` fallback is disabled (breaking) #1207
   * Preserve a rejected SDP application section without starting SCTP #1183
-  * Add a failed state to the OpenSSL DTLS session #1221
-  * Read every DTLS record in a datagram with the OpenSSL backend #1221
-  * Limit how much unread DTLS input the OpenSSL backend buffers #1221
   * Add `Rtc::recycle` to reuse the buffers of sent datagrams #1173
   * Reduce the bandwidth estimate when corrected RTT exceeds three seconds #1190
   * Use robust TWCC throughput estimates and align AIMD backoff with libwebrtc #1188
