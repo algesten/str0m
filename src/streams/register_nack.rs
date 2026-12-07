@@ -175,7 +175,9 @@ impl NackRegister {
             let min = end.saturating_sub(self.window);
             let mut start = (*active.start).max(min);
             while start < *end {
-                if !self.packet_mut(start.into()).received && start != *seq {
+                // Slots beyond the old window may still hold retired packets.
+                let was_received = start <= *active.end && self.packet(start.into()).received;
+                if !was_received && start != *seq {
                     break;
                 }
                 start += 1;
