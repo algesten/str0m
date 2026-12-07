@@ -699,6 +699,19 @@ mod test {
     }
 
     #[test]
+    fn wider_window_keeps_first_missing_packet_after_jump() {
+        let mut reg = NackRegister::new(None);
+        reg.set_window(1_000);
+        reg.update(10.into());
+        reg.update(2_011.into());
+
+        let oldest_missing = 1_011_u16;
+        assert!(reg.accepts(u64::from(oldest_missing).into()));
+        let mut reports = reg.nack_reports(Instant::now(), None).unwrap();
+        assert_eq!(reports.next().unwrap().reports[0].pid, oldest_missing);
+    }
+
+    #[test]
     fn window_is_clamped() {
         let mut reg = NackRegister::new(None);
         reg.set_window(0);
