@@ -6,9 +6,7 @@ use std::ops::{Deref, DerefMut};
 use crate::Rtc;
 use crate::RtcError;
 use crate::channel::ChannelId;
-use crate::crypto::{
-    Fingerprint, HpkeKem, b64_decode, srtp_profile_from_crypto_name,
-};
+use crate::crypto::{Fingerprint, HpkeKem, b64_decode, srtp_profile_from_crypto_name};
 use crate::format::CodecConfig;
 use crate::format::PayloadParams;
 use crate::media::{Media, Rids, Simulcast};
@@ -754,7 +752,9 @@ fn process_offer_hpke(rtc: &mut Rtc, offer: &Sdp) -> Result<(), RtcError> {
     };
 
     let Some(provider) = rtc.crypto_provider.hpke_provider else {
-        warn!("Remote offered a=hpke:pk, but crypto provider lacks HPKE support; falling back to DTLS-SRTP");
+        warn!(
+            "Remote offered a=hpke:pk, but crypto provider lacks HPKE support; falling back to DTLS-SRTP"
+        );
         rtc.hpke.disable_fallback();
         return Ok(());
     };
@@ -811,7 +811,10 @@ fn process_answer_hpke(rtc: &mut Rtc, answer: &Sdp) -> Result<(), RtcError> {
     };
 
     if !rtc.hpke.is_pending_offer() {
-        return fail(rtc, "unexpected a=hpke:enc in answer without HPKE offer".into());
+        return fail(
+            rtc,
+            "unexpected a=hpke:enc in answer without HPKE offer".into(),
+        );
     }
 
     let Some(provider) = rtc.crypto_provider.hpke_provider else {
@@ -827,7 +830,10 @@ fn process_answer_hpke(rtc: &mut Rtc, answer: &Sdp) -> Result<(), RtcError> {
     };
 
     let Some(chosen_profile) = srtp_profile_from_crypto_name(suite) else {
-        return fail(rtc, format!("unsupported SRTP suite in a=hpke:enc: {suite}"));
+        return fail(
+            rtc,
+            format!("unsupported SRTP suite in a=hpke:enc: {suite}"),
+        );
     };
 
     let secrets = match rtc

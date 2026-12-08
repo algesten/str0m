@@ -184,14 +184,26 @@ mod tests {
 
         for _ in 0..8 {
             let mut to_server = Vec::new();
-            drain_packets(&mut *client, &mut to_server, &mut c_rx, &mut c_conn, &mut c_closed);
+            drain_packets(
+                &mut *client,
+                &mut to_server,
+                &mut c_rx,
+                &mut c_conn,
+                &mut c_closed,
+            );
             for pkt in to_server {
                 total_handshake_bytes += pkt.len();
                 server.handle_packet(&pkt).unwrap();
             }
 
             let mut to_client = Vec::new();
-            drain_packets(&mut *server, &mut to_client, &mut s_rx, &mut s_conn, &mut s_closed);
+            drain_packets(
+                &mut *server,
+                &mut to_client,
+                &mut s_rx,
+                &mut s_conn,
+                &mut s_closed,
+            );
             for pkt in to_client {
                 total_handshake_bytes += pkt.len();
                 client.handle_packet(&pkt).unwrap();
@@ -204,7 +216,13 @@ mod tests {
 
         // Drain final server DTLS ACK to client.
         let mut final_ack = Vec::new();
-        drain_packets(&mut *server, &mut final_ack, &mut s_rx, &mut s_conn, &mut s_closed);
+        drain_packets(
+            &mut *server,
+            &mut final_ack,
+            &mut s_rx,
+            &mut s_conn,
+            &mut s_closed,
+        );
         for pkt in final_ack {
             total_handshake_bytes += pkt.len();
             client.handle_packet(&pkt).unwrap();
@@ -225,8 +243,20 @@ mod tests {
 
         let mut c2s = Vec::new();
         let mut s2c = Vec::new();
-        drain_packets(&mut *client, &mut c2s, &mut c_rx, &mut c_conn, &mut c_closed);
-        drain_packets(&mut *server, &mut s2c, &mut s_rx, &mut s_conn, &mut s_closed);
+        drain_packets(
+            &mut *client,
+            &mut c2s,
+            &mut c_rx,
+            &mut c_conn,
+            &mut c_closed,
+        );
+        drain_packets(
+            &mut *server,
+            &mut s2c,
+            &mut s_rx,
+            &mut s_conn,
+            &mut s_closed,
+        );
         for pkt in &c2s {
             server.handle_packet(pkt).unwrap();
         }
@@ -237,8 +267,20 @@ mod tests {
         for pkt in &s2c {
             client.handle_packet(pkt).unwrap();
         }
-        drain_packets(&mut *client, &mut Vec::new(), &mut c_rx, &mut c_conn, &mut c_closed);
-        drain_packets(&mut *server, &mut Vec::new(), &mut s_rx, &mut s_conn, &mut s_closed);
+        drain_packets(
+            &mut *client,
+            &mut Vec::new(),
+            &mut c_rx,
+            &mut c_conn,
+            &mut c_closed,
+        );
+        drain_packets(
+            &mut *server,
+            &mut Vec::new(),
+            &mut s_rx,
+            &mut s_conn,
+            &mut s_closed,
+        );
 
         assert_eq!(s_rx, vec![b"hello server".to_vec()]);
         assert_eq!(c_rx, vec![b"hello client".to_vec()]);
@@ -246,12 +288,24 @@ mod tests {
         // Graceful close_notify.
         client.close().unwrap();
         let mut close_pkts = Vec::new();
-        drain_packets(&mut *client, &mut close_pkts, &mut c_rx, &mut c_conn, &mut c_closed);
+        drain_packets(
+            &mut *client,
+            &mut close_pkts,
+            &mut c_rx,
+            &mut c_conn,
+            &mut c_closed,
+        );
         assert!(client.is_closed());
         for pkt in close_pkts {
             server.handle_packet(&pkt).unwrap();
         }
-        drain_packets(&mut *server, &mut Vec::new(), &mut s_rx, &mut s_conn, &mut s_closed);
+        drain_packets(
+            &mut *server,
+            &mut Vec::new(),
+            &mut s_rx,
+            &mut s_conn,
+            &mut s_closed,
+        );
         assert!(s_closed);
     }
 
@@ -270,7 +324,13 @@ mod tests {
 
         let mut ch_pkts = Vec::new();
         let (mut conn, mut closed) = (false, false);
-        drain_packets(&mut *client, &mut ch_pkts, &mut Vec::new(), &mut conn, &mut closed);
+        drain_packets(
+            &mut *client,
+            &mut ch_pkts,
+            &mut Vec::new(),
+            &mut conn,
+            &mut closed,
+        );
         assert_eq!(ch_pkts.len(), 1);
         assert!(server.handle_packet(&ch_pkts[0]).is_err());
 
@@ -287,7 +347,13 @@ mod tests {
         psk_server.handle_timeout(now).unwrap();
 
         let mut cert_ch = Vec::new();
-        drain_packets(&mut *cert_client, &mut cert_ch, &mut Vec::new(), &mut conn, &mut closed);
+        drain_packets(
+            &mut *cert_client,
+            &mut cert_ch,
+            &mut Vec::new(),
+            &mut conn,
+            &mut closed,
+        );
         assert!(!cert_ch.is_empty());
         assert!(psk_server.handle_packet(&cert_ch[0]).is_err());
 
@@ -300,7 +366,13 @@ mod tests {
         assert_eq!(lost.len(), 1);
         c2.handle_timeout(now + Duration::from_millis(500)).unwrap();
         let mut retrans = Vec::new();
-        drain_packets(&mut *c2, &mut retrans, &mut Vec::new(), &mut conn, &mut closed);
+        drain_packets(
+            &mut *c2,
+            &mut retrans,
+            &mut Vec::new(),
+            &mut conn,
+            &mut closed,
+        );
         assert_eq!(retrans.len(), 1);
     }
 }

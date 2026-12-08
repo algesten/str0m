@@ -195,7 +195,9 @@ where
             many1::<Vec<_>, _, _>(attempt((token(' '), not_sp()).map(|(_, s)| s))),
         ),
     )
-    .map(|(_, _, kem, _, pk, suites)| SessionAttribute::Hpke(HpkeAttribute::Pk { kem, pk, suites }));
+    .map(|(_, _, kem, _, pk, suites)| {
+        SessionAttribute::Hpke(HpkeAttribute::Pk { kem, pk, suites })
+    });
 
     // a=hpke:enc <kem> <base64-enc> <suite>
     let hpke_enc = attribute_line(

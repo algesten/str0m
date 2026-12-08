@@ -36,11 +36,7 @@ fn drain_to_timeout(
     }
 }
 
-fn deliver_packet(
-    dst: &mut Rtc,
-    now: Instant,
-    pkt: &Transmit,
-) -> Result<(), RtcError> {
+fn deliver_packet(dst: &mut Rtc, now: Instant, pkt: &Transmit) -> Result<(), RtcError> {
     let input = Input::Receive(
         now,
         Receive {
@@ -88,7 +84,9 @@ impl DtlsProvider for CertlessDtlsProvider {
         _dtls_version: DtlsVersion,
         _mtu: Option<usize>,
     ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
-        Err(CryptoError::Other("certless provider does not support cert DTLS".into()))
+        Err(CryptoError::Other(
+            "certless provider does not support cert DTLS".into(),
+        ))
     }
 
     fn new_dtls_psk(
@@ -97,7 +95,9 @@ impl DtlsProvider for CertlessDtlsProvider {
         now: Instant,
         mtu: Option<usize>,
     ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
-        from_feature_flags().dtls_provider.new_dtls_psk(psk, now, mtu)
+        from_feature_flags()
+            .dtls_provider
+            .new_dtls_psk(psk, now, mtu)
     }
 }
 
@@ -119,12 +119,9 @@ fn sdp_warp_hpke_media_and_datachannel_all_topologies() -> Result<(), RtcError> 
     init_log();
     init_crypto_default();
 
-    for (ice_lite_answerer, answerer_active) in [
-        (false, false),
-        (false, true),
-        (true, false),
-        (true, true),
-    ] {
+    for (ice_lite_answerer, answerer_active) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
         let mut l = TestRtc::new_with_config(Peer::Left, |cfg| {
             cfg.set_hpke_enabled(true).set_snap_enabled(true)
         });
@@ -148,8 +145,14 @@ fn sdp_warp_hpke_media_and_datachannel_all_topologies() -> Result<(), RtcError> 
         let (mut offer, pending) = change.apply().unwrap();
 
         let offer_str = offer.to_sdp_string();
-        assert!(offer_str.contains("a=hpke:pk X-Wing "), "offer must contain a=hpke:pk");
-        assert!(offer_str.contains("a=fingerprint:"), "initial offer must keep a=fingerprint for fallback");
+        assert!(
+            offer_str.contains("a=hpke:pk X-Wing "),
+            "offer must contain a=hpke:pk"
+        );
+        assert!(
+            offer_str.contains("a=fingerprint:"),
+            "initial offer must keep a=fingerprint for fallback"
+        );
 
         if answerer_active {
             // Make offer passive so answerer takes active role (DTLS client).
@@ -159,7 +162,10 @@ fn sdp_warp_hpke_media_and_datachannel_all_topologies() -> Result<(), RtcError> 
 
         let answer = r.rtc.sdp_api().accept_offer(offer)?;
         let answer_str = answer.to_sdp_string();
-        assert!(answer_str.contains("a=hpke:enc X-Wing "), "answer must contain a=hpke:enc");
+        assert!(
+            answer_str.contains("a=hpke:enc X-Wing "),
+            "answer must contain a=hpke:enc"
+        );
         assert!(
             !answer_str.contains("a=fingerprint:"),
             "answer with a=hpke:enc must omit a=fingerprint"
@@ -264,18 +270,25 @@ fn sdp_warp_hpke_media_and_datachannel_all_topologies() -> Result<(), RtcError> 
         }
 
         let first_media_l = first_media_l.unwrap_or_else(|| {
-            panic!("offerer media failed for ice_lite={ice_lite_answerer}, active={answerer_active}")
+            panic!(
+                "offerer media failed for ice_lite={ice_lite_answerer}, active={answerer_active}"
+            )
         });
         let first_media_r = first_media_r.unwrap_or_else(|| {
-            panic!("answerer media failed for ice_lite={ice_lite_answerer}, active={answerer_active}")
+            panic!(
+                "answerer media failed for ice_lite={ice_lite_answerer}, active={answerer_active}"
+            )
         });
         let first_dc_open_r = first_dc_open_r.unwrap_or_else(|| {
-            panic!("answerer dc open failed for ice_lite={ice_lite_answerer}, active={answerer_active}")
+            panic!(
+                "answerer dc open failed for ice_lite={ice_lite_answerer}, active={answerer_active}"
+            )
         });
         // Under 50ms one-way delay (100ms RTT), WARP + HPKE achieves abridged setup latency
         // (well below standard DTLS 1.2's ~400ms).
         assert!(
-            first_media_l <= Duration::from_millis(300) && first_media_r <= Duration::from_millis(300),
+            first_media_l <= Duration::from_millis(300)
+                && first_media_r <= Duration::from_millis(300),
             "expected abridged first-media latency (<=300ms) for ice_lite={ice_lite_answerer}, active={answerer_active}: l={first_media_l:?}, r={first_media_r:?}"
         );
         assert!(
@@ -372,9 +385,18 @@ fn sdp_warp_hpke_sped_wire_embedding_and_closing_handshake() -> Result<(), RtcEr
     }
 
     assert!(l.is_connected() && r.is_connected());
-    assert!(saw_sped_in_req, "expected ClientHello embedded in STUN Binding Request");
-    assert!(saw_sped_in_resp, "expected ServerHello flight embedded in STUN Binding Response");
-    assert!(saw_empty_closing, "expected empty DTLS-IN-STUN-DATA closing handshake");
+    assert!(
+        saw_sped_in_req,
+        "expected ClientHello embedded in STUN Binding Request"
+    );
+    assert!(
+        saw_sped_in_resp,
+        "expected ServerHello flight embedded in STUN Binding Response"
+    );
+    assert!(
+        saw_empty_closing,
+        "expected empty DTLS-IN-STUN-DATA closing handshake"
+    );
     Ok(())
 }
 
@@ -474,8 +496,14 @@ fn sdp_hpke_media_flows_without_dtls_handshake() -> Result<(), RtcError> {
         }
     }
 
-    assert!(l_got_media && r_got_media, "SRTP must flow bidirectionally without DTLS");
-    assert!(!l.is_connected() && !r.is_connected(), "DTLS was blocked so DTLS must not be connected");
+    assert!(
+        l_got_media && r_got_media,
+        "SRTP must flow bidirectionally without DTLS"
+    );
+    assert!(
+        !l.is_connected() && !r.is_connected(),
+        "DTLS was blocked so DTLS must not be connected"
+    );
     Ok(())
 }
 
@@ -532,7 +560,10 @@ fn sdp_hpke_fallback_to_plain_dtls_srtp() -> Result<(), RtcError> {
                 break;
             }
         }
-        assert!(got_media && got_dc, "fallback failed for l={l_hpke}, r={r_hpke}");
+        assert!(
+            got_media && got_dc,
+            "fallback failed for l={l_hpke}, r={r_hpke}"
+        );
     }
     Ok(())
 }
@@ -682,7 +713,10 @@ fn sdp_hpke_strict_tampered_enc_downgrade_and_cert_rejection() -> Result<(), Rtc
                 break;
             }
         }
-        assert!(failed, "downgrading offered SRTP suites in transit must fail handshake");
+        assert!(
+            failed,
+            "downgrading offered SRTP suites in transit must fail handshake"
+        );
     }
 
     // 3. Certificate DTLS 1.3 peer attempting handshake against HPKE PSK-only peer fails.
@@ -735,7 +769,10 @@ fn sdp_hpke_strict_tampered_enc_downgrade_and_cert_rejection() -> Result<(), Rtc
             ))
             .unwrap_err();
         assert!(matches!(err, RtcError::Dtls(_)));
-        assert!(!answerer.is_alive(), "cert handshake against PSK-only server must disconnect");
+        assert!(
+            !answerer.is_alive(),
+            "cert handshake against PSK-only server must disconnect"
+        );
     }
 
     Ok(())
@@ -797,7 +834,10 @@ fn sdp_hpke_certless_server_works_without_certificate() -> Result<(), RtcError> 
             break;
         }
     }
-    assert!(got_media && got_dc, "certless HPKE server must pass media and data channel");
+    assert!(
+        got_media && got_dc,
+        "certless HPKE server must pass media and data channel"
+    );
 
     // Non-HPKE offer to a certless server must return an error cleanly (never panic).
     let now = Instant::now();
@@ -1030,8 +1070,10 @@ fn direct_api_warp_hpke_full_media_and_datachannel() -> Result<(), RtcError> {
     // ICE setup via Direct API.
     l.add_host_candidate(L_ADDR);
     r.add_host_candidate(R_ADDR);
-    l.rtc.add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
-    r.rtc.add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+    l.rtc
+        .add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+    r.rtc
+        .add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
     let creds_l = l.rtc.direct_api().local_ice_credentials();
     let creds_r = r.rtc.direct_api().local_ice_credentials();
     l.rtc.direct_api().set_remote_ice_credentials(creds_r);
@@ -1068,10 +1110,18 @@ fn direct_api_warp_hpke_full_media_and_datachannel() -> Result<(), RtcError> {
     let pt = l.params_opus().pt();
     l.rtc.direct_api().declare_media(mid, MediaKind::Audio);
     r.rtc.direct_api().declare_media(mid, MediaKind::Audio);
-    l.rtc.direct_api().declare_stream_tx(100.into(), None, mid, None);
-    r.rtc.direct_api().expect_stream_rx(100.into(), None, mid, None);
-    r.rtc.direct_api().declare_stream_tx(200.into(), None, mid, None);
-    l.rtc.direct_api().expect_stream_rx(200.into(), None, mid, None);
+    l.rtc
+        .direct_api()
+        .declare_stream_tx(100.into(), None, mid, None);
+    r.rtc
+        .direct_api()
+        .expect_stream_rx(100.into(), None, mid, None);
+    r.rtc
+        .direct_api()
+        .declare_stream_tx(200.into(), None, mid, None);
+    l.rtc
+        .direct_api()
+        .expect_stream_rx(200.into(), None, mid, None);
 
     // Start DTLS 1.3 PSK (+ SPED) and SNAP SCTP via Direct API.
     l.rtc.direct_api().start_dtls(true)?;
@@ -1140,7 +1190,13 @@ fn direct_api_warp_hpke_full_media_and_datachannel() -> Result<(), RtcError> {
                 _ => {}
             }
         }
-        if l_got_media && r_got_media && l_got_dc && r_got_dc && l.is_connected() && r.is_connected() {
+        if l_got_media
+            && r_got_media
+            && l_got_dc
+            && r_got_dc
+            && l.is_connected()
+            && r.is_connected()
+        {
             break;
         }
     }
@@ -1170,8 +1226,10 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
         let mut r = TestRtc::new(Peer::Right);
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
-        l.rtc.add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
-        r.rtc.add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+        l.rtc
+            .add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+        r.rtc
+            .add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
         let cl = l.rtc.direct_api().local_ice_credentials();
         let cr = r.rtc.direct_api().local_ice_credentials();
         l.rtc.direct_api().set_remote_ice_credentials(cr);
@@ -1188,8 +1246,12 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
         let pt = l.params_opus().pt();
         l.rtc.direct_api().declare_media(mid, MediaKind::Audio);
         r.rtc.direct_api().declare_media(mid, MediaKind::Audio);
-        l.rtc.direct_api().declare_stream_tx(11.into(), None, mid, None);
-        r.rtc.direct_api().expect_stream_rx(11.into(), None, mid, None);
+        l.rtc
+            .direct_api()
+            .declare_stream_tx(11.into(), None, mid, None);
+        r.rtc
+            .direct_api()
+            .expect_stream_rx(11.into(), None, mid, None);
 
         let mut got = false;
         for step in 0..100u64 {
@@ -1220,8 +1282,10 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
         let mut r = TestRtc::new(Peer::Right);
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
-        l.rtc.add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
-        r.rtc.add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+        l.rtc
+            .add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+        r.rtc
+            .add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
         let cl = l.rtc.direct_api().local_ice_credentials();
         let cr = r.rtc.direct_api().local_ice_credentials();
         l.rtc.direct_api().set_remote_ice_credentials(cr);
@@ -1251,8 +1315,10 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
         let mut r = TestRtc::new(Peer::Right);
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
-        l.rtc.add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
-        r.rtc.add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+        l.rtc
+            .add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+        r.rtc
+            .add_remote_candidate(Candidate::host(L_ADDR, "udp").unwrap());
         let cl = l.rtc.direct_api().local_ice_credentials();
         let cr = r.rtc.direct_api().local_ice_credentials();
         l.rtc.direct_api().set_remote_ice_credentials(cr);

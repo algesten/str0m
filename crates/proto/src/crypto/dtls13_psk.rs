@@ -10,10 +10,10 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use arrayvec::ArrayVec;
+use dimpl::crypto::SupportedKxGroup;
 use dimpl::crypto::prf_hkdf::{hkdf_expand_label_dtls13, hkdf_extract};
 use dimpl::crypto::{Aad, ActiveKeyExchange, Buf, Cipher, CryptoProvider, Nonce, TmpBuf};
 use dimpl::crypto::{Dtls13CipherSuite, HashAlgorithm, NamedGroup, SupportedDtls13CipherSuite};
-use dimpl::crypto::{SupportedKxGroup};
 use dimpl::{CryptoError as DtlsCryptoError, CryptoOperation, PskError, SecurityError};
 use subtle::ConstantTimeEq;
 
@@ -80,7 +80,9 @@ pub fn new_dtls13_psk(
         .copied()
         .find(|s| s.suite() == Dtls13CipherSuite::AES_128_GCM_SHA256)
         .ok_or_else(|| {
-            CryptoError::Other("CryptoProvider lacks TLS_AES_128_GCM_SHA256 for DTLS 1.3 PSK".into())
+            CryptoError::Other(
+                "CryptoProvider lacks TLS_AES_128_GCM_SHA256 for DTLS 1.3 PSK".into(),
+            )
         })?;
 
     let kx_group = crypto
@@ -88,9 +90,7 @@ pub fn new_dtls13_psk(
         .iter()
         .copied()
         .find(|g| g.name() == NamedGroup::X25519)
-        .ok_or_else(|| {
-            CryptoError::Other("CryptoProvider lacks X25519 for DTLS 1.3 PSK".into())
-        })?;
+        .ok_or_else(|| CryptoError::Other("CryptoProvider lacks X25519 for DTLS 1.3 PSK".into()))?;
 
     let mut psk_arr = [0u8; PSK_LEN];
     psk_arr.copy_from_slice(psk);
@@ -697,10 +697,7 @@ impl Dtls13Psk {
         Ok(())
     }
 
-    fn handle_ciphertext_record(
-        &mut self,
-        rec: ParsedCiphertext<'_>,
-    ) -> Result<(), DtlsImplError> {
+    fn handle_ciphertext_record(&mut self, rec: ParsedCiphertext<'_>) -> Result<(), DtlsImplError> {
         match rec.epoch_bits {
             2 => self.handle_hs_ciphertext(rec),
             3 => self.handle_app_ciphertext(rec),
@@ -976,10 +973,9 @@ impl Dtls13Psk {
     ) -> Result<Vec<u8>, DtlsImplError> {
         let seq = self.hs_send_seq;
         self.hs_send_seq += 1;
-        let keys = self
-            .hs_send
-            .as_mut()
-            .ok_or(DtlsImplError::CryptoError(DtlsCryptoError::SendKeysNotAvailable { epoch: 2 }))?;
+        let keys = self.hs_send.as_mut().ok_or(DtlsImplError::CryptoError(
+            DtlsCryptoError::SendKeysNotAvailable { epoch: 2 },
+        ))?;
         encrypt_record(self.suite, keys, 2, seq, inner_ct, payload)
     }
 
@@ -990,10 +986,9 @@ impl Dtls13Psk {
     ) -> Result<Vec<u8>, DtlsImplError> {
         let seq = self.app_send_seq;
         self.app_send_seq += 1;
-        let keys = self
-            .app_send
-            .as_mut()
-            .ok_or(DtlsImplError::CryptoError(DtlsCryptoError::SendKeysNotAvailable { epoch: 3 }))?;
+        let keys = self.app_send.as_mut().ok_or(DtlsImplError::CryptoError(
+            DtlsCryptoError::SendKeysNotAvailable { epoch: 3 },
+        ))?;
         encrypt_record(self.suite, keys, 3, seq, inner_ct, payload)
     }
 
@@ -1011,10 +1006,7 @@ impl Dtls13Psk {
     }
 
     fn sha256(&self, data: &[u8]) -> [u8; HASH_LEN] {
-        let mut h = self
-            .crypto
-            .hash_provider
-            .create_hash(HashAlgorithm::SHA256);
+        let mut h = self.crypto.hash_provider.create_hash(HashAlgorithm::SHA256);
         h.update(data);
         let mut out = Buf::new();
         h.clone_and_finalize(&mut out);
@@ -1159,10 +1151,12 @@ fn parse_ciphertext_record(input: &[u8]) -> Result<(usize, ParsedCiphertext<'_>)
 
     let hdr_len = 1 + seq_len + if has_len { 2 } else { 0 };
     if input.len() < hdr_len + TAG_LEN {
-        return Err(DtlsImplError::CryptoError(DtlsCryptoError::CiphertextTooShort {
-            minimum: TAG_LEN as u8,
-            actual: input.len().saturating_sub(hdr_len).min(255) as u8,
-        }));
+        return Err(DtlsImplError::CryptoError(
+            DtlsCryptoError::CiphertextTooShort {
+                minimum: TAG_LEN as u8,
+                actual: input.len().saturating_sub(hdr_len).min(255) as u8,
+            },
+        ));
     }
 
     let mut encrypted_seq = [0u8; 2];
@@ -1174,10 +1168,12 @@ fn parse_ciphertext_record(input: &[u8]) -> Result<(usize, ParsedCiphertext<'_>)
         input.len() - hdr_len
     };
     if ct_len < TAG_LEN || input.len() < hdr_len + ct_len {
-        return Err(DtlsImplError::CryptoError(DtlsCryptoError::CiphertextTooShort {
-            minimum: TAG_LEN as u8,
-            actual: ct_len.min(255) as u8,
-        }));
+        return Err(DtlsImplError::CryptoError(
+            DtlsCryptoError::CiphertextTooShort {
+                minimum: TAG_LEN as u8,
+                actual: ct_len.min(255) as u8,
+            },
+        ));
     }
 
     let ciphertext = &input[hdr_len..hdr_len + ct_len];
@@ -1220,7 +1216,9 @@ fn decrypt_record(
 
     let mut aad_vec = ArrayVec::<u8, 13>::new();
     aad_vec.push(rec.flags);
-    aad_vec.try_extend_from_slice(&plain_seq[..rec.seq_len]).unwrap();
+    aad_vec
+        .try_extend_from_slice(&plain_seq[..rec.seq_len])
+        .unwrap();
     if rec.has_len {
         aad_vec
             .try_extend_from_slice(&(rec.ciphertext.len() as u16).to_be_bytes())
@@ -1232,7 +1230,9 @@ fn decrypt_record(
     let mut tmp = TmpBuf::new(&mut buf);
     keys.cipher
         .decrypt(&mut tmp, Aad(aad_vec), Nonce(nonce))
-        .map_err(|_| DtlsImplError::CryptoError(DtlsCryptoError::OperationFailed(CryptoOperation::Decrypt)))?;
+        .map_err(|_| {
+            DtlsImplError::CryptoError(DtlsCryptoError::OperationFailed(CryptoOperation::Decrypt))
+        })?;
     let pt_len = tmp.len();
     buf.truncate(pt_len);
 
@@ -1241,9 +1241,9 @@ fn decrypt_record(
         buf.pop();
     }
     let Some(inner_ct) = buf.pop() else {
-        return Err(DtlsImplError::CryptoError(DtlsCryptoError::OperationFailed(
-            CryptoOperation::Decrypt,
-        )));
+        return Err(DtlsImplError::CryptoError(
+            DtlsCryptoError::OperationFailed(CryptoOperation::Decrypt),
+        ));
     };
 
     replay.record(full_seq);
@@ -1312,7 +1312,11 @@ fn parse_dtls_handshake(input: &[u8]) -> Result<ParsedHandshake<'_>, DtlsImplErr
     })
 }
 
-fn build_client_hello_body(random: &[u8; 32], x25519_pub: &[u8], binder: &[u8; HASH_LEN]) -> Vec<u8> {
+fn build_client_hello_body(
+    random: &[u8; 32],
+    x25519_pub: &[u8],
+    binder: &[u8; HASH_LEN],
+) -> Vec<u8> {
     let mut exts = Vec::new();
 
     // 1. supported_versions: [DTLS 1.3]
@@ -1320,7 +1324,11 @@ fn build_client_hello_body(random: &[u8; 32], x25519_pub: &[u8], binder: &[u8; H
 
     // 2. supported_groups: [X25519]
     let x25519_be = NamedGroup::X25519.as_u16().to_be_bytes();
-    push_ext(&mut exts, EXT_SUPPORTED_GROUPS, &[0, 2, x25519_be[0], x25519_be[1]]);
+    push_ext(
+        &mut exts,
+        EXT_SUPPORTED_GROUPS,
+        &[0, 2, x25519_be[0], x25519_be[1]],
+    );
 
     // 3. key_share: [(X25519, pub_key)]
     let mut ks = Vec::with_capacity(6 + x25519_pub.len());
@@ -1555,7 +1563,8 @@ fn parse_client_psk_extension(
     }
 
     // Parse binders: expect index 0 to be a 32-byte SHA-256 binder.
-    let binders_len = u16::from_be_bytes([ext_data[binders_rel], ext_data[binders_rel + 1]]) as usize;
+    let binders_len =
+        u16::from_be_bytes([ext_data[binders_rel], ext_data[binders_rel + 1]]) as usize;
     if binders_rel + 2 + binders_len != ext_data.len() || binders_len < 1 + HASH_LEN {
         return Ok(None);
     }

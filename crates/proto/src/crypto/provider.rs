@@ -228,7 +228,8 @@ pub trait HpkeProvider: CryptoSafe {
     /// Encapsulate a fresh shared secret to `peer_pk` for the given KEM.
     ///
     /// Returns `(encapsulation_bytes, shared_secret)`.
-    fn encapsulate(&self, kem: HpkeKem, peer_pk: &[u8]) -> Result<(Vec<u8>, [u8; 32]), CryptoError>;
+    fn encapsulate(&self, kem: HpkeKem, peer_pk: &[u8])
+    -> Result<(Vec<u8>, [u8; 32]), CryptoError>;
 
     /// Compute HMAC-SHA256(key, data), used to drive RFC 9180 HKDF-SHA256.
     fn hmac_sha256(&self, key: &[u8], data: &[u8]) -> Result<[u8; 32], CryptoError>;

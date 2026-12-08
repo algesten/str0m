@@ -34,10 +34,7 @@ impl HpkeProvider for AwsLcRsHpkeProvider {
         SUPPORTED_KEMS
     }
 
-    fn generate_keypair(
-        &self,
-        kem: HpkeKem,
-    ) -> Result<Box<dyn HpkeDecapsulationKey>, CryptoError> {
+    fn generate_keypair(&self, kem: HpkeKem) -> Result<Box<dyn HpkeDecapsulationKey>, CryptoError> {
         ensure_xwing(kem)?;
 
         let mlkem_dk = DecapsulationKey::generate(&ML_KEM_768)
@@ -71,7 +68,11 @@ impl HpkeProvider for AwsLcRsHpkeProvider {
         }))
     }
 
-    fn encapsulate(&self, kem: HpkeKem, peer_pk: &[u8]) -> Result<(Vec<u8>, [u8; 32]), CryptoError> {
+    fn encapsulate(
+        &self,
+        kem: HpkeKem,
+        peer_pk: &[u8],
+    ) -> Result<(Vec<u8>, [u8; 32]), CryptoError> {
         ensure_xwing(kem)?;
 
         if peer_pk.len() != XWING_PK_LEN {
@@ -221,7 +222,9 @@ mod tests {
         let dk = provider.generate_keypair(HpkeKem::XWing).unwrap();
         assert_eq!(dk.public_key().len(), 1216);
 
-        let (enc, ss_sender) = provider.encapsulate(HpkeKem::XWing, dk.public_key()).unwrap();
+        let (enc, ss_sender) = provider
+            .encapsulate(HpkeKem::XWing, dk.public_key())
+            .unwrap();
         assert_eq!(enc.len(), 1120);
 
         let ss_receiver = dk.decapsulate(&enc).unwrap();

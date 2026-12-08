@@ -1629,9 +1629,7 @@ impl Rtc {
         profile: SrtpProfile,
         is_offerer: bool,
     ) -> Result<(), RtcError> {
-        debug!(
-            "HPKE set SRTP keying material ({profile}, offerer={is_offerer}) and DTLS 1.3 PSK"
-        );
+        debug!("HPKE set SRTP keying material ({profile}, offerer={is_offerer}) and DTLS 1.3 PSK");
         self.session.set_keying_material(
             secrets.srtp_keying_material,
             &self.crypto_provider,

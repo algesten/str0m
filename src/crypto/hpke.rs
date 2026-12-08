@@ -84,9 +84,7 @@ impl HpkeOffer {
             ));
         }
 
-        let suites: Vec<SrtpProfile> = parts
-            .filter_map(srtp_profile_from_crypto_name)
-            .collect();
+        let suites: Vec<SrtpProfile> = parts.filter_map(srtp_profile_from_crypto_name).collect();
         if suites.is_empty() {
             return Err("no supported SRTP suite in a=hpke:pk".into());
         }
@@ -739,7 +737,14 @@ fn hpke_export(
     exporter_context: &[u8],
     len: usize,
 ) -> Result<Vec<u8>, CryptoError> {
-    labeled_expand(provider, suite_id, exporter_secret, b"sec", exporter_context, len)
+    labeled_expand(
+        provider,
+        suite_id,
+        exporter_secret,
+        b"sec",
+        exporter_context,
+        len,
+    )
 }
 
 fn labeled_extract(
@@ -789,7 +794,9 @@ fn hkdf_expand_sha256(
 ) -> Result<Vec<u8>, CryptoError> {
     let n = len.div_ceil(HPKE_NH);
     if n > 255 {
-        return Err(CryptoError::Other("HPKE HKDF-Expand output too long".into()));
+        return Err(CryptoError::Other(
+            "HPKE HKDF-Expand output too long".into(),
+        ));
     }
 
     let mut out = Vec::with_capacity(len);
