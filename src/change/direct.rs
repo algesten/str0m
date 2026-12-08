@@ -6,10 +6,8 @@ use crate::Rtc;
 use crate::RtcError;
 use crate::channel::ChannelId;
 use crate::crypto::dtls::{ProtocolVersion, SrtpProfile};
-use crate::crypto::{
-    CryptoError, DtlsError, EarlyClientHelloHold, Fingerprint, HpkeAnswer, HpkeOffer,
-    srtp_profile_to_crypto_name,
-};
+use crate::crypto::{CryptoError, DtlsError, Fingerprint, srtp_profile_to_crypto_name};
+use crate::crypto::{EarlyClientHelloHold, HpkeAnswer, HpkeOffer};
 use crate::media::{Media, MediaKind};
 use crate::poll::RtcMut;
 use crate::rtp_::MidRid;

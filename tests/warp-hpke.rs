@@ -289,11 +289,13 @@ fn sdp_warp_hpke_media_and_datachannel_all_topologies() -> Result<(), RtcError> 
         assert!(
             first_media_l <= Duration::from_millis(300)
                 && first_media_r <= Duration::from_millis(300),
-            "expected abridged first-media latency (<=300ms) for ice_lite={ice_lite_answerer}, active={answerer_active}: l={first_media_l:?}, r={first_media_r:?}"
+            "expected first-media <=300ms (ice_lite={ice_lite_answerer}, \
+             active={answerer_active}): l={first_media_l:?}, r={first_media_r:?}"
         );
         assert!(
             first_dc_open_r <= Duration::from_millis(300),
-            "expected abridged data-channel open latency (<=300ms) for ice_lite={ice_lite_answerer}, active={answerer_active}: {first_dc_open_r:?}"
+            "expected dc-open <=300ms (ice_lite={ice_lite_answerer}, \
+             active={answerer_active}): {first_dc_open_r:?}"
         );
         assert!(
             l_got_dc && r_got_dc,

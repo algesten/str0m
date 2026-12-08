@@ -725,10 +725,8 @@ use crypto::Fingerprint;
 
 mod dtls;
 use crate::crypto::dtls::{DtlsOutput, SrtpProfile};
-use crate::crypto::{
-    CryptoProvider, DtlsError, EarlyClientHelloHold, HpkeExportedSecrets, HpkeState,
-    from_feature_flags,
-};
+use crate::crypto::{CryptoProvider, DtlsError, from_feature_flags};
+use crate::crypto::{EarlyClientHelloHold, HpkeExportedSecrets, HpkeState};
 use crate::dtls::is_would_block;
 use dtls::Dtls;
 
@@ -753,9 +751,8 @@ pub use io::DATAGRAM_MTU_WARN;
 /// Additional configuration.
 pub mod config {
     pub use super::crypto::dtls::{DtlsCert, DtlsVersion, KeyingMaterial, SrtpProfile};
-    pub use super::crypto::{
-        CryptoProvider, EarlyClientHelloHold, Fingerprint, HpkeAnswer, HpkeKem, HpkeOffer,
-    };
+    pub use super::crypto::{CryptoProvider, Fingerprint};
+    pub use super::crypto::{EarlyClientHelloHold, HpkeAnswer, HpkeKem, HpkeOffer};
 }
 
 /// Low level ICE access.
