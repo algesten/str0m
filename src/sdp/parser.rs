@@ -183,6 +183,37 @@ where
     // a=end-of-candidates
     let endof = attribute_line_flag("end-of-candidates").map(|_| SessionAttribute::EndOfCandidates);
 
+    // a=hpke:pk <kem> <base64-pk> <suite1> [<suite2> ...]
+    let hpke_pk = attribute_line(
+        "hpke",
+        (
+            string("pk"),
+            token(' '),
+            not_sp(),
+            token(' '),
+            not_sp(),
+            many1::<Vec<_>, _, _>(attempt((token(' '), not_sp()).map(|(_, s)| s))),
+        ),
+    )
+    .map(|(_, _, kem, _, pk, suites)| SessionAttribute::Hpke(HpkeAttribute::Pk { kem, pk, suites }));
+
+    // a=hpke:enc <kem> <base64-enc> <suite>
+    let hpke_enc = attribute_line(
+        "hpke",
+        (
+            string("enc"),
+            token(' '),
+            not_sp(),
+            token(' '),
+            not_sp(),
+            token(' '),
+            not_sp(),
+        ),
+    )
+    .map(|(_, _, kem, _, enc, _, suite)| {
+        SessionAttribute::Hpke(HpkeAttribute::Enc { kem, enc, suite })
+    });
+
     // tls-id
     // identity
     // extmap
@@ -199,6 +230,8 @@ where
         attempt(setup),
         attempt(cand),
         attempt(endof),
+        attempt(hpke_pk),
+        attempt(hpke_enc),
         unused,
     ))
 }

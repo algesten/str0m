@@ -17,14 +17,18 @@ use crate::util::{already_happened, not_happening};
 /// This is a thin wrapper around `DtlsInstance` that adds fingerprint tracking
 /// and active/passive state management. The API follows dimpl's sans-IO pattern.
 pub struct Dtls {
-    /// The underlying DTLS instance.
-    instance: Box<dyn DtlsInstance>,
+    /// The underlying DTLS instance (`None` only for a certless HPKE-only server
+    /// prior to `upgrade_to_psk`).
+    instance: Option<Box<dyn DtlsInstance>>,
 
-    /// The fingerprint of the local certificate.
-    fingerprint: Fingerprint,
+    /// The fingerprint of the local certificate (`None` for a certless HPKE-only server).
+    fingerprint: Option<Fingerprint>,
 
     /// Remote fingerprint (set when received via poll_output).
     remote_fingerprint: Option<Fingerprint>,
+
+    /// Whether this instance is running in strict DTLS 1.3 PSK-only mode (WARP + HPKE).
+    psk_mode: bool,
 
     /// Whether set_active has been called.
     active_state: Option<bool>,
@@ -37,6 +41,20 @@ pub struct Dtls {
     /// the backend's fragmenter; outgoing records larger than the warn
     /// threshold log a warning.
     mtu: RangeInclusive<usize>,
+}
+
+/// Returns `true` if `packet` starts with a DTLS 1.3 handshake/ACK record
+/// (epoch 0 plaintext Handshake/ACK, or epoch 2 ciphertext) rather than epoch 3 application data.
+pub(crate) fn is_dtls13_handshake_datagram(packet: &[u8]) -> bool {
+    let Some(&first) = packet.first() else {
+        return false;
+    };
+    if first == 22 || first == 26 {
+        return true;
+    }
+    let is_ciphertext = (first & 0b1110_0000) == 0b0010_0000;
+    let epoch_bits = first & 0b0000_0011;
+    is_ciphertext && epoch_bits == 2
 }
 
 pub(crate) fn is_would_block(error: &DtlsError) -> bool {
@@ -74,14 +92,62 @@ impl Dtls {
         };
 
         Ok(Self {
-            instance,
-            fingerprint,
+            instance: Some(instance),
+            fingerprint: Some(fingerprint),
             remote_fingerprint: None,
+            psk_mode: false,
             active_state: None,
             started: false,
             pending_packets: VecDeque::new(),
             mtu,
         })
+    }
+
+    /// Create a certificate-less DTLS shell for a WARP + HPKE server that needs no certificate.
+    ///
+    /// Must be upgraded via [`Self::upgrade_to_psk`] before starting DTLS.
+    pub fn new_without_cert(mtu: RangeInclusive<usize>) -> Self {
+        Self {
+            instance: None,
+            fingerprint: None,
+            remote_fingerprint: None,
+            psk_mode: false,
+            active_state: None,
+            started: false,
+            pending_packets: VecDeque::new(),
+            mtu,
+        }
+    }
+
+    /// Replace the pre-start DTLS instance with a strict DTLS 1.3 PSK-only instance.
+    pub fn upgrade_to_psk(
+        &mut self,
+        psk: &[u8; 32],
+        dtls_provider: &dyn DtlsProvider,
+        now: Instant,
+    ) -> Result<(), DtlsError> {
+        if self.started {
+            return Err(DtlsError::CryptoError(CryptoError::Other(
+                "Cannot switch to DTLS 1.3 PSK after DTLS has already started".into(),
+            )));
+        }
+
+        let mut instance = dtls_provider
+            .new_dtls_psk(psk, now, Some(*self.mtu.start()))
+            .map_err(DtlsError::CryptoError)?;
+        if let Some(active) = self.active_state {
+            instance.set_active(active);
+        }
+
+        self.instance = Some(instance);
+        self.psk_mode = true;
+        self.pending_packets.clear();
+        Ok(())
+    }
+
+    /// Whether DTLS has started.
+    pub fn is_started(&self) -> bool {
+        self.started
     }
 
     /// Threshold above which an outgoing DTLS record triggers an MTU warning.
@@ -99,7 +165,9 @@ impl Dtls {
         assert!(self.active_state.is_none(), "DTLS role already set");
         debug!("DTLS setup is: {:?}", active);
         self.active_state = Some(active);
-        self.instance.set_active(active)
+        if let Some(instance) = &mut self.instance {
+            instance.set_active(active);
+        }
     }
 
     /// If set_active was called, returns what was set.
@@ -110,6 +178,11 @@ impl Dtls {
     pub fn start(&mut self, now: Instant) -> Result<(), DtlsError> {
         let active = self.is_active().expect("DTLS start requires a role");
         assert!(!self.started, "DTLS already started");
+        if self.instance.is_none() {
+            return Err(DtlsError::CryptoError(CryptoError::Other(
+                "DTLS cannot start without a certificate or HPKE PSK".into(),
+            )));
+        }
         self.started = true;
 
         // Initialize the backend clock before the first flight.
@@ -130,7 +203,14 @@ impl Dtls {
 
     /// The local certificate fingerprint.
     pub fn local_fingerprint(&self) -> &Fingerprint {
-        &self.fingerprint
+        self.fingerprint
+            .as_ref()
+            .expect("Local DTLS certificate fingerprint is not configured")
+    }
+
+    /// The local certificate fingerprint, if a local certificate was configured.
+    pub fn local_fingerprint_opt(&self) -> Option<&Fingerprint> {
+        self.fingerprint.as_ref()
     }
 
     /// Remote fingerprint, if received.
@@ -140,11 +220,12 @@ impl Dtls {
 
     /// The negotiated DTLS protocol version, or `None` before handshake completion.
     pub fn protocol_version(&self) -> Option<ProtocolVersion> {
-        self.instance.protocol_version()
+        self.instance.as_ref().and_then(|i| i.protocol_version())
     }
 
     pub fn is_closed(&self) -> bool {
-        self.pending_packets.is_empty() && self.instance.is_closed()
+        let inst_closed = self.instance.as_ref().is_none_or(|i| i.is_closed());
+        self.pending_packets.is_empty() && inst_closed
     }
 
     /// Set the remote fingerprint (extracted from peer certificate).
@@ -154,15 +235,23 @@ impl Dtls {
 
     /// Poll for output from the DTLS instance.
     pub fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a> {
+        let Some(instance) = &mut self.instance else {
+            return DtlsOutput::Timeout(not_happening());
+        };
         if !self.started {
             return DtlsOutput::Timeout(not_happening());
         }
 
-        let next = self.instance.poll_output(buf);
+        let next = instance.poll_output(buf);
 
         if let DtlsOutput::Packet(packet) = next {
             if packet.len() > self.mtu_warn() {
                 warn!("DTLS above MTU {}: {}", self.mtu_warn(), packet.len());
+            }
+            if self.psk_mode && is_dtls13_handshake_datagram(packet) {
+                // Single-packet flights in lock-step: supersede any unsent older handshake flight.
+                self.pending_packets
+                    .retain(|p| !is_dtls13_handshake_datagram(p));
             }
             self.pending_packets.push_back(packet.to_vec().into());
 
@@ -171,6 +260,15 @@ impl Dtls {
         }
 
         next
+    }
+
+    /// Latest pending DTLS 1.3 handshake datagram, if one is queued.
+    pub(crate) fn latest_handshake_packet(&self) -> Option<&[u8]> {
+        self.pending_packets
+            .iter()
+            .rev()
+            .find(|p| is_dtls13_handshake_datagram(p))
+            .map(|p| p.as_ref())
     }
 
     pub fn poll_packet(&mut self) -> Option<DatagramSend> {
@@ -184,7 +282,10 @@ impl Dtls {
             return Ok(());
         }
 
-        self.instance
+        let Some(instance) = &mut self.instance else {
+            return Ok(());
+        };
+        instance
             .handle_packet(packet)
             .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
     }
@@ -203,7 +304,10 @@ impl Dtls {
             return Err(make_handshake_pending_err());
         }
 
-        let accepted = self.instance.send_application_data(data).map_err(|e| {
+        let Some(instance) = &mut self.instance else {
+            return Err(make_handshake_pending_err());
+        };
+        let accepted = instance.send_application_data(data).map_err(|e| {
             DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e)))
         })?;
 
@@ -220,14 +324,20 @@ impl Dtls {
             return Ok(());
         }
 
-        self.instance
+        let Some(instance) = &mut self.instance else {
+            return Ok(());
+        };
+        instance
             .handle_timeout(now)
             .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
     }
 
     /// Initiate graceful shutdown by sending a close_notify alert.
     pub fn close(&mut self) -> Result<(), DtlsError> {
-        self.instance
+        let Some(instance) = &mut self.instance else {
+            return Ok(());
+        };
+        instance
             .close()
             .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
     }

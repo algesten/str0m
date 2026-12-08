@@ -338,4 +338,34 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "aws-lc-rs")]
+    #[test]
+    fn readiness_hpke_direct_api_reads_preserve_idle_and_mutations_wake() {
+        let now = Instant::now();
+        let mut l = Rtc::new(now);
+        let mut r = Rtc::new(now);
+
+        let offer = l.direct_api().create_hpke_offer().unwrap();
+        let answer = r.direct_api().accept_hpke_offer(&offer).unwrap();
+        l.direct_api().accept_hpke_answer(&answer).unwrap();
+
+        // Drain readiness to completely idle.
+        l.handle_input(Input::Timeout(now)).unwrap();
+        while !matches!(l.poll_output().unwrap(), Output::Timeout(_)) {}
+        assert!(!l.readiness.wants_events());
+        assert!(!l.readiness.wants_timeout());
+
+        // Read-only DirectApi HPKE accessors must preserve drained readiness.
+        assert!(l.direct_api().is_hpke_established());
+        assert!(l.direct_api().hpke_srtp_profile().is_some());
+        assert!(l.direct_api().early_client_hello_hold().is_none());
+        assert!(!l.readiness.wants_events());
+        assert!(!l.readiness.wants_timeout());
+
+        // Mutating DirectApi HPKE method must wake readiness.
+        l.direct_api().set_sped_enabled(false);
+        assert!(l.readiness.wants_events());
+        assert!(l.readiness.wants_timeout());
+    }
 }

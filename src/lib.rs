@@ -724,13 +724,17 @@ pub mod crypto;
 use crypto::Fingerprint;
 
 mod dtls;
-use crate::crypto::dtls::DtlsOutput;
-use crate::crypto::{CryptoProvider, DtlsError, from_feature_flags};
+use crate::crypto::dtls::{DtlsOutput, SrtpProfile};
+use crate::crypto::{
+    CryptoProvider, DtlsError, EarlyClientHelloHold, HpkeExportedSecrets, HpkeState,
+    from_feature_flags,
+};
 use crate::dtls::is_would_block;
 use dtls::Dtls;
 
 use is::IceAgent;
 use is::IceAgentEvent;
+use is::SpedOutbound;
 pub use is::{Candidate, CandidateBuilder, CandidateKind, IceConnectionState, IceCreds};
 
 #[path = "config.rs"]
@@ -748,8 +752,10 @@ pub use io::DATAGRAM_MTU_WARN;
 
 /// Additional configuration.
 pub mod config {
-    pub use super::crypto::dtls::{DtlsCert, DtlsVersion, KeyingMaterial};
-    pub use super::crypto::{CryptoProvider, Fingerprint};
+    pub use super::crypto::dtls::{DtlsCert, DtlsVersion, KeyingMaterial, SrtpProfile};
+    pub use super::crypto::{
+        CryptoProvider, EarlyClientHelloHold, Fingerprint, HpkeAnswer, HpkeKem, HpkeOffer,
+    };
 }
 
 /// Low level ICE access.
@@ -853,7 +859,7 @@ use media::{MediaAdded, MediaChanged, MediaData};
 pub mod change;
 
 mod util;
-use util::{Soonest, not_happening};
+use util::{Soonest, already_happened, not_happening};
 
 mod poll;
 use crate::poll::Readiness;
@@ -941,6 +947,14 @@ pub struct Rtc {
     crypto_provider: Arc<crate::crypto::CryptoProvider>,
     fingerprint_verification: bool,
     close_dtls_started: bool,
+    hpke: HpkeState,
+    hpke_enabled: bool,
+    hpke_srtp_profiles: Vec<SrtpProfile>,
+    sped_active: bool,
+    early_dtls_packets: Vec<EarlyDtlsPacket>,
+    early_client_hello_hold: Option<EarlyClientHelloHold>,
+    pending_dtls_connected: bool,
+    pending_dtls_close: bool,
     // Signals which halves of the tree may need re-polling. Written locally by
     // the components that mutate, via the `Wake` guard handed down the tree;
     // read (and cleared) by `poll_output`. See the `poll` module.
@@ -948,6 +962,14 @@ pub struct Rtc {
     // Last timeout returned by `poll_output`, reused while the readiness says
     // the timeout is still valid.
     cached_timeout: Instant,
+}
+
+const MAX_EARLY_DTLS_PACKETS: usize = 4;
+
+struct EarlyDtlsPacket {
+    data: Vec<u8>,
+    via_sped: bool,
+    received_at: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1286,12 +1308,25 @@ impl Rtc {
 
         let dtls_cert = config
             .dtls_cert
-            .or_else(|| crypto_provider.dtls_provider.generate_certificate())
-            .expect(
+            .or_else(|| crypto_provider.dtls_provider.generate_certificate());
+
+        let dtls = match dtls_cert {
+            Some(cert) => Dtls::new(
+                &cert,
+                crypto_provider.dtls_provider,
+                crypto_provider.sha256_provider,
+                start,
+                config.dtls_version,
+                mtu.clone(),
+            )
+            .expect("DTLS to init without problem"),
+            None if config.hpke_enabled => Dtls::new_without_cert(mtu.clone()),
+            None => panic!(
                 "No DTLS certificate provided and the crypto provider cannot generate one. \
              Either provide a certificate via RtcConfig::set_dtls_cert or use a \
-             crypto provider that supports certificate generation.",
-            );
+             crypto provider that supports certificate generation."
+            ),
+        };
 
         // Before any SCTP draw, so this provider's random source is the one sctp-proto uses.
         sctp::install_random(crypto_provider.secure_random);
@@ -1305,15 +1340,7 @@ impl Rtc {
         Ok(Rtc {
             state: RtcState::Alive,
             ice,
-            dtls: Dtls::new(
-                &dtls_cert,
-                crypto_provider.dtls_provider,
-                crypto_provider.sha256_provider,
-                start,
-                config.dtls_version,
-                mtu,
-            )
-            .expect("DTLS to init without problem"),
+            dtls,
             dtls_connected: false,
             dtls_buf: vec![0; 2000],
             next_dtls_timeout: None,
@@ -1334,6 +1361,14 @@ impl Rtc {
             crypto_provider,
             fingerprint_verification: config.fingerprint_verification,
             close_dtls_started: false,
+            hpke: HpkeState::Idle,
+            hpke_enabled: config.hpke_enabled,
+            hpke_srtp_profiles: config.hpke_srtp_profiles,
+            sped_active: false,
+            early_dtls_packets: Vec::new(),
+            early_client_hello_hold: None,
+            pending_dtls_connected: false,
+            pending_dtls_close: false,
             readiness: Readiness::armed(),
             cached_timeout: start,
         })
@@ -1573,9 +1608,282 @@ impl Rtc {
         }
 
         self.dtls.set_active(active);
+        if self.hpke.is_idle() {
+            self.hpke.disable_fallback();
+        }
 
         self.dtls.start(self.last_now)?;
+        if self.sped_active && active {
+            self.poll_dtls_outputs()?;
+        }
+        if !active {
+            self.replay_early_dtls()?;
+        }
 
+        Ok(())
+    }
+
+    pub(crate) fn install_hpke_secrets(
+        &mut self,
+        secrets: HpkeExportedSecrets,
+        profile: SrtpProfile,
+        is_offerer: bool,
+    ) -> Result<(), RtcError> {
+        debug!(
+            "HPKE set SRTP keying material ({profile}, offerer={is_offerer}) and DTLS 1.3 PSK"
+        );
+        self.session.set_keying_material(
+            secrets.srtp_keying_material,
+            &self.crypto_provider,
+            profile,
+            is_offerer,
+        );
+        self.dtls.upgrade_to_psk(
+            &secrets.dtls_psk,
+            self.crypto_provider.dtls_provider,
+            self.last_now,
+        )?;
+        self.sped_active = true;
+        Ok(())
+    }
+
+    pub(crate) fn start_sped_dtls_if_ready(&mut self) -> Result<(), RtcError> {
+        if self.state != RtcState::Alive || !self.sped_active || self.dtls.is_started() {
+            return Ok(());
+        }
+        if self.dtls.is_active() == Some(true) {
+            self.dtls.start(self.last_now)?;
+            self.poll_dtls_outputs()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replay_early_dtls(&mut self) -> Result<(), RtcError> {
+        if self.early_dtls_packets.is_empty() || self.dtls.is_active() != Some(false) {
+            return Ok(());
+        }
+
+        let packets = std::mem::take(&mut self.early_dtls_packets);
+        if let Some(first) = packets.first() {
+            let wait_duration = self.last_now.saturating_duration_since(first.received_at);
+            self.early_client_hello_hold = Some(EarlyClientHelloHold {
+                via_sped: first.via_sped,
+                wait_duration,
+            });
+            debug!(
+                via_sped = first.via_sped,
+                wait_ms = wait_duration.as_millis(),
+                count = packets.len(),
+                "Replaying held early ClientHello packet(s)"
+            );
+        }
+
+        self.dtls.maybe_start(false, self.last_now)?;
+        for pkt in packets {
+            if let Err(err) = self.dtls.handle_receive(&pkt.data) {
+                if self.hpke.is_established() {
+                    self.disconnect();
+                }
+                return Err(err.into());
+            }
+        }
+        self.poll_dtls_outputs()?;
+        Ok(())
+    }
+
+    fn poll_dtls_outputs(&mut self) -> Result<(), RtcError> {
+        loop {
+            match self.dtls.poll_output(&mut self.dtls_buf) {
+                DtlsOutput::Packet(_) => {
+                    unreachable!("We don't expect DTLS packets here since we use poll_packet");
+                }
+                DtlsOutput::Connected => {
+                    if !self.dtls_connected {
+                        debug!("DTLS connected");
+                        self.dtls_connected = true;
+                        self.pending_dtls_connected = true;
+                    }
+                }
+                DtlsOutput::KeyingMaterial(km, profile) => {
+                    if self.hpke.is_established() {
+                        debug!("Ignoring DTLS-SRTP keying material: SRTP already keyed via HPKE");
+                        continue;
+                    }
+                    use config::KeyingMaterial;
+                    let km_bytes = km.as_ref().to_vec();
+                    debug!("DTLS set SRTP keying material and profile: {}", profile);
+                    let active = self.dtls.is_active().expect("DTLS must be inited by now");
+                    self.session.set_keying_material(
+                        KeyingMaterial::new(&km_bytes),
+                        &self.crypto_provider,
+                        profile,
+                        active,
+                    );
+                }
+                DtlsOutput::PeerCert(der) => {
+                    if self.hpke.is_established() {
+                        self.disconnect();
+                        return Err(RtcError::RemoteSdp(
+                            "certificate handshake rejected: HPKE requires PSK".into(),
+                        ));
+                    }
+                    debug!("DTLS verify remote fingerprint");
+                    // Compute the fingerprint of the peer's DER certificate with the hash
+                    // function of the expected one (RFC 8122 §5): sha-256, or sha-1 as some
+                    // endpoints still announce. sha-256 when there is none to compare with.
+                    let provider = &self.crypto_provider;
+                    let matching = self.remote_fingerprint.as_ref().and_then(|expected| {
+                        crate::crypto::Fingerprint::of_certificate(
+                            der,
+                            &expected.hash_func,
+                            provider,
+                        )
+                    });
+                    let fingerprint = matching.clone().unwrap_or_else(|| {
+                        crate::crypto::Fingerprint::of_certificate(der, "sha-256", provider)
+                            .expect("sha-256 is supported")
+                    });
+                    self.dtls.set_remote_fingerprint(fingerprint.clone());
+                    if let Some(expected) = &self.remote_fingerprint {
+                        if !self.fingerprint_verification {
+                            debug!("DTLS fingerprint verification disabled");
+                        } else if matching.is_none() {
+                            let message = format!(
+                                "unsupported fingerprint hash function: {}",
+                                expected.hash_func
+                            );
+                            self.disconnect();
+                            return Err(RtcError::RemoteSdp(message));
+                        } else if fingerprint != *expected {
+                            self.disconnect();
+                            return Err(RtcError::RemoteSdp("remote fingerprint no match".into()));
+                        }
+                    } else {
+                        self.disconnect();
+                        return Err(RtcError::RemoteSdp("no a=fingerprint before dtls".into()));
+                    }
+                }
+                DtlsOutput::ApplicationData(data) => {
+                    self.sctp.handle_input(self.last_now, data);
+                }
+                DtlsOutput::Timeout(t) => {
+                    if t == already_happened() {
+                        // `Dtls::poll_output` buffered a packet and asks for another immediate
+                        // poll; keep draining so we pick up `Connected` and the real deadline.
+                        continue;
+                    }
+                    self.next_dtls_timeout = Some(t);
+                    break;
+                }
+                DtlsOutput::CloseNotify => {
+                    self.pending_dtls_close = true;
+                    break;
+                }
+                other => {
+                    return Err(RtcError::Dtls(DtlsError::Io(std::io::Error::other(
+                        format!("Unexpected DTLS output: {other:?}"),
+                    ))));
+                }
+            }
+        }
+
+        if self.sped_active {
+            if let Some(hs_pkt) = self.dtls.latest_handshake_packet() {
+                self.ice
+                    .set_sped_outbound(Some(SpedOutbound::Packet(hs_pkt.to_vec())));
+            }
+        }
+
+        Ok(())
+    }
+
+    fn maybe_finish_sped_on_rx(&mut self, incoming_dtls: &[u8]) {
+        if !self.sped_active || !self.dtls_connected {
+            return;
+        }
+        let Some(&first) = incoming_dtls.first() else {
+            return;
+        };
+        let is_ciphertext = (first & 0b1110_0000) == 0b0010_0000;
+        let epoch_bits = first & 0b0000_0011;
+        let is_epoch2 = is_ciphertext && epoch_bits == 2;
+        let is_epoch3 = is_ciphertext && epoch_bits == 3;
+
+        match self.dtls.is_active() {
+            // Client received Server's DTLS ACK (epoch 2) or ApplicationData (epoch 3):
+            // send closing SPED handshake with empty data once, then stop SPED.
+            Some(true) if is_epoch2 || is_epoch3 => {
+                self.ice.set_sped_outbound(Some(SpedOutbound::ClosingOnce));
+                self.sped_active = false;
+            }
+            // Server received Client's ApplicationData (epoch 3): handshake complete.
+            Some(false) if is_epoch3 => {
+                self.ice.set_sped_outbound(None);
+                self.sped_active = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn buffer_early_dtls(&mut self, data: &[u8], via_sped: bool, recv_time: Instant) {
+        if self.early_dtls_packets.len() >= MAX_EARLY_DTLS_PACKETS {
+            debug!("Dropping overflow early ClientHello packet");
+            return;
+        }
+        debug!(
+            via_sped,
+            len = data.len(),
+            "Holding early ClientHello until HPKE answer arrives"
+        );
+        self.early_dtls_packets.push(EarlyDtlsPacket {
+            data: data.to_vec(),
+            via_sped,
+            received_at: recv_time,
+        });
+    }
+
+    fn handle_incoming_sped_data(
+        &mut self,
+        recv_time: Instant,
+        data: &[u8],
+    ) -> Result<(), RtcError> {
+        if data.is_empty() {
+            // Empty DTLS-IN-STUN-DATA is the SPED closing handshake / ACK.
+            self.ice.set_sped_outbound(None);
+            self.sped_active = false;
+            return Ok(());
+        }
+
+        // RFC 9443 §3 / draft-hancke-webrtc-sped §3.3.3.1: ignore non-DTLS bytes.
+        if !(20..=63).contains(&data[0]) {
+            debug!("Discarding non-DTLS byte in DTLS-IN-STUN-DATA: {}", data[0]);
+            return Ok(());
+        }
+
+        if self.hpke.is_pending_offer() && !self.dtls.is_started() {
+            self.buffer_early_dtls(data, true, recv_time);
+            return Ok(());
+        }
+
+        if self.state != RtcState::Alive {
+            return Ok(());
+        }
+
+        let now = recv_time.max(self.last_now);
+        self.dtls.maybe_start(false, now)?;
+        if !self.dtls.is_started() {
+            return Ok(());
+        }
+
+        if let Err(err) = self.dtls.handle_receive(data) {
+            if self.hpke.is_established() {
+                self.disconnect();
+            }
+            return Err(err.into());
+        }
+
+        self.poll_dtls_outputs()?;
+        self.maybe_finish_sped_on_rx(data);
         Ok(())
     }
 
@@ -1722,8 +2030,12 @@ impl Rtc {
             }
         }
 
-        if self.state == RtcState::Alive && self.send_addr.is_some() {
-            self.dtls.maybe_start(true, self.last_now)?;
+        if self.state == RtcState::Alive {
+            if self.sped_active {
+                self.start_sped_dtls_if_ready()?;
+            } else if self.send_addr.is_some() {
+                self.dtls.maybe_start(true, self.last_now)?;
+            }
         }
 
         // Handle DTLS timeout before polling output so any retransmit packets
@@ -1742,89 +2054,16 @@ impl Rtc {
             }
         }
 
-        // Poll DTLS output - collect packets, handle events
-        let mut just_connected = false;
-        loop {
-            match self.dtls.poll_output(&mut self.dtls_buf) {
-                DtlsOutput::Packet(_) => {
-                    unreachable!("We don't expect DTLS packets here since we use poll_packet");
-                }
-                DtlsOutput::Connected => {
-                    if !self.dtls_connected {
-                        debug!("DTLS connected");
-                        self.dtls_connected = true;
-                        just_connected = true;
-                    }
-                }
-                DtlsOutput::KeyingMaterial(km, profile) => {
-                    use config::KeyingMaterial;
-                    let km_bytes = km.as_ref().to_vec();
-                    debug!("DTLS set SRTP keying material and profile: {}", profile);
-                    let active = self.dtls.is_active().expect("DTLS must be inited by now");
-                    self.session.set_keying_material(
-                        KeyingMaterial::new(&km_bytes),
-                        &self.crypto_provider,
-                        profile,
-                        active,
-                    );
-                }
-                DtlsOutput::PeerCert(der) => {
-                    debug!("DTLS verify remote fingerprint");
-                    // Compute the fingerprint of the peer's DER certificate with the hash
-                    // function of the expected one (RFC 8122 §5): sha-256, or sha-1 as some
-                    // endpoints still announce. sha-256 when there is none to compare with.
-                    let provider = &self.crypto_provider;
-                    let matching = self.remote_fingerprint.as_ref().and_then(|expected| {
-                        crate::crypto::Fingerprint::of_certificate(
-                            der,
-                            &expected.hash_func,
-                            provider,
-                        )
-                    });
-                    let fingerprint = matching.clone().unwrap_or_else(|| {
-                        crate::crypto::Fingerprint::of_certificate(der, "sha-256", provider)
-                            .expect("sha-256 is supported")
-                    });
-                    self.dtls.set_remote_fingerprint(fingerprint.clone());
-                    if let Some(expected) = &self.remote_fingerprint {
-                        if !self.fingerprint_verification {
-                            debug!("DTLS fingerprint verification disabled");
-                        } else if matching.is_none() {
-                            let message = format!(
-                                "unsupported fingerprint hash function: {}",
-                                expected.hash_func
-                            );
-                            self.disconnect();
-                            return Err(RtcError::RemoteSdp(message));
-                        } else if fingerprint != *expected {
-                            self.disconnect();
-                            return Err(RtcError::RemoteSdp("remote fingerprint no match".into()));
-                        }
-                    } else {
-                        self.disconnect();
-                        return Err(RtcError::RemoteSdp("no a=fingerprint before dtls".into()));
-                    }
-                }
-                DtlsOutput::ApplicationData(data) => {
-                    self.sctp.handle_input(self.last_now, data);
-                }
-                DtlsOutput::Timeout(t) => {
-                    self.next_dtls_timeout = Some(t);
-                    break;
-                }
-                DtlsOutput::CloseNotify => {
-                    self.start_close()?;
-                    return Ok(Some(Output::Event(Event::Closed)));
-                }
-                other => {
-                    return Err(RtcError::Dtls(DtlsError::Io(std::io::Error::other(
-                        format!("Unexpected DTLS output: {other:?}"),
-                    ))));
-                }
-            }
+        self.poll_dtls_outputs()?;
+
+        if self.pending_dtls_close {
+            self.pending_dtls_close = false;
+            self.start_close()?;
+            return Ok(Some(Output::Event(Event::Closed)));
         }
 
-        if just_connected {
+        if self.pending_dtls_connected {
+            self.pending_dtls_connected = false;
             return Ok(Some(Output::Event(Event::Connected)));
         }
 
@@ -2228,39 +2467,72 @@ impl Rtc {
 
         self.peer_bytes_rx += bytes_rx as u64;
 
-        // Disjoint borrows so each subsystem gets its own armed `Wake`.
-        let Rtc {
-            ice,
-            dtls,
-            session,
-            state,
-            last_now,
-            readiness,
-            ..
-        } = self;
-
         match r.contents.inner {
             Stun(stun) => {
-                let packet = is::stun::StunPacket {
-                    proto: r.proto,
-                    source: r.source,
-                    destination: r.destination,
-                    message: stun,
-                };
-                // ICE is an external crate; arm both on its behalf.
-                ice.handle_packet(recv_time, packet);
-                drop(readiness.wake());
+                // Arm readiness before any fallible SPED/DTLS work and across ICE.
+                self.wake_all();
+                let accepted = self.ice.accepts_message(&stun);
+                let is_request = stun.is_binding_request();
+                let sped_data = stun.dtls_in_stun_data().map(|d| d.to_vec());
+
+                if accepted && is_request {
+                    if let Some(data) = sped_data {
+                        // Feed incoming SPED flight into DTLS BEFORE ICE builds the
+                        // Binding Response so Flight 2 rides in that immediate reply.
+                        self.handle_incoming_sped_data(recv_time, &data)?;
+                    }
+                    let packet = is::stun::StunPacket {
+                        proto: r.proto,
+                        source: r.source,
+                        destination: r.destination,
+                        message: stun,
+                    };
+                    self.ice.handle_packet(recv_time, packet);
+                } else {
+                    let packet = is::stun::StunPacket {
+                        proto: r.proto,
+                        source: r.source,
+                        destination: r.destination,
+                        message: stun,
+                    };
+                    self.ice.handle_packet(recv_time, packet);
+                    if accepted {
+                        if let Some(data) = sped_data {
+                            self.handle_incoming_sped_data(recv_time, &data)?;
+                        }
+                    }
+                }
             }
             Dtls(dtls_packet) => {
                 // A failed receive can still change DTLS state and timers.
-                let _wake = readiness.wake();
-                if *state == RtcState::Alive {
-                    dtls.maybe_start(false, recv_time.max(*last_now))?;
+                self.wake_all();
+                if self.hpke.is_pending_offer() && !self.dtls.is_started() {
+                    self.buffer_early_dtls(dtls_packet, false, recv_time);
+                    return Ok(());
                 }
-                dtls.handle_receive(dtls_packet)?;
+                if self.state == RtcState::Alive {
+                    self.dtls.maybe_start(false, recv_time.max(self.last_now))?;
+                }
+                if let Err(err) = self.dtls.handle_receive(dtls_packet) {
+                    if self.hpke.is_established() {
+                        self.disconnect();
+                    }
+                    return Err(err.into());
+                }
+                self.maybe_finish_sped_on_rx(dtls_packet);
             }
-            Rtp(rtp) => session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake()),
-            Rtcp(rtcp) => session.handle_rtcp_receive(recv_time, rtcp, &mut readiness.wake()),
+            Rtp(rtp) => {
+                let Rtc {
+                    session, readiness, ..
+                } = self;
+                session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake());
+            }
+            Rtcp(rtcp) => {
+                let Rtc {
+                    session, readiness, ..
+                } = self;
+                session.handle_rtcp_receive(recv_time, rtcp, &mut readiness.wake());
+            }
         }
 
         Ok(())

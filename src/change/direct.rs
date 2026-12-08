@@ -5,8 +5,11 @@ use crate::IceCreds;
 use crate::Rtc;
 use crate::RtcError;
 use crate::channel::ChannelId;
-use crate::crypto::Fingerprint;
-use crate::crypto::dtls::ProtocolVersion;
+use crate::crypto::dtls::{ProtocolVersion, SrtpProfile};
+use crate::crypto::{
+    CryptoError, DtlsError, EarlyClientHelloHold, Fingerprint, HpkeAnswer, HpkeOffer,
+    srtp_profile_to_crypto_name,
+};
 use crate::media::{Media, MediaKind};
 use crate::poll::RtcMut;
 use crate::rtp_::MidRid;
@@ -124,8 +127,130 @@ impl<'a> DirectApi<'a> {
     }
 
     /// Start the DTLS subsystem.
+    ///
+    /// When HPKE has been established (via [`Self::accept_hpke_offer()`] or
+    /// [`Self::accept_hpke_answer()`]), this starts the strict DTLS 1.3 PSK-only
+    /// handshake (staging Flight 1 for SPED if `active` is `true`, or replaying
+    /// any held early `ClientHello` if `active` is `false`).
     pub fn start_dtls(&mut self, active: bool) -> Result<(), RtcError> {
         self.rtc.init_dtls(active)
+    }
+
+    /// Generate an HPKE offer (`a=hpke:pk` equivalent) for WARP + HPKE.
+    ///
+    /// Generates and caches a fresh X-Wing keypair on this [`Rtc`] instance and
+    /// returns the [`HpkeOffer`] to transmit out of band to the answerer. While
+    /// awaiting [`Self::accept_hpke_answer()`], any early DTLS `ClientHello`
+    /// arriving from the peer (plain UDP or embedded in SPED STUN) is held until
+    /// the answer provides the PSK.
+    pub fn create_hpke_offer(&mut self) -> Result<HpkeOffer, RtcError> {
+        let rtc = &mut *self.rtc;
+        let provider = rtc.crypto_provider.hpke_provider.ok_or_else(|| {
+            RtcError::Dtls(DtlsError::CryptoError(CryptoError::Other(
+                "Crypto provider does not support HPKE".into(),
+            )))
+        })?;
+        rtc.hpke
+            .ensure_offer(provider, &rtc.hpke_srtp_profiles)
+            .map_err(|e| RtcError::Dtls(DtlsError::CryptoError(e)))
+    }
+
+    /// Accept a remote [`HpkeOffer`] (`a=hpke:pk` equivalent) and produce an [`HpkeAnswer`].
+    ///
+    /// Selects the highest-priority mutually supported SRTP suite, encapsulates a
+    /// shared secret, immediately installs directional SRTP keys on the session
+    /// (allowing media to flow as soon as ICE connects without waiting for DTLS),
+    /// configures strict DTLS 1.3 PSK-only authentication (no certificates), and
+    /// enables simplified SPED.
+    ///
+    /// Call [`Self::start_dtls()`] with the chosen DTLS role (`true` for client,
+    /// `false` for server) to run the PSK-only DTLS 1.3 handshake for data channels.
+    pub fn accept_hpke_offer(&mut self, offer: &HpkeOffer) -> Result<HpkeAnswer, RtcError> {
+        let rtc = &mut *self.rtc;
+        let provider = rtc.crypto_provider.hpke_provider.ok_or_else(|| {
+            RtcError::Dtls(DtlsError::CryptoError(CryptoError::Other(
+                "Crypto provider does not support HPKE".into(),
+            )))
+        })?;
+
+        let offered_names: Vec<String> = offer
+            .suites
+            .iter()
+            .filter_map(|p| srtp_profile_to_crypto_name(*p).map(str::to_string))
+            .collect();
+        let profiles = rtc.hpke_srtp_profiles.clone();
+        let (answer, secrets) = rtc
+            .hpke
+            .accept_offer(provider, &profiles, offer.kem, &offer.pk, &offered_names)
+            .map_err(RtcError::RemoteSdp)?;
+
+        rtc.install_hpke_secrets(secrets, answer.suite, false)?;
+        Ok(answer)
+    }
+
+    /// Accept a remote [`HpkeAnswer`] (`a=hpke:enc` equivalent) for a prior [`Self::create_hpke_offer()`].
+    ///
+    /// Validates the KEM and chosen SRTP suite against the local offer, decapsulates
+    /// the shared secret, immediately installs directional SRTP keys on the session,
+    /// configures strict DTLS 1.3 PSK-only authentication (no fallback to certificates),
+    /// and enables simplified SPED.
+    ///
+    /// Call [`Self::start_dtls()`] with the negotiated DTLS role (`true` for client,
+    /// `false` for server) to begin the DTLS 1.3 PSK handshake and replay any held
+    /// early `ClientHello`.
+    pub fn accept_hpke_answer(&mut self, answer: &HpkeAnswer) -> Result<(), RtcError> {
+        let rtc = &mut *self.rtc;
+        let provider = rtc.crypto_provider.hpke_provider.ok_or_else(|| {
+            RtcError::Dtls(DtlsError::CryptoError(CryptoError::Other(
+                "Crypto provider does not support HPKE".into(),
+            )))
+        })?;
+
+        let was_pending = rtc.hpke.is_pending_offer();
+        let secrets = match rtc
+            .hpke
+            .accept_answer(provider, answer.kem, &answer.enc, answer.suite)
+        {
+            Ok(s) => s,
+            Err(msg) => {
+                if was_pending {
+                    rtc.disconnect();
+                }
+                return Err(RtcError::RemoteSdp(msg));
+            }
+        };
+
+        rtc.install_hpke_secrets(secrets, answer.suite, true)?;
+        Ok(())
+    }
+
+    /// Enable or disable simplified SPED (embedding DTLS 1.3 PSK flights in STUN).
+    ///
+    /// SPED is enabled automatically when HPKE is established via
+    /// [`Self::accept_hpke_offer()`] or [`Self::accept_hpke_answer()`]. Disabling it
+    /// sends DTLS 1.3 PSK packets over plain UDP instead of STUN.
+    pub fn set_sped_enabled(&mut self, enabled: bool) {
+        let rtc = &mut *self.rtc;
+        rtc.sped_active = enabled;
+        if !enabled {
+            rtc.ice.set_sped_outbound(None);
+        }
+    }
+
+    /// Returns `true` if WARP + HPKE has been established on this session.
+    pub fn is_hpke_established(&self) -> bool {
+        self.rtc.hpke.is_established()
+    }
+
+    /// Returns the SRTP protection profile negotiated via WARP + HPKE, if established.
+    pub fn hpke_srtp_profile(&self) -> Option<SrtpProfile> {
+        self.rtc.hpke.chosen_profile()
+    }
+
+    /// Returns details of an early DTLS `ClientHello` that arrived before the HPKE
+    /// answer and was held until the PSK became available, if any.
+    pub fn early_client_hello_hold(&self) -> Option<EarlyClientHelloHold> {
+        self.rtc.early_client_hello_hold
     }
 
     /// Start the SCTP over DTLS.

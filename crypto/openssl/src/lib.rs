@@ -51,6 +51,7 @@ pub fn default_provider() -> CryptoProvider {
         sha1_provider: &SHA1,
         sha256_provider: &SHA256,
         dtls_provider: &DTLS,
+        hpke_provider: None,
         secure_random: Some(&RANDOM),
     }
 }

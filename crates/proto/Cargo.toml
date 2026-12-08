@@ -26,6 +26,7 @@ _internal_test_exports = []
 [dependencies]
 # DTLS made for str0m (optional dependency for types and traits)
 dimpl = { workspace = true, optional = true }
+arrayvec.workspace = true
 
 time.workspace = true
 base64ct.workspace = true

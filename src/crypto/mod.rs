@@ -2,6 +2,7 @@ use str0m_proto::crypto as provider;
 
 pub use provider::{AeadAes128Gcm, AeadAes128GcmCipher, AeadAes256Gcm, AeadAes256GcmCipher};
 pub use provider::{Aes128CmSha1_80, Aes128CmSha1_80Cipher, CryptoProvider, CryptoSafe};
+pub use provider::{HpkeDecapsulationKey, HpkeKem, HpkeProvider};
 pub use provider::{SecureRandom, Sha1HmacProvider, Sha1Provider, Sha256Provider};
 pub use provider::{SrtpProvider, SupportedAeadAes128Gcm};
 pub use provider::{SupportedAeadAes256Gcm, SupportedAes128CmSha1_80};
@@ -65,6 +66,15 @@ pub(crate) fn try_from_feature_flags() -> Option<CryptoProvider> {
 
 mod finger;
 pub use finger::Fingerprint;
+
+mod hpke;
+pub(crate) use hpke::{
+    DEFAULT_HPKE_SRTP_PROFILES, HpkeExportedSecrets, HpkeState, b64_decode,
+};
+pub use hpke::{
+    EarlyClientHelloHold, HpkeAnswer, HpkeOffer, srtp_profile_from_crypto_name,
+    srtp_profile_to_crypto_name,
+};
 
 pub use str0m_proto::crypto::{CryptoError, DtlsError};
 

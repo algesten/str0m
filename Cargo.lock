@@ -2079,6 +2079,7 @@ dependencies = [
 name = "str0m-proto"
 version = "0.8.0"
 dependencies = [
+ "arrayvec",
  "base64ct",
  "dimpl",
  "fastrand",
