@@ -68,7 +68,8 @@ mod finger;
 pub use finger::Fingerprint;
 
 mod hpke;
-pub(crate) use hpke::{DEFAULT_HPKE_SRTP_PROFILES, HpkeExportedSecrets, HpkeState, b64_decode};
+pub(crate) use hpke::PreparedHpkeEstablishment;
+pub(crate) use hpke::{DEFAULT_HPKE_SRTP_PROFILES, HpkeState, b64_decode};
 pub use hpke::{EarlyClientHelloHold, HpkeAnswer, HpkeOffer};
 pub use hpke::{srtp_profile_from_crypto_name, srtp_profile_to_crypto_name};
 

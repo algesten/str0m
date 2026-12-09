@@ -309,6 +309,9 @@ pub enum HpkeAttribute {
         enc: String,
         suite: String,
     },
+    /// Malformed or unrecognized `a=hpke:<raw>` attribute (retained so answers cannot
+    /// silently fall back to certificate DTLS on malformed `a=hpke:enc`).
+    Invalid(String),
 }
 
 /// Attributes before the first m= line.
@@ -1609,6 +1612,9 @@ impl fmt::Display for SessionAttribute {
             }
             Hpke(HpkeAttribute::Enc { kem, enc, suite }) => {
                 write!(f, "a=hpke:enc {kem} {enc} {suite}\r\n")?;
+            }
+            Hpke(HpkeAttribute::Invalid(raw)) => {
+                write!(f, "a=hpke:{raw}\r\n")?;
             }
             Unused(v) => write!(f, "a={v}\r\n")?,
         }

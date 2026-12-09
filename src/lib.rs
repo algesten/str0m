@@ -726,7 +726,7 @@ use crypto::Fingerprint;
 mod dtls;
 use crate::crypto::dtls::{DtlsOutput, SrtpProfile};
 use crate::crypto::{CryptoProvider, DtlsError, from_feature_flags};
-use crate::crypto::{EarlyClientHelloHold, HpkeExportedSecrets, HpkeState};
+use crate::crypto::{EarlyClientHelloHold, HpkeState, PreparedHpkeEstablishment};
 use crate::dtls::is_would_block;
 use dtls::Dtls;
 
@@ -1620,26 +1620,42 @@ impl Rtc {
         Ok(())
     }
 
-    pub(crate) fn install_hpke_secrets(
+    pub(crate) fn install_hpke_establishment(
         &mut self,
-        secrets: HpkeExportedSecrets,
-        profile: SrtpProfile,
-        is_offerer: bool,
+        prepared: PreparedHpkeEstablishment,
     ) -> Result<(), RtcError> {
+        let PreparedHpkeEstablishment {
+            next_state,
+            secrets,
+            profile,
+            is_offerer,
+        } = prepared;
+
+        // Upgrade DTLS to PSK FIRST and fail closed on error before committing HPKE state
+        // or SRTP keys so a failed backend cannot leave HPKE marked established.
+        if let Err(err) = self.dtls.upgrade_to_psk(
+            &secrets.dtls_psk,
+            self.crypto_provider.dtls_provider,
+            self.last_now,
+        ) {
+            self.disconnect();
+            return Err(err.into());
+        }
+
         debug!("HPKE set SRTP keying material ({profile}, offerer={is_offerer}) and DTLS 1.3 PSK");
+        self.hpke = next_state;
         self.session.set_keying_material(
             secrets.srtp_keying_material,
             &self.crypto_provider,
             profile,
             is_offerer,
         );
-        self.dtls.upgrade_to_psk(
-            &secrets.dtls_psk,
-            self.crypto_provider.dtls_provider,
-            self.last_now,
-        )?;
         self.sped_active = true;
         Ok(())
+    }
+
+    fn allows_sped_receive(&self) -> bool {
+        self.sped_active || self.hpke.is_established() || self.hpke.is_pending_offer()
     }
 
     pub(crate) fn start_sped_dtls_if_ready(&mut self) -> Result<(), RtcError> {
@@ -1842,6 +1858,10 @@ impl Rtc {
         recv_time: Instant,
         data: &[u8],
     ) -> Result<(), RtcError> {
+        if !self.allows_sped_receive() {
+            return Ok(());
+        }
+
         if data.is_empty() {
             // Empty DTLS-IN-STUN-DATA is the SPED closing handshake / ACK.
             self.ice.set_sped_outbound(None);
@@ -2466,23 +2486,39 @@ impl Rtc {
             Stun(stun) => {
                 // Arm readiness before any fallible SPED/DTLS work and across ICE.
                 self.wake_all();
-                let accepted = self.ice.accepts_message(&stun);
-                let is_request = stun.is_binding_request();
-                let sped_data = stun.dtls_in_stun_data().map(|d| d.to_vec());
+                let sped_data = if self.allows_sped_receive() {
+                    stun.dtls_in_stun_data().map(|d| d.to_vec())
+                } else {
+                    None
+                };
 
-                if accepted && is_request {
-                    if let Some(data) = sped_data {
+                if let Some(data) = sped_data {
+                    // Only run the extra STUN integrity check when SPED data is present.
+                    let accepted = self.ice.accepts_message(&stun);
+                    let is_request = stun.is_binding_request();
+                    if accepted && is_request {
                         // Feed incoming SPED flight into DTLS BEFORE ICE builds the
                         // Binding Response so Flight 2 rides in that immediate reply.
                         self.handle_incoming_sped_data(recv_time, &data)?;
+                        let packet = is::stun::StunPacket {
+                            proto: r.proto,
+                            source: r.source,
+                            destination: r.destination,
+                            message: stun,
+                        };
+                        self.ice.handle_packet(recv_time, packet);
+                    } else {
+                        let packet = is::stun::StunPacket {
+                            proto: r.proto,
+                            source: r.source,
+                            destination: r.destination,
+                            message: stun,
+                        };
+                        self.ice.handle_packet(recv_time, packet);
+                        if accepted {
+                            self.handle_incoming_sped_data(recv_time, &data)?;
+                        }
                     }
-                    let packet = is::stun::StunPacket {
-                        proto: r.proto,
-                        source: r.source,
-                        destination: r.destination,
-                        message: stun,
-                    };
-                    self.ice.handle_packet(recv_time, packet);
                 } else {
                     let packet = is::stun::StunPacket {
                         proto: r.proto,
@@ -2491,11 +2527,6 @@ impl Rtc {
                         message: stun,
                     };
                     self.ice.handle_packet(recv_time, packet);
-                    if accepted {
-                        if let Some(data) = sped_data {
-                            self.handle_incoming_sped_data(recv_time, &data)?;
-                        }
-                    }
                 }
             }
             Dtls(dtls_packet) => {

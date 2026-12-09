@@ -101,8 +101,21 @@ impl<'a> DirectApi<'a> {
     ///
     /// The DTLS fingerprint is a hash of the local SSL/TLS certificate used to authenticate the
     /// peer connection and establish a secure communication channel between the peers.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this [`Rtc`] instance was created without a local DTLS certificate (for example,
+    /// a certificate-less WARP + HPKE server). Use [`Self::try_local_dtls_fingerprint()`] when
+    /// a certificate may be absent.
     pub fn local_dtls_fingerprint(&self) -> &Fingerprint {
         self.rtc.dtls.local_fingerprint()
+    }
+
+    /// Returns a reference to the local DTLS fingerprint if a local certificate is configured.
+    ///
+    /// Returns `None` for certificate-less WARP + HPKE instances.
+    pub fn try_local_dtls_fingerprint(&self) -> Option<&Fingerprint> {
+        self.rtc.dtls.local_fingerprint_opt()
     }
 
     /// Returns a reference to the remote DTLS fingerprint used by this peer connection.
@@ -177,12 +190,12 @@ impl<'a> DirectApi<'a> {
             .filter_map(|p| srtp_profile_to_crypto_name(*p).map(str::to_string))
             .collect();
         let profiles = rtc.hpke_srtp_profiles.clone();
-        let (answer, secrets) = rtc
+        let (answer, prepared) = rtc
             .hpke
-            .accept_offer(provider, &profiles, offer.kem, &offer.pk, &offered_names)
+            .prepare_accept_offer(provider, &profiles, offer.kem, &offer.pk, &offered_names)
             .map_err(RtcError::RemoteSdp)?;
 
-        rtc.install_hpke_secrets(secrets, answer.suite, false)?;
+        rtc.install_hpke_establishment(prepared)?;
         Ok(answer)
     }
 
@@ -205,20 +218,21 @@ impl<'a> DirectApi<'a> {
         })?;
 
         let was_pending = rtc.hpke.is_pending_offer();
-        let secrets = match rtc
-            .hpke
-            .accept_answer(provider, answer.kem, &answer.enc, answer.suite)
-        {
-            Ok(s) => s,
-            Err(msg) => {
-                if was_pending {
-                    rtc.disconnect();
+        let prepared =
+            match rtc
+                .hpke
+                .prepare_accept_answer(provider, answer.kem, &answer.enc, answer.suite)
+            {
+                Ok(p) => p,
+                Err(msg) => {
+                    if was_pending {
+                        rtc.disconnect();
+                    }
+                    return Err(RtcError::RemoteSdp(msg));
                 }
-                return Err(RtcError::RemoteSdp(msg));
-            }
-        };
+            };
 
-        rtc.install_hpke_secrets(secrets, answer.suite, true)?;
+        rtc.install_hpke_establishment(prepared)?;
         Ok(())
     }
 

@@ -231,6 +231,12 @@ impl<'a> SdpApi<'a> {
                 return Err(RtcError::RemoteSdp("missing a=fingerprint".into()));
             }
         }
+        if !self.rtc.hpke.is_established() && self.rtc.dtls.local_fingerprint_opt().is_none() {
+            self.rtc.disconnect();
+            return Err(RtcError::RemoteSdp(
+                "HPKE required when no local DTLS certificate is configured".into(),
+            ));
+        }
 
         // Extract a=sctp-init from remote answer before apply_answer consumes it.
         let remote_sctp_init = app_line.and_then(MediaLine::sctp_init);
@@ -741,6 +747,12 @@ fn process_offer_hpke(rtc: &mut Rtc, offer: &Sdp) -> Result<(), RtcError> {
             .map_err(RtcError::RemoteSdp);
     }
 
+    // Glare rollback: receiving a remote offer abandons any pending local offer.
+    if rtc.hpke.is_pending_offer() {
+        rtc.hpke.reset_pending_offer();
+        rtc.early_dtls_packets.clear();
+    }
+
     if !rtc.hpke_enabled || !rtc.hpke.is_idle() {
         rtc.hpke.disable_fallback();
         return Ok(());
@@ -774,9 +786,9 @@ fn process_offer_hpke(rtc: &mut Rtc, offer: &Sdp) -> Result<(), RtcError> {
     let profiles = rtc.hpke_srtp_profiles.clone();
     match rtc
         .hpke
-        .accept_offer(provider, &profiles, parsed_kem, &pk_bytes, suites)
+        .prepare_accept_offer(provider, &profiles, parsed_kem, &pk_bytes, suites)
     {
-        Ok((answer, secrets)) => rtc.install_hpke_secrets(secrets, answer.suite, false),
+        Ok((_answer, prepared)) => rtc.install_hpke_establishment(prepared),
         Err(reason) => {
             debug!("Declining a=hpke:pk ({reason}); falling back to DTLS-SRTP");
             rtc.hpke.disable_fallback();
@@ -807,7 +819,7 @@ fn process_answer_hpke(rtc: &mut Rtc, answer: &Sdp) -> Result<(), RtcError> {
     };
 
     let HpkeAttribute::Enc { kem, enc, suite } = attr else {
-        return fail(rtc, "expected a=hpke:enc in answer".into());
+        return fail(rtc, "expected valid a=hpke:enc in answer".into());
     };
 
     if !rtc.hpke.is_pending_offer() {
@@ -836,15 +848,16 @@ fn process_answer_hpke(rtc: &mut Rtc, answer: &Sdp) -> Result<(), RtcError> {
         );
     };
 
-    let secrets = match rtc
-        .hpke
-        .accept_answer(provider, parsed_kem, &enc_bytes, chosen_profile)
-    {
-        Ok(s) => s,
-        Err(msg) => return fail(rtc, msg),
-    };
+    let prepared =
+        match rtc
+            .hpke
+            .prepare_accept_answer(provider, parsed_kem, &enc_bytes, chosen_profile)
+        {
+            Ok(p) => p,
+            Err(msg) => return fail(rtc, msg),
+        };
 
-    rtc.install_hpke_secrets(secrets, chosen_profile, true)
+    rtc.install_hpke_establishment(prepared)
 }
 
 fn check_application<'a>(rtc: &mut Rtc, sdp: &'a Sdp) -> Result<Option<&'a MediaLine>, RtcError> {

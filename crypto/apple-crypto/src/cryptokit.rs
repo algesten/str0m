@@ -41,6 +41,14 @@ unsafe extern "C" {
         aad_count: usize,
         output: *mut u8,
     ) -> i32;
+    #[link_name = concat!(env!("STR0M_CRYPTOKIT_PREFIX"), "x25519_keypair")]
+    fn str0m_cryptokit_x25519_keypair(private_out: *mut u8, public_out: *mut u8);
+    #[link_name = concat!(env!("STR0M_CRYPTOKIT_PREFIX"), "x25519_agree")]
+    fn str0m_cryptokit_x25519_agree(
+        private_key: *const u8,
+        peer_public_key: *const u8,
+        shared_out: *mut u8,
+    ) -> i32;
 }
 
 fn digest<const N: usize>(data: &[u8]) -> [u8; N] {
@@ -61,6 +69,34 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
 
 pub(crate) fn sha384(data: &[u8]) -> [u8; 48] {
     digest(data)
+}
+
+pub(crate) fn x25519_keypair() -> ([u8; 32], [u8; 32]) {
+    let mut private_key = [0u8; 32];
+    let mut public_key = [0u8; 32];
+    // SAFETY: Both buffers are 32 bytes wide and disjoint.
+    unsafe { str0m_cryptokit_x25519_keypair(private_key.as_mut_ptr(), public_key.as_mut_ptr()) };
+    (private_key, public_key)
+}
+
+pub(crate) fn x25519_agree(private_key: &[u8; 32], peer_public: &[u8]) -> Result<[u8; 32], Error> {
+    if peer_public.len() != 32 {
+        return Err(Error::InvalidKeyLength);
+    }
+    let mut shared = [0u8; 32];
+    // SAFETY: private_key, peer_public and shared are all 32 bytes wide.
+    let status = unsafe {
+        str0m_cryptokit_x25519_agree(
+            private_key.as_ptr(),
+            peer_public.as_ptr(),
+            shared.as_mut_ptr(),
+        )
+    };
+    if status == 0 {
+        Ok(shared)
+    } else {
+        Err(Error::OperationFailed)
+    }
 }
 
 // Common STUN/SRTP inputs need only a few descriptors, not a joined payload.

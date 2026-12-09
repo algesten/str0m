@@ -9,12 +9,12 @@ use netem::NetemConfig;
 use str0m::change::{HpkeAnswer, HpkeOffer, SdpAnswer, SdpOffer};
 use str0m::channel::{ChannelConfig, SctpInitData};
 use str0m::config::{CryptoProvider, DtlsCert, DtlsVersion, EarlyClientHelloHold, SrtpProfile};
+use str0m::crypto::CryptoError;
 use str0m::crypto::dtls::{DtlsInstance, DtlsProvider, ProtocolVersion};
-use str0m::crypto::{CryptoError, from_feature_flags};
-use str0m::ice::StunMessage;
+use str0m::ice::{IceCreds, StunMessage, TransId};
 use str0m::media::{Direction, Frequency, MediaKind, MediaTime};
 use str0m::net::{Protocol, Receive, Transmit};
-use str0m::{Candidate, Event, Input, Output, Rtc, RtcError};
+use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig, RtcError};
 
 mod common;
 use common::{Peer, TestRtc, init_crypto_default, init_log, progress};
@@ -68,6 +68,20 @@ fn try_send_dc(rtc: &mut TestRtc, cid: str0m::channel::ChannelId, sent: &mut boo
     }
 }
 
+fn aws_lc_provider() -> Arc<CryptoProvider> {
+    Arc::new(str0m_aws_lc_rs::default_provider())
+}
+
+fn hpke_builder() -> RtcConfig {
+    Rtc::builder().set_crypto_provider(aws_lc_provider())
+}
+
+fn new_hpke_test_rtc(peer: Peer, f: impl FnOnce(RtcConfig) -> RtcConfig) -> TestRtc {
+    let now = Instant::now();
+    let rtc = f(hpke_builder()).build(now);
+    TestRtc::new_with_rtc(peer.span(), rtc)
+}
+
 /// Custom DtlsProvider that refuses certificate generation (certless server, Slide 7).
 #[derive(Debug)]
 struct CertlessDtlsProvider;
@@ -95,7 +109,7 @@ impl DtlsProvider for CertlessDtlsProvider {
         now: Instant,
         mtu: Option<usize>,
     ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
-        from_feature_flags()
+        str0m_aws_lc_rs::default_provider()
             .dtls_provider
             .new_dtls_psk(psk, now, mtu)
     }
@@ -105,7 +119,39 @@ fn certless_crypto_provider() -> Arc<CryptoProvider> {
     static DTLS: CertlessDtlsProvider = CertlessDtlsProvider;
     Arc::new(CryptoProvider {
         dtls_provider: &DTLS,
-        ..from_feature_flags()
+        ..str0m_aws_lc_rs::default_provider()
+    })
+}
+
+/// Custom DtlsProvider whose `new_dtls_psk` always fails (for testing fail-closed upgrade).
+#[derive(Debug)]
+struct FailingPskDtlsProvider;
+
+impl DtlsProvider for FailingPskDtlsProvider {
+    fn generate_certificate(&self) -> Option<DtlsCert> {
+        str0m_aws_lc_rs::default_provider()
+            .dtls_provider
+            .generate_certificate()
+    }
+
+    fn new_dtls(
+        &self,
+        cert: &DtlsCert,
+        now: Instant,
+        dtls_version: DtlsVersion,
+        mtu: Option<usize>,
+    ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
+        str0m_aws_lc_rs::default_provider()
+            .dtls_provider
+            .new_dtls(cert, now, dtls_version, mtu)
+    }
+}
+
+fn failing_psk_crypto_provider() -> Arc<CryptoProvider> {
+    static DTLS: FailingPskDtlsProvider = FailingPskDtlsProvider;
+    Arc::new(CryptoProvider {
+        dtls_provider: &DTLS,
+        ..str0m_aws_lc_rs::default_provider()
     })
 }
 
@@ -122,10 +168,10 @@ fn sdp_warp_hpke_media_and_datachannel_all_topologies() -> Result<(), RtcError> 
     for (ice_lite_answerer, answerer_active) in
         [(false, false), (false, true), (true, false), (true, true)]
     {
-        let mut l = TestRtc::new_with_config(Peer::Left, |cfg| {
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| {
             cfg.set_hpke_enabled(true).set_snap_enabled(true)
         });
-        let mut r = TestRtc::new_with_config(Peer::Right, |cfg| {
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| {
             cfg.set_hpke_enabled(true)
                 .set_snap_enabled(true)
                 .set_ice_lite(ice_lite_answerer)
@@ -322,11 +368,11 @@ fn sdp_warp_hpke_sped_wire_embedding_and_closing_handshake() -> Result<(), RtcEr
     init_crypto_default();
 
     let start = Instant::now();
-    let mut l = Rtc::builder()
+    let mut l = hpke_builder()
         .set_hpke_enabled(true)
         .set_snap_enabled(true)
         .build(start);
-    let mut r = Rtc::builder()
+    let mut r = hpke_builder()
         .set_hpke_enabled(true)
         .set_snap_enabled(true)
         .build(start);
@@ -409,8 +455,8 @@ fn sdp_hpke_media_flows_without_dtls_handshake() -> Result<(), RtcError> {
     init_crypto_default();
 
     let start = Instant::now();
-    let mut l = Rtc::builder().set_hpke_enabled(true).build(start);
-    let mut r = Rtc::builder().set_hpke_enabled(true).build(start);
+    let mut l = hpke_builder().set_hpke_enabled(true).build(start);
+    let mut r = hpke_builder().set_hpke_enabled(true).build(start);
 
     l.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
     r.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
@@ -516,8 +562,8 @@ fn sdp_hpke_fallback_to_plain_dtls_srtp() -> Result<(), RtcError> {
     init_crypto_default();
 
     for (l_hpke, r_hpke) in [(true, false), (false, true)] {
-        let mut l = TestRtc::new_with_config(Peer::Left, |cfg| cfg.set_hpke_enabled(l_hpke));
-        let mut r = TestRtc::new_with_config(Peer::Right, |cfg| cfg.set_hpke_enabled(r_hpke));
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| cfg.set_hpke_enabled(l_hpke));
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| cfg.set_hpke_enabled(r_hpke));
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
 
@@ -577,8 +623,8 @@ fn sdp_hpke_sticky_roles_and_reject_rekey_or_suite_change() -> Result<(), RtcErr
     init_crypto_default();
 
     let now = Instant::now();
-    let mut offerer = Rtc::builder().set_hpke_enabled(true).build(now);
-    let mut answerer = Rtc::builder().set_hpke_enabled(true).build(now);
+    let mut offerer = hpke_builder().set_hpke_enabled(true).build(now);
+    let mut answerer = hpke_builder().set_hpke_enabled(true).build(now);
     offerer.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
     answerer.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
 
@@ -648,8 +694,8 @@ fn sdp_hpke_strict_tampered_enc_downgrade_and_cert_rejection() -> Result<(), Rtc
 
     // 1. Modified `enc` in answer -> different shared secret -> PSK binder fails connection.
     {
-        let mut l = TestRtc::new_with_config(Peer::Left, |cfg| cfg.set_hpke_enabled(true));
-        let mut r = TestRtc::new_with_config(Peer::Right, |cfg| cfg.set_hpke_enabled(true));
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| cfg.set_hpke_enabled(true));
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| cfg.set_hpke_enabled(true));
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
 
@@ -691,8 +737,8 @@ fn sdp_hpke_strict_tampered_enc_downgrade_and_cert_rejection() -> Result<(), Rtc
 
     // 2. Downgrade attack: strip AEAD_AES_256_GCM from offer in transit -> HPKE `info` mismatch -> fails!
     {
-        let mut l = TestRtc::new_with_config(Peer::Left, |cfg| cfg.set_hpke_enabled(true));
-        let mut r = TestRtc::new_with_config(Peer::Right, |cfg| cfg.set_hpke_enabled(true));
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| cfg.set_hpke_enabled(true));
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| cfg.set_hpke_enabled(true));
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
 
@@ -724,8 +770,8 @@ fn sdp_hpke_strict_tampered_enc_downgrade_and_cert_rejection() -> Result<(), Rtc
     // 3. Certificate DTLS 1.3 peer attempting handshake against HPKE PSK-only peer fails.
     {
         let start = Instant::now();
-        let mut offerer = Rtc::builder().set_hpke_enabled(true).build(start);
-        let mut answerer = Rtc::builder().set_hpke_enabled(true).build(start);
+        let mut offerer = hpke_builder().set_hpke_enabled(true).build(start);
+        let mut answerer = hpke_builder().set_hpke_enabled(true).build(start);
         offerer.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
         answerer.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
         let mut c = offerer.sdp_api();
@@ -734,7 +780,7 @@ fn sdp_hpke_strict_tampered_enc_downgrade_and_cert_rejection() -> Result<(), Rtc
         let _answer = answerer.sdp_api().accept_offer(offer)?; // answerer is passive PSK-only server
 
         // Create an unrelated cert-based DTLS 1.3 client and send its ClientHello to answerer.
-        let mut rogue = Rtc::builder()
+        let mut rogue = hpke_builder()
             .set_dtls_version(DtlsVersion::Dtls13)
             .build(start);
         rogue.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
@@ -743,7 +789,7 @@ fn sdp_hpke_strict_tampered_enc_downgrade_and_cert_rejection() -> Result<(), Rtc
         // Drive rogue to get its ClientHello packet.
         let (mut rogue_tx, mut rogue_ev) = (Vec::new(), Vec::new());
         // Establish ICE isn't needed if we inject ClientHello directly from DTLS provider:
-        let provider = from_feature_flags();
+        let provider = str0m_aws_lc_rs::default_provider();
         let cert = provider.dtls_provider.generate_certificate().unwrap();
         let mut cert_client = provider
             .dtls_provider
@@ -786,10 +832,10 @@ fn sdp_hpke_certless_server_works_without_certificate() -> Result<(), RtcError> 
     init_log();
     init_crypto_default();
 
-    let mut client = TestRtc::new_with_config(Peer::Left, |cfg| {
+    let mut client = new_hpke_test_rtc(Peer::Left, |cfg| {
         cfg.set_hpke_enabled(true).set_snap_enabled(true)
     });
-    let mut server = TestRtc::new_with_config(Peer::Right, |cfg| {
+    let mut server = new_hpke_test_rtc(Peer::Right, |cfg| {
         cfg.set_crypto_provider(certless_crypto_provider())
             .set_hpke_enabled(true)
             .set_snap_enabled(true)
@@ -843,7 +889,7 @@ fn sdp_hpke_certless_server_works_without_certificate() -> Result<(), RtcError> 
 
     // Non-HPKE offer to a certless server must return an error cleanly (never panic).
     let now = Instant::now();
-    let mut plain_client = Rtc::new(now);
+    let mut plain_client = hpke_builder().build(now);
     plain_client.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
     let mut pc = plain_client.sdp_api();
     pc.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
@@ -853,6 +899,18 @@ fn sdp_hpke_certless_server_works_without_certificate() -> Result<(), RtcError> 
         .set_crypto_provider(certless_crypto_provider())
         .set_hpke_enabled(true)
         .build(now);
+    assert!(
+        certless_only
+            .direct_api()
+            .try_local_dtls_fingerprint()
+            .is_none()
+    );
+    assert!(
+        plain_client
+            .direct_api()
+            .try_local_dtls_fingerprint()
+            .is_some()
+    );
     assert!(certless_only.sdp_api().accept_offer(plain_offer).is_err());
     Ok(())
 }
@@ -866,11 +924,11 @@ fn sdp_hpke_early_client_hello_race_sped_and_plain() -> Result<(), RtcError> {
     // 1. SPED early ClientHello race (embedded in STUN Binding Request).
     {
         let start = Instant::now();
-        let mut offerer = Rtc::builder()
+        let mut offerer = hpke_builder()
             .set_hpke_enabled(true)
             .set_snap_enabled(true)
             .build(start);
-        let mut answerer = Rtc::builder()
+        let mut answerer = hpke_builder()
             .set_hpke_enabled(true)
             .set_snap_enabled(true)
             .build(start);
@@ -958,11 +1016,11 @@ fn sdp_hpke_early_client_hello_race_sped_and_plain() -> Result<(), RtcError> {
     // 2. Plain UDP early ClientHello race test (Slide 8: "plain or in SPED").
     {
         let start = Instant::now();
-        let mut offerer = Rtc::builder()
+        let mut offerer = hpke_builder()
             .set_hpke_enabled(true)
             .set_snap_enabled(true)
             .build(start);
-        let mut answerer = Rtc::builder()
+        let mut answerer = hpke_builder()
             .set_hpke_enabled(true)
             .set_snap_enabled(true)
             .build(start);
@@ -1061,9 +1119,9 @@ fn direct_api_warp_hpke_full_media_and_datachannel() -> Result<(), RtcError> {
     init_log();
     init_crypto_default();
 
-    let mut l = TestRtc::new_with_config(Peer::Left, |cfg| cfg.set_hpke_enabled(true));
+    let mut l = new_hpke_test_rtc(Peer::Left, |cfg| cfg.set_hpke_enabled(true));
     // Answerer only permits AEAD_AES_128_GCM and runs certless!
-    let mut r = TestRtc::new_with_config(Peer::Right, |cfg| {
+    let mut r = new_hpke_test_rtc(Peer::Right, |cfg| {
         cfg.set_crypto_provider(certless_crypto_provider())
             .set_hpke_enabled(true)
             .set_hpke_srtp_profiles(vec![SrtpProfile::AEAD_AES_128_GCM])
@@ -1224,8 +1282,8 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
 
     // 1. Direct API media-only without ever starting DTLS.
     {
-        let mut l = TestRtc::new(Peer::Left);
-        let mut r = TestRtc::new(Peer::Right);
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| cfg);
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| cfg);
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
         l.rtc
@@ -1280,8 +1338,8 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
 
     // 2. Direct API tampered enc fails DTLS PSK handshake.
     {
-        let mut l = TestRtc::new(Peer::Left);
-        let mut r = TestRtc::new(Peer::Right);
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| cfg);
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| cfg);
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
         l.rtc
@@ -1313,8 +1371,8 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
 
     // 3. Direct API downgrade protection (offer.suites modified in transit).
     {
-        let mut l = TestRtc::new(Peer::Left);
-        let mut r = TestRtc::new(Peer::Right);
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| cfg);
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| cfg);
         l.add_host_candidate(L_ADDR);
         r.add_host_candidate(R_ADDR);
         l.rtc
@@ -1351,8 +1409,8 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
     // 4. Direct API early ClientHello race (SPED) before accept_hpke_answer + start_dtls(false).
     {
         let start = Instant::now();
-        let mut offerer = Rtc::new(start);
-        let mut answerer = Rtc::new(start);
+        let mut offerer = hpke_builder().build(start);
+        let mut answerer = hpke_builder().build(start);
         offerer.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
         answerer.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
         offerer.add_remote_candidate(Candidate::host(R_ADDR, "udp").unwrap());
@@ -1400,6 +1458,244 @@ fn direct_api_hpke_media_only_early_race_and_security() -> Result<(), RtcError> 
             }
         }
         assert!(l.is_connected() && r.is_connected());
+    }
+
+    Ok(())
+}
+
+/// Regression tests for PR #1224 review findings:
+/// - Certless offerer rejecting non-HPKE fallback answer (#12)
+/// - Glare rollback between two pending HPKE offerers (#13)
+/// - Fail-closed PSK upgrade when `new_dtls_psk` fails (#15)
+/// - Ignoring `DTLS-IN-STUN-DATA` when HPKE is disabled / fell back (#16)
+/// - Malformed `a=hpke:enc` in answer with fingerprint fails strictly (#18)
+/// - Corrupted DTLS record / forged epoch-0 alert does not kill established HPKE RTC (#1, #2)
+#[test]
+fn warp_hpke_review_edge_cases() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+    let now = Instant::now();
+
+    // 1. Certless offerer receiving non-HPKE answer must reject and disconnect (#12).
+    {
+        let mut offerer = Rtc::builder()
+            .set_crypto_provider(certless_crypto_provider())
+            .set_hpke_enabled(true)
+            .build(now);
+        let mut plain_answerer = hpke_builder().set_hpke_enabled(false).build(now);
+        offerer.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+        plain_answerer.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+
+        let mut c = offerer.sdp_api();
+        c.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        let (offer, pending) = c.apply().unwrap();
+        // Plain answerer needs a fingerprint in the offer; simulate a remote plain answer.
+        let mut cert_peer = hpke_builder().set_hpke_enabled(false).build(now);
+        cert_peer.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+        let mut cp = cert_peer.sdp_api();
+        cp.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        let (plain_offer, _) = cp.apply().unwrap();
+        let plain_answer = plain_answerer.sdp_api().accept_offer(plain_offer)?;
+        assert!(!plain_answer.to_sdp_string().contains("a=hpke:"));
+        // Align answer mid to match certless offerer's mid.
+        let off_mid = offer
+            .to_sdp_string()
+            .lines()
+            .find_map(|l| l.strip_prefix("a=mid:"))
+            .unwrap()
+            .to_string();
+        let ans_mid = plain_answer
+            .to_sdp_string()
+            .lines()
+            .find_map(|l| l.strip_prefix("a=mid:"))
+            .unwrap()
+            .to_string();
+        let aligned = plain_answer
+            .to_sdp_string()
+            .replace(
+                &format!("a=group:BUNDLE {ans_mid}"),
+                &format!("a=group:BUNDLE {off_mid}"),
+            )
+            .replace(&format!("a=mid:{ans_mid}"), &format!("a=mid:{off_mid}"));
+        let aligned_answer = SdpAnswer::from_sdp_string(&aligned).unwrap();
+        assert!(
+            offerer
+                .sdp_api()
+                .accept_answer(pending, aligned_answer)
+                .is_err()
+        );
+        assert!(!offerer.is_alive());
+    }
+
+    // 2. Glare: pending local HPKE offer rolls back when accepting a remote HPKE offer (#13).
+    {
+        let mut peer_a = hpke_builder().set_hpke_enabled(true).build(now);
+        let mut peer_b = hpke_builder().set_hpke_enabled(true).build(now);
+        peer_a.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+        peer_b.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+
+        let mut ca = peer_a.sdp_api();
+        ca.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        let (_offer_a, _pending_a) = ca.apply().unwrap();
+
+        let mut cb = peer_b.sdp_api();
+        cb.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        let (offer_b, pending_b) = cb.apply().unwrap();
+
+        // peer_a accepts peer_b's offer despite having a pending local HPKE offer.
+        let answer_a = peer_a.sdp_api().accept_offer(offer_b)?;
+        assert!(answer_a.to_sdp_string().contains("a=hpke:enc X-Wing "));
+        assert!(!answer_a.to_sdp_string().contains("a=fingerprint:"));
+        peer_b.sdp_api().accept_answer(pending_b, answer_a)?;
+        assert!(peer_a.direct_api().is_hpke_established());
+        assert!(peer_b.direct_api().is_hpke_established());
+    }
+
+    // 3. Failing `new_dtls_psk` must fail closed without marking HPKE established (#15).
+    {
+        let mut offerer = hpke_builder().set_hpke_enabled(true).build(now);
+        let mut bad_answerer = Rtc::builder()
+            .set_crypto_provider(failing_psk_crypto_provider())
+            .set_hpke_enabled(true)
+            .build(now);
+        let hpke_offer = offerer.direct_api().create_hpke_offer()?;
+        assert!(
+            bad_answerer
+                .direct_api()
+                .accept_hpke_offer(&hpke_offer)
+                .is_err()
+        );
+        assert!(!bad_answerer.is_alive());
+        assert!(!bad_answerer.direct_api().is_hpke_established());
+    }
+
+    // 4. Malformed `a=hpke:enc` (extra trailing token + valid fingerprint) fails strictly (#18).
+    {
+        let mut offerer = hpke_builder().set_hpke_enabled(true).build(now);
+        let mut answerer = hpke_builder().set_hpke_enabled(true).build(now);
+        offerer.add_local_candidate(Candidate::host(L_ADDR, "udp").unwrap());
+        answerer.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+
+        let mut c = offerer.sdp_api();
+        c.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        let (offer, pending) = c.apply().unwrap();
+        let answer = answerer.sdp_api().accept_offer(offer)?;
+
+        let fp = answerer.direct_api().local_dtls_fingerprint().to_string();
+        let mutated = answer
+            .to_sdp_string()
+            .lines()
+            .map(|l| {
+                if l.starts_with("a=hpke:enc ") {
+                    format!("{l} EXTRA_TOKEN")
+                } else if l.starts_with("a=setup:") {
+                    format!("a=fingerprint:{fp}\r\n{l}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            + "\r\n";
+        let malformed = SdpAnswer::from_sdp_string(&mutated).unwrap();
+        assert!(offerer.sdp_api().accept_answer(pending, malformed).is_err());
+        assert!(!offerer.is_alive());
+    }
+
+    // 5. Non-HPKE session ignores `DTLS-IN-STUN-DATA` even when STUN is authenticated (#16).
+    {
+        let mut plain = hpke_builder().set_hpke_enabled(false).build(now);
+        plain.add_local_candidate(Candidate::host(R_ADDR, "udp").unwrap());
+        let local_creds = plain.direct_api().local_ice_credentials();
+        let remote_creds = IceCreds::new();
+        plain
+            .direct_api()
+            .set_remote_ice_credentials(remote_creds.clone());
+        let fp = plain.direct_api().local_dtls_fingerprint().clone();
+        plain.direct_api().set_remote_fingerprint(fp);
+        // Passive DTLS role set without starting DTLS yet; SPED must NOT start/feed DTLS!
+        let provider = str0m_aws_lc_rs::default_provider();
+        let sha1 = |k: &[u8], d: &[&[u8]]| provider.sha1_hmac_provider.sha1_hmac(k, d);
+        let uname = format!("{}:{}", local_creds.ufrag, remote_creds.ufrag);
+        let bogus_dtls = [22u8, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4];
+        let stun = StunMessage::binding_request(&uname, TransId::new(), true, 1, 1000, false)
+            .with_dtls_in_stun_data(&bogus_dtls);
+        let mut buf = vec![0u8; stun.serialized_len(true)];
+        let n = stun
+            .to_bytes(Some(local_creds.pass.as_bytes()), &mut buf, sha1)
+            .unwrap();
+        plain.handle_input(Input::Receive(
+            now,
+            Receive {
+                proto: Protocol::Udp,
+                source: L_ADDR,
+                destination: R_ADDR,
+                contents: buf[..n].try_into()?,
+            },
+        ))?;
+        assert!(plain.is_alive());
+    }
+
+    // 6. Corrupted DTLS record + forged epoch-0 close_notify on established HPKE RTC (#1, #2).
+    {
+        let mut l = new_hpke_test_rtc(Peer::Left, |cfg| {
+            cfg.set_hpke_enabled(true).set_snap_enabled(true)
+        });
+        let mut r = new_hpke_test_rtc(Peer::Right, |cfg| {
+            cfg.set_hpke_enabled(true).set_snap_enabled(true)
+        });
+        l.add_host_candidate(L_ADDR);
+        r.add_host_candidate(R_ADDR);
+        let mut c = l.sdp_api();
+        let cid = c.add_channel("survive".into());
+        let (offer, pending) = c.apply().unwrap();
+        let answer = r.rtc.sdp_api().accept_offer(offer)?;
+        l.rtc.sdp_api().accept_answer(pending, answer)?;
+
+        for _ in 0..100 {
+            progress(&mut l, &mut r)?;
+            if l.is_connected() && r.is_connected() {
+                break;
+            }
+        }
+        assert!(l.is_connected() && r.is_connected());
+
+        // Inject spoofed/corrupt DTLS ciphertext + forged epoch-0 close_notify alert.
+        let corrupt_dtls = [
+            0x2fu8, 0x00, 0x01, 0x00, 0x10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+        ];
+        let forged_alert = [21u8, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2, 1, 0];
+        for bad in [&corrupt_dtls[..], &forged_alert[..]] {
+            r.rtc.handle_input(Input::Receive(
+                r.last,
+                Receive {
+                    proto: Protocol::Udp,
+                    source: L_ADDR,
+                    destination: R_ADDR,
+                    contents: bad.try_into()?,
+                },
+            ))?;
+        }
+        assert!(r.is_alive() && r.is_connected());
+
+        // Channel still delivers messages after spoofed traffic.
+        let mut sent = false;
+        let mut received = false;
+        for _ in 0..100 {
+            try_send_dc(&mut l, cid, &mut sent, b"still-working");
+            progress(&mut l, &mut r)?;
+            if r.events
+                .iter()
+                .any(|(_, e)| matches!(e, Event::ChannelData(d) if d.data == b"still-working"))
+            {
+                received = true;
+                break;
+            }
+        }
+        assert!(
+            received,
+            "established HPKE call must survive spoofed DTLS records"
+        );
     }
 
     Ok(())

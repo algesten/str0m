@@ -216,6 +216,10 @@ where
         SessionAttribute::Hpke(HpkeAttribute::Enc { kem, enc, suite })
     });
 
+    // Catch any malformed a=hpke:... so it cannot silently backtrack into Unused.
+    let hpke_invalid = attribute_line("hpke", any_value())
+        .map(|raw| SessionAttribute::Hpke(HpkeAttribute::Invalid(raw)));
+
     // tls-id
     // identity
     // extmap
@@ -234,6 +238,7 @@ where
         attempt(endof),
         attempt(hpke_pk),
         attempt(hpke_enc),
+        attempt(hpke_invalid),
         unused,
     ))
 }

@@ -215,9 +215,69 @@ impl SupportedKxGroup for P384 {
     }
 }
 
+/// X25519 key exchange implementation using Apple CryptoKit.
+struct X25519KeyExchange {
+    private_key: [u8; 32],
+    public_key_bytes: Buf,
+}
+
+impl std::fmt::Debug for X25519KeyExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("X25519KeyExchange")
+            .field("public_key_len", &self.public_key_bytes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl X25519KeyExchange {
+    fn new(mut buf: Buf) -> Self {
+        let (private_key, public_key) = crate::cryptokit::x25519_keypair();
+        buf.clear();
+        buf.extend_from_slice(&public_key);
+        Self {
+            private_key,
+            public_key_bytes: buf,
+        }
+    }
+}
+
+impl ActiveKeyExchange for X25519KeyExchange {
+    fn pub_key(&self) -> &[u8] {
+        &self.public_key_bytes
+    }
+
+    fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError> {
+        let shared = crate::cryptokit::x25519_agree(&self.private_key, peer_pub)
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::CompleteKeyExchange))?;
+        out.clear();
+        out.extend_from_slice(&shared);
+        Ok(())
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup::X25519
+    }
+}
+
+/// X25519 key exchange group.
+#[derive(Debug)]
+struct X25519;
+
+impl SupportedKxGroup for X25519 {
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519
+    }
+
+    fn start_exchange(&self, buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
+        Ok(Box::new(X25519KeyExchange::new(buf)))
+    }
+}
+
 /// Static instances of supported key exchange groups.
+static KX_GROUP_X25519: X25519 = X25519;
 static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
 
 /// All supported key exchange groups.
-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[&KX_GROUP_P256, &KX_GROUP_P384];
+pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] =
+    &[&KX_GROUP_X25519, &KX_GROUP_P256, &KX_GROUP_P384];

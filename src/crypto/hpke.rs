@@ -84,7 +84,12 @@ impl HpkeOffer {
             ));
         }
 
-        let suites: Vec<SrtpProfile> = parts.filter_map(srtp_profile_from_crypto_name).collect();
+        let mut suites = Vec::new();
+        for token in parts {
+            let profile = srtp_profile_from_crypto_name(token)
+                .ok_or_else(|| format!("unsupported SRTP suite in a=hpke:pk: {token}"))?;
+            suites.push(profile);
+        }
         if suites.is_empty() {
             return Err("no supported SRTP suite in a=hpke:pk".into());
         }
@@ -175,6 +180,14 @@ pub(crate) struct HpkeExportedSecrets {
     pub srtp_keying_material: KeyingMaterial,
     /// 32-byte DTLS 1.3 external PSK.
     pub dtls_psk: [u8; DTLS_PSK_LEN],
+}
+
+/// Prepared HPKE establishment ready to commit atomically once DTLS PSK upgrade succeeds.
+pub(crate) struct PreparedHpkeEstablishment {
+    pub next_state: HpkeState,
+    pub secrets: HpkeExportedSecrets,
+    pub profile: SrtpProfile,
+    pub is_offerer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,16 +329,23 @@ impl HpkeState {
         Ok(offer)
     }
 
+    /// Roll back an uncompleted local HPKE offer (e.g. on SDP offer glare).
+    pub(crate) fn reset_pending_offer(&mut self) {
+        if self.is_pending_offer() {
+            *self = HpkeState::Idle;
+        }
+    }
+
     /// Answerer path: encapsulate to remote offer (`kem`, `pk`, raw offered suite names)
-    /// and derive SRTP keying material + 32-byte DTLS PSK.
-    pub(crate) fn accept_offer(
-        &mut self,
+    /// and prepare the state transition + exported secrets without committing yet.
+    pub(crate) fn prepare_accept_offer(
+        &self,
         provider: &dyn HpkeProvider,
         local_profiles: &[SrtpProfile],
         kem: HpkeKem,
         peer_pk: &[u8],
         offered_suite_names: &[String],
-    ) -> Result<(HpkeAnswer, HpkeExportedSecrets), String> {
+    ) -> Result<(HpkeAnswer, PreparedHpkeEstablishment), String> {
         if !matches!(self, HpkeState::Idle) {
             return Err("HPKE state already initialized; rekeying is not permitted".into());
         }
@@ -369,7 +389,7 @@ impl HpkeState {
             suite: chosen_profile,
         };
 
-        *self = HpkeState::Established {
+        let next_state = HpkeState::Established {
             role: HpkeRole::Answerer,
             kem,
             pk_b64: Some(b64_encode(peer_pk)),
@@ -378,17 +398,26 @@ impl HpkeState {
             chosen_profile,
         };
 
-        Ok((answer, secrets))
+        Ok((
+            answer,
+            PreparedHpkeEstablishment {
+                next_state,
+                secrets,
+                profile: chosen_profile,
+                is_offerer: false,
+            },
+        ))
     }
 
-    /// Offerer path: decapsulate peer's `HpkeAnswer` and derive SRTP keying material + 32-byte DTLS PSK.
-    pub(crate) fn accept_answer(
+    /// Offerer path: decapsulate peer's `HpkeAnswer` and prepare the state transition +
+    /// exported secrets without marking `Established` until DTLS PSK upgrade succeeds.
+    pub(crate) fn prepare_accept_answer(
         &mut self,
         provider: &dyn HpkeProvider,
         kem: HpkeKem,
         enc: &[u8],
         chosen_profile: SrtpProfile,
-    ) -> Result<HpkeExportedSecrets, String> {
+    ) -> Result<PreparedHpkeEstablishment, String> {
         let (offer_kem, offered_suites, offered_suite_names, pk_b64) = match self {
             HpkeState::PendingOffer {
                 offer,
@@ -450,7 +479,7 @@ impl HpkeState {
         .map_err(|e| format!("HPKE secret export failed: {e}"))?;
 
         let enc_b64 = b64_encode(enc);
-        *self = HpkeState::Established {
+        let next_state = HpkeState::Established {
             role: HpkeRole::Offerer,
             kem,
             pk_b64: Some(pk_b64),
@@ -459,7 +488,12 @@ impl HpkeState {
             chosen_profile,
         };
 
-        Ok(secrets)
+        Ok(PreparedHpkeEstablishment {
+            next_state,
+            secrets,
+            profile: chosen_profile,
+            is_offerer: true,
+        })
     }
 
     /// Mark fallback to plain DTLS-SRTP (drops any pending decapsulation key).
@@ -860,9 +894,9 @@ mod tests {
             .map(str::to_string)
             .collect();
 
-        let mut answerer = HpkeState::Idle;
-        let (answer, ans_secrets) = answerer
-            .accept_offer(
+        let answerer = HpkeState::Idle;
+        let (answer, ans_prep) = answerer
+            .prepare_accept_offer(
                 provider,
                 DEFAULT_HPKE_SRTP_PROFILES,
                 offer.kem,
@@ -870,6 +904,7 @@ mod tests {
                 &offered_names,
             )
             .unwrap();
+        let ans_secrets = ans_prep.secrets;
         assert_eq!(answer.enc.len(), 1120);
         assert_eq!(answer.suite, SrtpProfile::AEAD_AES_256_GCM);
 
@@ -878,8 +913,9 @@ mod tests {
         assert_eq!(parsed_ans, answer);
 
         let off_secrets = offerer
-            .accept_answer(provider, answer.kem, &answer.enc, answer.suite)
-            .unwrap();
+            .prepare_accept_answer(provider, answer.kem, &answer.enc, answer.suite)
+            .unwrap()
+            .secrets;
 
         assert_eq!(off_secrets.dtls_psk, ans_secrets.dtls_psk);
         assert_eq!(
@@ -888,15 +924,22 @@ mod tests {
         );
         assert_eq!(off_secrets.srtp_keying_material.len(), 88);
 
+        // Unknown suite names in a=hpke:pk attribute values must be rejected, not silently dropped.
+        let unknown_attr = format!(
+            "pk X-Wing {} UNKNOWN_SUITE AEAD_AES_256_GCM",
+            offer.pk_base64()
+        );
+        assert!(HpkeOffer::from_attribute_value(&unknown_attr).is_err());
+
         // Downgrade test: if answerer saw a tampered offered suite list, secrets MUST differ.
         let mut offerer2 = HpkeState::Idle;
         let offer2 = offerer2
             .ensure_offer(provider, DEFAULT_HPKE_SRTP_PROFILES)
             .unwrap();
         let tampered_list = vec!["AEAD_AES_128_GCM".to_string()];
-        let mut answerer2 = HpkeState::Idle;
-        let (ans2, ans2_secrets) = answerer2
-            .accept_offer(
+        let answerer2 = HpkeState::Idle;
+        let (ans2, ans2_prep) = answerer2
+            .prepare_accept_offer(
                 provider,
                 DEFAULT_HPKE_SRTP_PROFILES,
                 offer2.kem,
@@ -904,9 +947,11 @@ mod tests {
                 &tampered_list,
             )
             .unwrap();
+        let ans2_secrets = ans2_prep.secrets;
         let off2_secrets = offerer2
-            .accept_answer(provider, ans2.kem, &ans2.enc, ans2.suite)
-            .unwrap();
+            .prepare_accept_answer(provider, ans2.kem, &ans2.enc, ans2.suite)
+            .unwrap()
+            .secrets;
         assert_ne!(off2_secrets.dtls_psk, ans2_secrets.dtls_psk);
         assert_ne!(
             off2_secrets.srtp_keying_material.as_ref(),
