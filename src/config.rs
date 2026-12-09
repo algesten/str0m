@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::Rtc;
 use crate::config::DtlsCert;
-use crate::crypto::CryptoProvider;
-use crate::crypto::dtls::DtlsVersion;
+use crate::crypto::dtls::{DtlsVersion, SrtpProfile};
+use crate::crypto::{CryptoProvider, DEFAULT_HPKE_SRTP_PROFILES};
 use crate::format::CodecConfig;
 use crate::format::Vp9PacketizerMode;
 use crate::ice::{IceCreds, LocalPreference};
@@ -60,6 +60,8 @@ pub struct RtcConfig {
     pub(crate) dtls_version: DtlsVersion,
     pub(crate) vp9_packetizer_mode: Vp9PacketizerMode,
     pub(crate) snap_enabled: bool,
+    pub(crate) hpke_enabled: bool,
+    pub(crate) hpke_srtp_profiles: Vec<SrtpProfile>,
     pub(crate) mtu: RangeInclusive<usize>,
 }
 
@@ -866,6 +868,43 @@ impl RtcConfig {
         self
     }
 
+    /// Enable WARP + HPKE (keying SRTP and the DTLS 1.3 PSK from the SDP, with simplified SPED).
+    ///
+    /// When enabled:
+    /// - Outgoing SDP offers include a session-level `a=hpke:pk` attribute (X-Wing public key
+    ///   and preferred SRTP suites) alongside `a=fingerprint` for fallback to non-HPKE peers.
+    /// - Incoming SDP offers containing `a=hpke:pk` are answered with session-level `a=hpke:enc`,
+    ///   omitting `a=fingerprint` (and omitting `a=fingerprint` on later offers as well).
+    /// - Once negotiated, per-direction SRTP keys are installed immediately (media does not wait
+    ///   for DTLS), DTLS uses strict DTLS 1.3 PSK-only (X25519 + 32-byte HPKE PSK, no
+    ///   certificates), and handshake flights are embedded in STUN via simplified SPED.
+    /// - If the remote peer omits `a=hpke:enc` (or `a=hpke:pk`), negotiation falls back to
+    ///   plain DTLS-SRTP.
+    ///
+    /// Default: `false`
+    pub fn set_hpke_enabled(mut self, enabled: bool) -> Self {
+        self.hpke_enabled = enabled;
+        self
+    }
+
+    /// Returns whether WARP + HPKE is enabled.
+    pub fn hpke_enabled(&self) -> bool {
+        self.hpke_enabled
+    }
+
+    /// Set the ordered list of SRTP protection suites offered and accepted for WARP + HPKE.
+    ///
+    /// Defaults to `[AEAD_AES_256_GCM, AEAD_AES_128_GCM, AES128_CM_SHA1_80]`.
+    pub fn set_hpke_srtp_profiles(mut self, profiles: Vec<SrtpProfile>) -> Self {
+        self.hpke_srtp_profiles = profiles;
+        self
+    }
+
+    /// Returns the configured SRTP protection suites for WARP + HPKE, in preference order.
+    pub fn hpke_srtp_profiles(&self) -> &[SrtpProfile] {
+        &self.hpke_srtp_profiles
+    }
+
     /// Set which DTLS version to use.
     ///
     /// Defaults to [`DtlsVersion::Dtls12`].
@@ -1003,6 +1042,8 @@ impl Default for RtcConfig {
             dtls_version: DtlsVersion::Dtls12,
             vp9_packetizer_mode: Vp9PacketizerMode::default(),
             snap_enabled: false,
+            hpke_enabled: false,
+            hpke_srtp_profiles: DEFAULT_HPKE_SRTP_PROFILES.to_vec(),
             mtu: DATAGRAM_MTU_TARGET..=DATAGRAM_MTU_WARN,
         }
     }

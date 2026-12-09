@@ -111,6 +111,18 @@ pub struct IceAgent {
     /// Target MTU (start) and warn threshold (end). Buffer sizing uses the
     /// target; oversized outgoing datagrams above the warn threshold log a warning.
     mtu: RangeInclusive<usize>,
+
+    /// Outbound SPED (`DTLS-IN-STUN-DATA`) payload to embed in STUN checks/replies.
+    sped_outbound: Option<SpedOutbound>,
+}
+
+/// Outbound SPED (`DTLS-IN-STUN-DATA`) payload for simplified WARP + HPKE SPED.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpedOutbound {
+    /// Embed a single-packet DTLS 1.3 handshake flight in outgoing STUN checks and replies.
+    Packet(Vec<u8>),
+    /// Send a single empty `DTLS-IN-STUN-DATA` closing handshake on the next STUN message, then clear.
+    ClosingOnce,
 }
 
 /// IceAgent contains only static references to thread-safe traits,
@@ -361,7 +373,19 @@ impl IceAgent {
             local_preference: LocalPreferenceHolder(Arc::new(default_local_preference)),
             sha1_hmac_provider,
             mtu: DATAGRAM_MTU_TARGET..=DATAGRAM_MTU_WARN,
+            sped_outbound: None,
         }
+    }
+
+    /// Set the outbound SPED (`DTLS-IN-STUN-DATA`) payload to embed in outgoing STUN
+    /// Binding Requests and Responses.
+    pub fn set_sped_outbound(&mut self, outbound: Option<SpedOutbound>) {
+        self.sped_outbound = outbound;
+    }
+
+    /// Inspect the currently staged SPED outbound state, if any.
+    pub fn sped_outbound(&self) -> Option<&SpedOutbound> {
+        self.sped_outbound.as_ref()
     }
 
     /// Set the UDP datagram MTU range used for sizing internal buffers (target..=warn).
@@ -1698,7 +1722,19 @@ impl IceAgent {
 
         let (_, password) = self.stun_credentials(true);
 
-        let reply = StunMessage::binding_reply(req.trans_id, req.source);
+        let mut reply = StunMessage::binding_reply(req.trans_id, req.source);
+        let mut consumed_closing = false;
+        if let Some(sped) = &self.sped_outbound {
+            let data = match sped {
+                SpedOutbound::Packet(pkt) => pkt.as_slice(),
+                SpedOutbound::ClosingOnce => &[],
+            };
+            let with_sped = reply.with_dtls_in_stun_data(data);
+            if with_sped.serialized_len(true) <= self.mtu() {
+                reply = with_sped;
+                consumed_closing = matches!(sped, SpedOutbound::ClosingOnce);
+            }
+        }
 
         trace!(
             "Send STUN reply: {} -> {} {:?}",
@@ -1713,6 +1749,10 @@ impl IceAgent {
             .to_bytes(Some(password.as_bytes()), &mut buf, sha1_hmac)
             .expect("IO error writing STUN reply");
         buf.truncate(n);
+
+        if consumed_closing {
+            self.sped_outbound = None;
+        }
 
         let trans = Transmit {
             proto,
@@ -1795,7 +1835,7 @@ impl IceAgent {
 
         self.stats.bind_request_sent += 1;
 
-        let binding = StunMessage::binding_request(
+        let mut binding = StunMessage::binding_request(
             &username,
             trans_id,
             self.controlling,
@@ -1803,6 +1843,18 @@ impl IceAgent {
             prio,
             use_candidate,
         );
+        let mut consumed_closing = false;
+        if let Some(sped) = &self.sped_outbound {
+            let data = match sped {
+                SpedOutbound::Packet(pkt) => pkt.as_slice(),
+                SpedOutbound::ClosingOnce => &[],
+            };
+            let with_sped = binding.with_dtls_in_stun_data(data);
+            if with_sped.serialized_len(true) <= self.mtu() {
+                binding = with_sped;
+                consumed_closing = matches!(sped, SpedOutbound::ClosingOnce);
+            }
+        }
 
         trace!(
             "Send STUN request: {} -> {} {:?}",
@@ -1819,6 +1871,10 @@ impl IceAgent {
             .to_bytes(Some(password.as_bytes()), &mut buf, sha1_hmac)
             .expect("IO error writing STUN reply");
         buf.truncate(n);
+
+        if consumed_closing {
+            self.sped_outbound = None;
+        }
 
         let trans = Transmit {
             proto: local.proto(),

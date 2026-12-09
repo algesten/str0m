@@ -5,11 +5,13 @@
 #![allow(clippy::collapsible_if)]
 
 mod dtls;
+mod hpke;
 mod sha1;
 mod sha256;
 mod srtp;
 
 use dtls::AwsLcRsDtlsProvider;
+use hpke::AwsLcRsHpkeProvider;
 use sha1::{AwsLcRsSha1HmacProvider, AwsLcRsSha1Provider};
 use sha256::AwsLcRsSha256Provider;
 use srtp::AwsLcRsSrtpProvider;
@@ -34,6 +36,7 @@ pub fn default_provider() -> CryptoProvider {
     static SHA1: AwsLcRsSha1Provider = AwsLcRsSha1Provider;
     static SHA256: AwsLcRsSha256Provider = AwsLcRsSha256Provider;
     static DTLS: AwsLcRsDtlsProvider = AwsLcRsDtlsProvider;
+    static HPKE: AwsLcRsHpkeProvider = AwsLcRsHpkeProvider;
     static RANDOM: AwsLcRsSecureRandom = AwsLcRsSecureRandom;
 
     CryptoProvider {
@@ -42,6 +45,7 @@ pub fn default_provider() -> CryptoProvider {
         sha1_provider: &SHA1,
         sha256_provider: &SHA256,
         dtls_provider: &DTLS,
+        hpke_provider: Some(&HPKE),
         secure_random: Some(&RANDOM),
     }
 }

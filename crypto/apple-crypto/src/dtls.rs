@@ -127,6 +127,20 @@ impl DtlsProvider for AppleCryptoDtlsProvider {
 
         Ok(Box::new(AppleCryptoDtlsInstance { dtls }))
     }
+
+    fn new_dtls_psk(
+        &self,
+        psk: &[u8],
+        now: Instant,
+        mtu: Option<usize>,
+    ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
+        str0m_proto::crypto::dtls::new_dtls13_psk(
+            crate::dimpl_provider::default_provider(),
+            psk,
+            now,
+            mtu,
+        )
+    }
 }
 
 // DTLS Instance Wrapper
@@ -185,9 +199,60 @@ impl DtlsInstance for AppleCryptoDtlsInstance {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn generate_self_signed_certificate() {
         let cert = super::generate_certificate_impl().unwrap();
         assert_eq!(150, cert.private_key.len());
+    }
+
+    #[test]
+    fn apple_crypto_dtls13_psk_handshake() {
+        let now = Instant::now();
+        let psk = [0x61u8; 32];
+        let provider = AppleCryptoDtlsProvider;
+        let mut client = provider.new_dtls_psk(&psk, now, Some(1150)).unwrap();
+        let mut server = provider.new_dtls_psk(&psk, now, Some(1150)).unwrap();
+        client.set_active(true);
+        server.set_active(false);
+        client.handle_timeout(now).unwrap();
+        server.handle_timeout(now).unwrap();
+
+        let (mut c_conn, mut s_conn) = (false, false);
+        let mut buf = [0u8; 2048];
+        for _ in 0..8 {
+            let mut to_server = Vec::new();
+            loop {
+                match client.poll_output(&mut buf) {
+                    DtlsOutput::Packet(p) => to_server.push(p.to_vec()),
+                    DtlsOutput::Connected => c_conn = true,
+                    DtlsOutput::Timeout(_) => break,
+                    _ => {}
+                }
+            }
+            for pkt in to_server {
+                server.handle_packet(&pkt).unwrap();
+            }
+
+            let mut to_client = Vec::new();
+            loop {
+                match server.poll_output(&mut buf) {
+                    DtlsOutput::Packet(p) => to_client.push(p.to_vec()),
+                    DtlsOutput::Connected => s_conn = true,
+                    DtlsOutput::Timeout(_) => break,
+                    _ => {}
+                }
+            }
+            for pkt in to_client {
+                client.handle_packet(&pkt).unwrap();
+            }
+            if c_conn && s_conn {
+                break;
+            }
+        }
+        assert!(c_conn && s_conn);
+        assert_eq!(client.protocol_version(), Some(ProtocolVersion::DTLS1_3));
+        assert_eq!(server.protocol_version(), Some(ProtocolVersion::DTLS1_3));
     }
 }

@@ -196,3 +196,39 @@ public func aesGcm(
         return 1
     }
 }
+
+@_cdecl("str0m_cryptokit_x25519_keypair")
+public func x25519Keypair(
+    _ privateOut: UnsafeMutableRawPointer, _ publicOut: UnsafeMutableRawPointer
+) {
+    let priv = Curve25519.KeyAgreement.PrivateKey()
+    priv.rawRepresentation.withUnsafeBytes {
+        privateOut.copyMemory(from: $0.baseAddress!, byteCount: 32)
+    }
+    priv.publicKey.rawRepresentation.withUnsafeBytes {
+        publicOut.copyMemory(from: $0.baseAddress!, byteCount: 32)
+    }
+}
+
+@_cdecl("str0m_cryptokit_x25519_agree")
+public func x25519Agree(
+    _ privateKey: UnsafeRawPointer, _ peerPublicKey: UnsafeRawPointer,
+    _ sharedOut: UnsafeMutableRawPointer
+) -> Int32 {
+    do {
+        let priv = try Curve25519.KeyAgreement.PrivateKey(
+            rawRepresentation: UnsafeRawBufferPointer(start: privateKey, count: 32)
+        )
+        let pub = try Curve25519.KeyAgreement.PublicKey(
+            rawRepresentation: UnsafeRawBufferPointer(start: peerPublicKey, count: 32)
+        )
+        let secret = try priv.sharedSecretFromKeyAgreement(with: pub)
+        let allZero = secret.withUnsafeBytes { bytes -> Bool in
+            sharedOut.copyMemory(from: bytes.baseAddress!, byteCount: 32)
+            return bytes.reduce(UInt8(0)) { $0 | $1 } == 0
+        }
+        return allZero ? 1 : 0
+    } catch {
+        return 1
+    }
+}

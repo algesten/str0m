@@ -6,7 +6,7 @@ use std::ops::{Deref, DerefMut};
 use crate::Rtc;
 use crate::RtcError;
 use crate::channel::ChannelId;
-use crate::crypto::Fingerprint;
+use crate::crypto::{Fingerprint, HpkeKem, b64_decode, srtp_profile_from_crypto_name};
 use crate::format::CodecConfig;
 use crate::format::PayloadParams;
 use crate::media::{Media, Rids, Simulcast};
@@ -17,7 +17,7 @@ use crate::rtp_::Rid;
 use crate::rtp_::{Direction, Extension, ExtensionMap, Mid, Pt, Ssrc};
 use crate::sctp::ChannelConfig;
 use crate::sctp::RtcSctp;
-use crate::sdp::{self, MediaAttribute, MediaLine, MediaType, Msid, Sdp};
+use crate::sdp::{self, HpkeAttribute, MediaAttribute, MediaLine, MediaType, Msid, Sdp};
 use crate::sdp::{Proto, SessionAttribute, Setup, SimulcastGroups};
 use crate::session::{Application, Session};
 use crate::{Candidate, IceCreds};
@@ -103,13 +103,21 @@ impl<'a> SdpApi<'a> {
         Self::check_sctp_random(&self.rtc, app_line)?;
         add_ice_details(&mut self.rtc, &offer, None)?;
 
-        if self.rtc.remote_fingerprint.is_none() {
+        process_offer_hpke(&mut self.rtc, &offer)?;
+
+        if !self.rtc.hpke.is_established() && self.rtc.remote_fingerprint.is_none() {
             if let Some(f) = offer.fingerprint() {
                 self.rtc.remote_fingerprint = Some(f);
             } else {
                 self.rtc.disconnect();
                 return Err(RtcError::RemoteSdp("missing a=fingerprint".into()));
             }
+        }
+        if !self.rtc.hpke.is_established() && self.rtc.dtls.local_fingerprint_opt().is_none() {
+            self.rtc.disconnect();
+            return Err(RtcError::RemoteSdp(
+                "HPKE required when no local DTLS certificate is configured".into(),
+            ));
         }
 
         let has_dtls_role = self.rtc.dtls.is_inited();
@@ -143,6 +151,10 @@ impl<'a> SdpApi<'a> {
             let init_data = self.rtc.sctp.build_snap_init_data();
             self.rtc
                 .try_init_sctp(client, init_data, remote_max_message_size)?;
+        }
+
+        if self.rtc.hpke.is_established() {
+            self.rtc.start_sped_dtls_if_ready()?;
         }
 
         let params = AsSdpParams::new(&self.rtc, None);
@@ -206,16 +218,24 @@ impl<'a> SdpApi<'a> {
         Self::check_sctp_random(&self.rtc, app_line)?;
         add_ice_details(&mut self.rtc, &answer, Some(&pending))?;
 
+        process_answer_hpke(&mut self.rtc, &answer)?;
+
         // Negotiate the DTLS role without starting the handshake.
         set_dtls_role(&mut self.rtc, &answer);
 
-        if self.rtc.remote_fingerprint.is_none() {
+        if !self.rtc.hpke.is_established() && self.rtc.remote_fingerprint.is_none() {
             if let Some(f) = answer.fingerprint() {
                 self.rtc.remote_fingerprint = Some(f);
             } else {
                 self.rtc.disconnect();
                 return Err(RtcError::RemoteSdp("missing a=fingerprint".into()));
             }
+        }
+        if !self.rtc.hpke.is_established() && self.rtc.dtls.local_fingerprint_opt().is_none() {
+            self.rtc.disconnect();
+            return Err(RtcError::RemoteSdp(
+                "HPKE required when no local DTLS certificate is configured".into(),
+            ));
         }
 
         // Extract a=sctp-init from remote answer before apply_answer consumes it.
@@ -249,6 +269,12 @@ impl<'a> SdpApi<'a> {
             self.rtc
                 .try_init_sctp(client, init_data, remote_max_message_size)?;
         }
+
+        if self.rtc.hpke.is_established() {
+            self.rtc.start_sped_dtls_if_ready()?;
+        }
+        // Replay any early ClientHello held while waiting for the answer (HPKE or fallback).
+        self.rtc.replay_early_dtls()?;
 
         if self.rtc.session.app_disabled() {
             for (id, _) in new_channels {
@@ -687,6 +713,17 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
         rtc.ice.set_controlling(!rtc.ice.ice_lite());
     }
 
+    // Generate session-level HPKE keypair for a=hpke:pk if enabled.
+    if rtc.hpke_enabled && rtc.hpke.is_idle() {
+        if let Some(provider) = rtc.crypto_provider.hpke_provider {
+            if let Err(err) = rtc.hpke.ensure_offer(provider, &rtc.hpke_srtp_profiles) {
+                warn!("Failed to generate HPKE offer, degrading to DTLS-SRTP: {err}");
+            }
+        } else {
+            warn!("HPKE enabled but crypto provider has no HPKE provider; degrading to DTLS-SRTP");
+        }
+    }
+
     // Generate local sctp-init for SNAP if enabled and we have/will have an app m-line.
     let has_application = rtc.session.app().is_some_and(|app| app.enabled);
     let needs_snap_init = rtc.sctp.snap_enabled()
@@ -700,6 +737,127 @@ fn create_offer(rtc: &mut Rtc, changes: &Changes) -> SdpOffer {
     let sdp = as_sdp(&rtc.session, params);
 
     sdp.into()
+}
+
+fn process_offer_hpke(rtc: &mut Rtc, offer: &Sdp) -> Result<(), RtcError> {
+    if rtc.hpke.is_established() {
+        return rtc
+            .hpke
+            .validate_established_remote(offer.hpke())
+            .map_err(RtcError::RemoteSdp);
+    }
+
+    // Glare rollback: receiving a remote offer abandons any pending local offer.
+    if rtc.hpke.is_pending_offer() {
+        rtc.hpke.reset_pending_offer();
+        rtc.early_dtls_packets.clear();
+    }
+
+    if !rtc.hpke_enabled || !rtc.hpke.is_idle() {
+        rtc.hpke.disable_fallback();
+        return Ok(());
+    }
+
+    let Some(HpkeAttribute::Pk { kem, pk, suites }) = offer.hpke() else {
+        rtc.hpke.disable_fallback();
+        return Ok(());
+    };
+
+    let Some(provider) = rtc.crypto_provider.hpke_provider else {
+        warn!(
+            "Remote offered a=hpke:pk, but crypto provider lacks HPKE support; falling back to DTLS-SRTP"
+        );
+        rtc.hpke.disable_fallback();
+        return Ok(());
+    };
+
+    let Some(parsed_kem) = HpkeKem::from_name(kem) else {
+        debug!("Unsupported HPKE KEM `{kem}` in offer; falling back to DTLS-SRTP");
+        rtc.hpke.disable_fallback();
+        return Ok(());
+    };
+
+    let Some(pk_bytes) = b64_decode(pk) else {
+        debug!("Malformed base64 public key in a=hpke:pk; falling back to DTLS-SRTP");
+        rtc.hpke.disable_fallback();
+        return Ok(());
+    };
+
+    let profiles = rtc.hpke_srtp_profiles.clone();
+    match rtc
+        .hpke
+        .prepare_accept_offer(provider, &profiles, parsed_kem, &pk_bytes, suites)
+    {
+        Ok((_answer, prepared)) => rtc.install_hpke_establishment(prepared),
+        Err(reason) => {
+            debug!("Declining a=hpke:pk ({reason}); falling back to DTLS-SRTP");
+            rtc.hpke.disable_fallback();
+            Ok(())
+        }
+    }
+}
+
+fn process_answer_hpke(rtc: &mut Rtc, answer: &Sdp) -> Result<(), RtcError> {
+    if rtc.hpke.is_established() {
+        return rtc
+            .hpke
+            .validate_established_remote(answer.hpke())
+            .map_err(RtcError::RemoteSdp);
+    }
+
+    let Some(attr) = answer.hpke() else {
+        if rtc.hpke.is_pending_offer() {
+            debug!("Remote answer omitted a=hpke:enc; falling back to plain DTLS-SRTP");
+        }
+        rtc.hpke.disable_fallback();
+        return Ok(());
+    };
+
+    let fail = |rtc: &mut Rtc, msg: String| -> Result<(), RtcError> {
+        rtc.disconnect();
+        Err(RtcError::RemoteSdp(msg))
+    };
+
+    let HpkeAttribute::Enc { kem, enc, suite } = attr else {
+        return fail(rtc, "expected valid a=hpke:enc in answer".into());
+    };
+
+    if !rtc.hpke.is_pending_offer() {
+        return fail(
+            rtc,
+            "unexpected a=hpke:enc in answer without HPKE offer".into(),
+        );
+    }
+
+    let Some(provider) = rtc.crypto_provider.hpke_provider else {
+        return fail(rtc, "missing HPKE crypto provider".into());
+    };
+
+    let Some(parsed_kem) = HpkeKem::from_name(kem) else {
+        return fail(rtc, format!("unsupported HPKE KEM in answer: {kem}"));
+    };
+
+    let Some(enc_bytes) = b64_decode(enc) else {
+        return fail(rtc, "invalid base64 encapsulation in a=hpke:enc".into());
+    };
+
+    let Some(chosen_profile) = srtp_profile_from_crypto_name(suite) else {
+        return fail(
+            rtc,
+            format!("unsupported SRTP suite in a=hpke:enc: {suite}"),
+        );
+    };
+
+    let prepared =
+        match rtc
+            .hpke
+            .prepare_accept_answer(provider, parsed_kem, &enc_bytes, chosen_profile)
+        {
+            Ok(p) => p,
+            Err(msg) => return fail(rtc, msg),
+        };
+
+    rtc.install_hpke_establishment(prepared)
 }
 
 fn check_application<'a>(rtc: &mut Rtc, sdp: &'a Sdp) -> Result<Option<&'a MediaLine>, RtcError> {
@@ -989,6 +1147,10 @@ fn as_sdp(session: &Session, params: AsSdpParams) -> Sdp {
 
     if session.ice_lite {
         attrs.push(SessionAttribute::IceLite);
+    }
+
+    if let Some(hpke) = params.hpke {
+        attrs.push(SessionAttribute::Hpke(hpke));
     }
 
     Sdp {
@@ -1647,7 +1809,8 @@ impl From<MediaKind> for MediaType {
 struct AsSdpParams<'a, 'b> {
     pub candidates: Vec<Candidate>,
     pub creds: IceCreds,
-    pub fingerprint: &'a Fingerprint,
+    pub fingerprint: Option<&'a Fingerprint>,
+    pub hpke: Option<HpkeAttribute>,
     pub setup: Setup,
     pub pending: Option<&'b Changes>,
     pub local_sctp_init: Option<String>,
@@ -1694,10 +1857,17 @@ impl<'a, 'b> AsSdpParams<'a, 'b> {
             }
         };
 
+        let fingerprint = if rtc.hpke.should_omit_fingerprint() {
+            None
+        } else {
+            rtc.dtls.local_fingerprint_opt()
+        };
+
         AsSdpParams {
             candidates,
             creds,
-            fingerprint: rtc.dtls.local_fingerprint(),
+            fingerprint,
+            hpke: rtc.hpke.sdp_attribute(),
             setup,
             pending,
             local_sctp_init: rtc.sctp.local_sctp_init_for_sdp(),
@@ -1708,13 +1878,16 @@ impl<'a, 'b> AsSdpParams<'a, 'b> {
     fn media_attributes(&self) -> Vec<MediaAttribute> {
         use MediaAttribute::*;
 
-        vec![
+        let mut attrs = vec![
             IceUfrag(self.creds.ufrag.clone()),
             IcePwd(self.creds.pass.clone()),
             IceOptions("trickle".into()),
-            Fingerprint(self.fingerprint.clone()),
-            Setup(self.setup),
-        ]
+        ];
+        if let Some(fp) = self.fingerprint {
+            attrs.push(Fingerprint(fp.clone()));
+        }
+        attrs.push(Setup(self.setup));
+        attrs
     }
 }
 

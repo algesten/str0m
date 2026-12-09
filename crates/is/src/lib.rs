@@ -100,7 +100,8 @@
 extern crate tracing;
 
 mod agent;
-pub use agent::{IceAgent, IceAgentEvent, IceConnectionState, IceCreds, LocalPreference};
+pub use agent::{IceAgent, IceAgentEvent, IceConnectionState, IceCreds};
+pub use agent::{LocalPreference, SpedOutbound};
 
 mod candidate;
 pub use candidate::{Candidate, CandidateBuilder, CandidateKind};

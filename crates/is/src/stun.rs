@@ -338,6 +338,32 @@ impl<'a> StunMessage<'a> {
         self.attrs.network_cost
     }
 
+    /// Returns the value of the SPED `DTLS-IN-STUN-DATA` attribute (`0xC060`), if present.
+    ///
+    /// An empty slice indicates the SPED closing handshake / ACK.
+    pub fn dtls_in_stun_data(&self) -> Option<&'a [u8]> {
+        self.attrs.dtls_in_stun_data
+    }
+
+    /// Attach a `DTLS-IN-STUN-DATA` attribute to this STUN message.
+    pub fn with_dtls_in_stun_data(mut self, data: &'a [u8]) -> Self {
+        self.attrs.dtls_in_stun_data = Some(data);
+        self
+    }
+
+    /// Total serialized length of this message in bytes.
+    pub fn serialized_len(&self, with_message_integrity: bool) -> usize {
+        const MSG_HEADER_LEN: usize = 20;
+        const MSG_INTEGRITY_TOTAL: usize = 24;
+        const FINGERPRINT_TOTAL: usize = 8;
+        let mi = if with_message_integrity {
+            MSG_INTEGRITY_TOTAL
+        } else {
+            0
+        };
+        MSG_HEADER_LEN + self.attrs.padded_len() + mi + FINGERPRINT_TOTAL
+    }
+
     /// Constructs a new BINDING request using the provided data.
     pub fn binding_request(
         username: &'a str,
@@ -583,6 +609,8 @@ pub struct Attributes<'a> {
     ice_controlling: Option<u64>,            // 0x802a
     // 0xc057 https://tools.ietf.org/html/draft-thatcher-ice-network-cost-00
     network_cost: Option<(u16, u16)>,
+    // 0xc060 SPED DTLS-IN-STUN-DATA (draft-hancke-webrtc-sped)
+    dtls_in_stun_data: Option<&'a [u8]>,
 }
 
 impl<'a> fmt::Debug for Attributes<'a> {
@@ -643,6 +671,9 @@ impl<'a> fmt::Debug for Attributes<'a> {
         if let Some(value) = self.network_cost {
             debug_struct.field("network_cost", &value);
         }
+        if let Some(value) = self.dtls_in_stun_data {
+            debug_struct.field("dtls_in_stun_data_len", &value.len());
+        }
 
         debug_struct.finish()
     }
@@ -697,6 +728,7 @@ impl<'a> Attributes<'a> {
     const USE_CANDIDATE: u16 = 0x0025;
 
     const NETWORK_COST: u16 = 0xc057;
+    const DTLS_IN_STUN_DATA: u16 = 0xc060;
 
     fn padded_len(&self) -> usize {
         const ATTR_TLV_LENGTH: usize = 4;
@@ -758,6 +790,10 @@ impl<'a> Attributes<'a> {
             .error_code
             .map(|(_, reason)| ATTR_TLV_LENGTH + 4 + reason.len() + calculate_pad(reason.len()))
             .unwrap_or_default();
+        let dtls_in_stun_data = self
+            .dtls_in_stun_data
+            .map(|d| ATTR_TLV_LENGTH + d.len() + calculate_pad(d.len()))
+            .unwrap_or_default();
 
         username
             + ice_controlled
@@ -773,6 +809,7 @@ impl<'a> Attributes<'a> {
             + realm
             + nonce
             + error_code
+            + dtls_in_stun_data
     }
 
     fn to_bytes(self, out: &mut dyn Write, trans_id: &TransId) -> io::Result<()> {
@@ -877,6 +914,19 @@ impl<'a> Attributes<'a> {
             // Need to ensure padding is correct only with respect to reason since the
             // prior length was 4 byte aligned.
             let pad = calculate_pad(reason.len());
+            out.write_all(&PAD[0..pad])?;
+        }
+        if let Some(d) = self.dtls_in_stun_data {
+            if d.len() > u16::MAX as usize {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "DTLS-IN-STUN-DATA attribute too long, max 65535 bytes",
+                ));
+            }
+            out.write_all(&Self::DTLS_IN_STUN_DATA.to_be_bytes())?;
+            out.write_all(&(d.len() as u16).to_be_bytes())?;
+            out.write_all(d)?;
+            let pad = calculate_pad(d.len());
             out.write_all(&PAD[0..pad])?;
         }
 
@@ -1064,6 +1114,9 @@ impl<'a> Attributes<'a> {
                             let cost = (buf[6] as u16) << 8 | buf[7] as u16;
                             attributes.network_cost = Some((net_id, cost));
                         }
+                    }
+                    Self::DTLS_IN_STUN_DATA => {
+                        attributes.dtls_in_stun_data = Some(&buf[4..4 + len]);
                     }
                     _ => {}
                 }
@@ -1414,6 +1467,12 @@ mod builder {
             self
         }
 
+        /// Sets the SPED `DTLS-IN-STUN-DATA` attribute (`0xC060`).
+        pub fn dtls_in_stun_data(mut self, data: &'a [u8]) -> Self {
+            self.attrs.dtls_in_stun_data = Some(data);
+            self
+        }
+
         /// Builds the final [`StunMessage`].
         ///
         /// This method consumes the builder and requires a transaction ID.
@@ -1526,6 +1585,7 @@ mod test {
             ice_controlled: Some(10),
             ice_controlling: Some(100),
             network_cost: Some((10, 10)),
+            dtls_in_stun_data: Some(&[22, 254, 253]),
         };
 
         let dbg_print = format!("{attrs:?}");
@@ -1551,7 +1611,8 @@ priority: 1, \
 use_candidate: true, \
 ice_controlled: 10, \
 ice_controlling: 100, \
-network_cost: (10, 10) \
+network_cost: (10, 10), \
+dtls_in_stun_data_len: 3 \
 }"
         );
     }
@@ -2063,5 +2124,31 @@ network_cost: (10, 10) \
         assert_eq!(len, 20);
         let decoded = decode_xor(&buf[..len], trans_id).expect("ipv6 roundtrip");
         assert_eq!(decoded, addr);
+    }
+
+    #[test]
+    fn dtls_in_stun_data_roundtrip_and_integrity() {
+        let sha1 = |key: &[u8], payloads: &[&[u8]]| {
+            crate::Sha1HmacProvider::sha1_hmac(&crate::DefaultSha1HmacProvider, key, payloads)
+        };
+        let password = b"test-ice-password-123456";
+        for payload in [
+            &[][..],
+            &[22][..],
+            &[22, 0xfe][..],
+            &[22, 0xfe, 0xfd][..],
+            &[22, 0xfe, 0xfd, 0x00, 0x01, 0x02][..],
+        ] {
+            let tid = TransId::new();
+            let req = StunMessage::binding_request("rem:loc", tid, true, 42, 1000, false)
+                .with_dtls_in_stun_data(payload);
+            let mut buf = vec![0u8; req.serialized_len(true)];
+            let n = req.to_bytes(Some(password), &mut buf, sha1).unwrap();
+            assert_eq!(n, buf.len());
+
+            let parsed = StunMessage::parse(&buf[..n]).unwrap();
+            assert!(parsed.verify(password, sha1));
+            assert_eq!(parsed.dtls_in_stun_data(), Some(payload));
+        }
     }
 }

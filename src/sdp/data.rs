@@ -65,6 +65,10 @@ impl Sdp {
             .or_else(|| self.session.fingerprint())
     }
 
+    pub(crate) fn hpke(&self) -> Option<&HpkeAttribute> {
+        self.session.hpke()
+    }
+
     fn transport_media(&self) -> impl Iterator<Item = &MediaLine> {
         let mid = self.bundle_mids().and_then(|mids| mids.first());
         // With no BUNDLE tag left, stopped sections can still carry transport
@@ -125,6 +129,16 @@ impl Sdp {
         // 1. Ensure that every m-line has the same PT configuration for a codec. I.e. if FIR is enabled
         //    for PT 96 in one m-line it must be in all m-lines.
         // 2. Compare with previous m-lines that remote isn't narrowing/expanding PT and/or extmaps.
+
+        let hpke_count = self
+            .session
+            .attrs
+            .iter()
+            .filter(|a| matches!(a, SessionAttribute::Hpke(_)))
+            .count();
+        if hpke_count > 1 {
+            return Some("More than one session-level a=hpke attribute".into());
+        }
 
         for media in &self.media_lines {
             if let Some(error) = media.check_consistent() {
@@ -268,6 +282,36 @@ impl Session {
             .iter()
             .any(|a| matches!(a, SessionAttribute::EndOfCandidates))
     }
+
+    pub fn hpke(&self) -> Option<&HpkeAttribute> {
+        self.attrs.iter().find_map(|a| {
+            if let SessionAttribute::Hpke(v) = a {
+                Some(v)
+            } else {
+                None
+            }
+        })
+    }
+}
+
+/// Session-level WARP + HPKE attribute (`a=hpke:pk ...` or `a=hpke:enc ...`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HpkeAttribute {
+    /// Offer: `a=hpke:pk <kem> <base64-pk> <suite1> [<suite2> ...]`
+    Pk {
+        kem: String,
+        pk: String,
+        suites: Vec<String>,
+    },
+    /// Answer: `a=hpke:enc <kem> <base64-enc> <suite>`
+    Enc {
+        kem: String,
+        enc: String,
+        suite: String,
+    },
+    /// Malformed or unrecognized `a=hpke:<raw>` attribute (retained so answers cannot
+    /// silently fall back to certificate DTLS on malformed `a=hpke:enc`).
+    Invalid(String),
 }
 
 /// Attributes before the first m= line.
@@ -290,6 +334,7 @@ pub enum SessionAttribute {
     Setup(Setup), // active, passive, actpass, holdconn
     Candidate(Candidate),
     EndOfCandidates,
+    Hpke(HpkeAttribute),
     Unused(String),
 }
 
@@ -1558,6 +1603,19 @@ impl fmt::Display for SessionAttribute {
             Setup(v) => write!(f, "a=setup:{}\r\n", v.setup_line())?,
             Candidate(c) => write!(f, "a={}\r\n", c.to_sdp_string())?,
             EndOfCandidates => write!(f, "a=end-of-candidates\r\n")?,
+            Hpke(HpkeAttribute::Pk { kem, pk, suites }) => {
+                write!(f, "a=hpke:pk {kem} {pk}")?;
+                for suite in suites {
+                    write!(f, " {suite}")?;
+                }
+                write!(f, "\r\n")?;
+            }
+            Hpke(HpkeAttribute::Enc { kem, enc, suite }) => {
+                write!(f, "a=hpke:enc {kem} {enc} {suite}\r\n")?;
+            }
+            Hpke(HpkeAttribute::Invalid(raw)) => {
+                write!(f, "a=hpke:{raw}\r\n")?;
+            }
             Unused(v) => write!(f, "a={v}\r\n")?,
         }
         Ok(())
@@ -2071,6 +2129,81 @@ mod test {
             mids: vec!["0".into(), "1".into()],
         };
         assert_eq!(two.to_string(), "a=group:BUNDLE 0 1\r\n");
+    }
+
+    #[test]
+    fn session_hpke_pk_and_enc_roundtrip_and_uniqueness() {
+        let pk_sdp = concat!(
+            "v=0\r\n",
+            "o=- 1 1 IN IP4 127.0.0.1\r\n",
+            "s=-\r\n",
+            "t=0 0\r\n",
+            "a=group:BUNDLE 0\r\n",
+            "a=hpke:pk X-Wing AAAA AEAD_AES_256_GCM AEAD_AES_128_GCM\r\n",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+            "a=mid:0\r\n",
+            "a=sendrecv\r\n",
+            "a=rtpmap:111 opus/48000/2\r\n",
+        );
+        let parsed = Sdp::parse(pk_sdp).unwrap();
+        parsed.assert_consistency().unwrap();
+        assert_eq!(
+            parsed.hpke(),
+            Some(&HpkeAttribute::Pk {
+                kem: "X-Wing".into(),
+                pk: "AAAA".into(),
+                suites: vec!["AEAD_AES_256_GCM".into(), "AEAD_AES_128_GCM".into()],
+            })
+        );
+        assert!(
+            parsed
+                .to_string()
+                .contains("a=hpke:pk X-Wing AAAA AEAD_AES_256_GCM AEAD_AES_128_GCM\r\n")
+        );
+
+        let enc_sdp = concat!(
+            "v=0\r\n",
+            "o=- 1 1 IN IP4 127.0.0.1\r\n",
+            "s=-\r\n",
+            "t=0 0\r\n",
+            "a=group:BUNDLE 0\r\n",
+            "a=hpke:enc X-Wing BBBB AEAD_AES_256_GCM\r\n",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+            "a=mid:0\r\n",
+            "a=sendrecv\r\n",
+            "a=rtpmap:111 opus/48000/2\r\n",
+        );
+        let parsed_enc = Sdp::parse(enc_sdp).unwrap();
+        parsed_enc.assert_consistency().unwrap();
+        assert_eq!(
+            parsed_enc.hpke(),
+            Some(&HpkeAttribute::Enc {
+                kem: "X-Wing".into(),
+                enc: "BBBB".into(),
+                suite: "AEAD_AES_256_GCM".into(),
+            })
+        );
+        assert!(
+            parsed_enc
+                .to_string()
+                .contains("a=hpke:enc X-Wing BBBB AEAD_AES_256_GCM\r\n")
+        );
+
+        let dup_sdp = concat!(
+            "v=0\r\n",
+            "o=- 1 1 IN IP4 127.0.0.1\r\n",
+            "s=-\r\n",
+            "t=0 0\r\n",
+            "a=group:BUNDLE 0\r\n",
+            "a=hpke:enc X-Wing AAAA AEAD_AES_256_GCM\r\n",
+            "a=hpke:enc X-Wing BBBB AEAD_AES_256_GCM\r\n",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
+            "a=mid:0\r\n",
+            "a=sendrecv\r\n",
+            "a=rtpmap:111 opus/48000/2\r\n",
+        );
+        let parsed_dup = Sdp::parse(dup_sdp).unwrap();
+        assert!(parsed_dup.assert_consistency().is_err());
     }
 
     fn sdp_with_mids(group: &str, mids: &[&str]) -> Sdp {

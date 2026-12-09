@@ -66,6 +66,20 @@ impl DtlsProvider for OsslDtlsProvider {
 
         Ok(Box::new(DimplDtlsInstance { dtls }))
     }
+
+    fn new_dtls_psk(
+        &self,
+        psk: &[u8],
+        now: Instant,
+        mtu: Option<usize>,
+    ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
+        str0m_proto::crypto::dtls::new_dtls13_psk(
+            crate::dimpl_provider::default_provider(),
+            psk,
+            now,
+            mtu,
+        )
+    }
 }
 
 // ============================================================================

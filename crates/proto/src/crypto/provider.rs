@@ -44,6 +44,8 @@ pub struct CryptoProvider {
     pub sha256_provider: &'static dyn Sha256Provider,
     /// DTLS provider for creating DTLS instances.
     pub dtls_provider: &'static dyn DtlsProvider,
+    /// Optional HPKE KEM provider for WARP + HPKE key exchange.
+    pub hpke_provider: Option<&'static dyn HpkeProvider>,
     /// Cryptographically secure random source.
     ///
     /// SCTP uses one random source per process. The first configured source supplies draws
@@ -144,6 +146,95 @@ pub trait SecureRandom: CryptoSafe {
     fn fill(&self, buf: &mut [u8]) -> Result<(), CryptoError>;
 }
 
+/// Supported HPKE KEM algorithms for WARP + HPKE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HpkeKem {
+    /// X-Wing hybrid PQ/T KEM (ML-KEM-768 + X25519, IANA HPKE KEM ID `0x647a`).
+    XWing,
+}
+
+impl HpkeKem {
+    /// Name in the IANA HPKE KEM Identifiers registry.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            HpkeKem::XWing => "X-Wing",
+        }
+    }
+
+    /// Parse a KEM name from the IANA HPKE KEM Identifiers registry.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "X-Wing" => Some(HpkeKem::XWing),
+            _ => None,
+        }
+    }
+
+    /// IANA HPKE KEM numeric identifier (RFC 9180 / draft-connolly-cfrg-xwing-kem).
+    pub const fn kem_id(&self) -> u16 {
+        match self {
+            HpkeKem::XWing => 0x647a,
+        }
+    }
+
+    /// Serialized encapsulation (public) key length in bytes (`Npk`).
+    pub const fn pk_len(&self) -> usize {
+        match self {
+            HpkeKem::XWing => 1216,
+        }
+    }
+
+    /// Serialized encapsulation (ciphertext) length in bytes (`Nenc`).
+    pub const fn enc_len(&self) -> usize {
+        match self {
+            HpkeKem::XWing => 1120,
+        }
+    }
+
+    /// Shared secret length in bytes (`Nsecret`).
+    pub const fn secret_len(&self) -> usize {
+        match self {
+            HpkeKem::XWing => 32,
+        }
+    }
+}
+
+impl fmt::Display for HpkeKem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An active HPKE KEM keypair held by the offerer until decapsulation.
+pub trait HpkeDecapsulationKey: CryptoSafe {
+    /// The KEM algorithm for this keypair.
+    fn kem(&self) -> HpkeKem;
+
+    /// The serialized encapsulation (public) key bytes (`kem().pk_len()` bytes).
+    fn public_key(&self) -> &[u8];
+
+    /// Decapsulate the peer's encapsulation (`kem().enc_len()` bytes) to recover the shared secret.
+    fn decapsulate(&self, enc: &[u8]) -> Result<[u8; 32], CryptoError>;
+}
+
+/// Provider for HPKE KEM operations and HMAC-SHA256 (for RFC 9180 HKDF-SHA256).
+pub trait HpkeProvider: CryptoSafe {
+    /// Supported KEMs in order of preference.
+    fn supported_kems(&self) -> &'static [HpkeKem];
+
+    /// Generate a fresh keypair for the given KEM.
+    fn generate_keypair(&self, kem: HpkeKem) -> Result<Box<dyn HpkeDecapsulationKey>, CryptoError>;
+
+    /// Encapsulate a fresh shared secret to `peer_pk` for the given KEM.
+    ///
+    /// Returns `(encapsulation_bytes, shared_secret)`.
+    fn encapsulate(&self, kem: HpkeKem, peer_pk: &[u8])
+    -> Result<(Vec<u8>, [u8; 32]), CryptoError>;
+
+    /// Compute HMAC-SHA256(key, data), used to drive RFC 9180 HKDF-SHA256.
+    fn hmac_sha256(&self, key: &[u8], data: &[u8]) -> Result<[u8; 32], CryptoError>;
+}
+
 /// Which DTLS version(s) to use for the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -186,6 +277,22 @@ pub trait DtlsProvider: CryptoSafe {
         dtls_version: DtlsVersion,
         mtu: Option<usize>,
     ) -> Result<Box<dyn DtlsInstance>, CryptoError>;
+
+    /// Create a new strict DTLS 1.3 PSK-only instance (no certificates).
+    ///
+    /// Used by WARP + HPKE to establish a DTLS 1.3 session authenticated by an
+    /// external 32-byte PSK derived via HPKE with X25519 key exchange (`psk_dhe_ke`).
+    fn new_dtls_psk(
+        &self,
+        psk: &[u8],
+        now: Instant,
+        mtu: Option<usize>,
+    ) -> Result<Box<dyn DtlsInstance>, CryptoError> {
+        let _ = (psk, now, mtu);
+        Err(CryptoError::Other(
+            "DTLS 1.3 PSK is not supported by this crypto provider".into(),
+        ))
+    }
 
     /// Whether the provider is used in a test context.
     fn is_test(&self) -> bool {
