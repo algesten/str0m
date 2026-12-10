@@ -401,9 +401,10 @@ impl<'a> DirectApi<'a> {
 
         // Reset the stream with the new SSRC and RTX
         stream.reset_ssrc(new_ssrc, new_rtx);
+        self.rtc.session.streams.invalidate_sr_cache();
 
         // Return a reference to the updated stream
-        Some(stream)
+        self.rtc.session.streams.stream_tx_by_midrid(midrid)
     }
 
     /// Send a Picture Loss Indication (PLI, PT=206 FMT=1) for a media stream,
