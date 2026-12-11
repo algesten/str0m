@@ -35,6 +35,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     println!("cargo:rerun-if-env-changed=IPHONEOS_DEPLOYMENT_TARGET");
+    println!("cargo:rerun-if-env-changed=STR0M_APPLE_CRYPTO_NAMESPACE");
 
     if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() != Ok("apple") {
         return;
@@ -93,9 +94,14 @@ fn main() {
     // Different crate versions or source revisions can coexist in one process.
     // Namespace both the C exports and Swift module by the private bridge code
     // so a Rust wrapper cannot accidentally call another copy's implementation.
+    // Two static libraries that embed the same revision would still share the
+    // names, so a library can add its own namespace to the hash.
     let mut digest = Sha256::new();
     let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION not set");
     hash_part(&mut digest, version.as_bytes());
+    if let Ok(namespace) = env::var("STR0M_APPLE_CRYPTO_NAMESPACE") {
+        hash_part(&mut digest, namespace.as_bytes());
+    }
     let build_script = fs::read("build.rs").expect("failed to read build script");
     hash_part(&mut digest, &build_script);
     let rust_bridge = fs::read("src/cryptokit.rs").expect("failed to read Rust bridge source");
