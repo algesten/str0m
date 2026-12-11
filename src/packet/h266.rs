@@ -310,19 +310,7 @@ impl H266Packetizer {
     /// Find the next Annex-B start code at/after `start`.
     /// Returns (offset, length) or (-1, -1).
     fn next_start_code(payload: &[u8], start: usize) -> (isize, isize) {
-        let mut i = start;
-        while i + 3 <= payload.len() {
-            if payload[i] == 0 && payload[i + 1] == 0 {
-                if payload[i + 2] == 1 {
-                    return (i as isize, 3);
-                }
-                if i + 4 <= payload.len() && payload[i + 2] == 0 && payload[i + 3] == 1 {
-                    return (i as isize, 4);
-                }
-            }
-            i += 1;
-        }
-        (-1, -1)
+        super::annexb::next_start_code_3_or_4(payload, start)
     }
 
     /// Emit one NAL unit as RTP payload(s):

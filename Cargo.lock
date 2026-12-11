@@ -2002,6 +2002,7 @@ dependencies = [
  "drv",
  "fastrand",
  "is",
+ "memchr",
  "pcap-file",
  "rand 0.9.5",
  "regex",

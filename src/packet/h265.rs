@@ -332,20 +332,7 @@ impl H265Packetizer {
     ///
     /// Returns `(-1, -1)` if no start code is found.
     fn next_start_code(payload: &[u8], start: usize) -> (isize, isize) {
-        let mut zero_count = 0;
-
-        for (i, &b) in payload[start..].iter().enumerate() {
-            if b == 0 {
-                zero_count += 1;
-                continue;
-            } else if b == 1 && zero_count >= 2 {
-                return ((start + i - zero_count) as isize, (zero_count as isize) + 1);
-            }
-
-            zero_count = 0;
-        }
-
-        (-1, -1)
+        super::annexb::next_start_code_greedy(payload, start)
     }
 
     /// Packetization overview (RFC 7798):

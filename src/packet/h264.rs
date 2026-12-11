@@ -111,18 +111,7 @@ pub fn detect_h264_nalu(payload: &[u8], target_nalu: u8) -> bool {
 
 impl H264Packetizer {
     fn next_ind(nalu: &[u8], start: usize) -> (isize, isize) {
-        let mut zero_count = 0;
-
-        for (i, &b) in nalu[start..].iter().enumerate() {
-            if b == 0 {
-                zero_count += 1;
-                continue;
-            } else if b == 1 && zero_count >= 2 {
-                return ((start + i - zero_count) as isize, zero_count as isize + 1);
-            }
-            zero_count = 0
-        }
-        (-1, -1)
+        super::annexb::next_start_code_greedy(nalu, start)
     }
 
     fn emit(&mut self, nalu: &[u8], mtu: usize, payloads: &mut Vec<Vec<u8>>) {
