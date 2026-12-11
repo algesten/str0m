@@ -13,7 +13,7 @@ use crate::preference::default_local_preference;
 use crate::stun::{Class as StunClass, Method as StunMethod, StunTiming};
 use crate::stun::{StunMessage, StunPacket, TransId};
 use str0m_proto::{DATAGRAM_MTU_TARGET, DATAGRAM_MTU_WARN, Id, Transmit};
-use str0m_proto::{NonCryptographicRng, Pii, Protocol};
+use str0m_proto::{NonCryptographicRng, Pii, Protocol, TcpType};
 
 use crate::candidate::{Candidate, CandidateKind};
 use crate::pair::{CandidatePair, CheckState, PairId};
@@ -178,6 +178,18 @@ fn role_name(controlling: bool) -> &'static str {
 /// IP (`0.0.0.0`, `::` or `::ffff:0.0.0.0`) is delivered to the local host.
 fn is_valid_peer_addr(addr: SocketAddr) -> bool {
     addr.port() != 0 && !addr.ip().to_canonical().is_unspecified()
+}
+
+/// RFC 6544 §6.2: when both sides declare a TCP role, only so/so,
+/// active/passive, and passive/active pairs are allowed.
+fn tcptypes_can_pair(local: Option<TcpType>, remote: Option<TcpType>) -> bool {
+    use TcpType::*;
+    match (local, remote) {
+        (Some(local), Some(remote)) => {
+            matches!((local, remote), (Active, Passive) | (Passive, Active) | (So, So))
+        }
+        _ => true,
+    }
 }
 
 const REMOTE_PEER_REFLEXIVE_TEMP_FOUNDATION: &str = "tmp_prflx";
@@ -857,6 +869,11 @@ impl IceAgent {
 
                 // Candidates in a pair must share the same protocol
                 if local.proto() != remote.proto() {
+                    continue 'outer;
+                }
+
+                // TCP candidates pair by their tcptype (RFC 6544 section 6.2).
+                if !tcptypes_can_pair(local.tcptype(), remote.tcptype()) {
                     continue 'outer;
                 }
 
@@ -2588,6 +2605,45 @@ mod test {
             agent.pair_indexes(),
             [(0, 1), (0, 0), (1, 1), (1, 0), (2, 2)]
         );
+    }
+
+    #[test]
+    fn form_pairs_tcp_tcptype_rfc6544() {
+        let mut agent = new_test_agent();
+
+        fn tcp(addr: SocketAddr, tcptype: TcpType) -> Candidate {
+            Candidate::builder()
+                .tcp()
+                .host(addr)
+                .tcptype(tcptype)
+                .build()
+                .unwrap()
+        }
+
+        // local 0 active, 1 passive, 2 so
+        agent
+            .add_local_candidate(tcp(ipv4_1(), TcpType::Active))
+            .unwrap();
+        agent
+            .add_local_candidate(tcp(ipv4_2(), TcpType::Passive))
+            .unwrap();
+        agent
+            .add_local_candidate(tcp(ipv4_4(), TcpType::So))
+            .unwrap();
+
+        // remote 0 active, 1 passive, 2 so
+        agent.add_remote_candidate(tcp(ipv4_3(), TcpType::Active));
+        agent.add_remote_candidate(tcp(
+            "1.1.1.4:1000".parse().unwrap(),
+            TcpType::Passive,
+        ));
+        agent.add_remote_candidate(tcp(
+            "1.1.1.5:1000".parse().unwrap(),
+            TcpType::So,
+        ));
+
+        // Allowed: active/passive, passive/active, so/so.
+        assert_eq!(agent.pair_indexes(), [(0, 1), (1, 0), (2, 2)]);
     }
 
     #[test]
