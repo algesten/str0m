@@ -1,0 +1,13 @@
+[package]
+name = "ureq-winunsafe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_IO"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+proptest = "1"
