@@ -1,6 +1,7 @@
 # Unreleased
 
   * Drain bundled OpenSSL DTLS records and bound unread input #1221
+  * Skip frame-mode media scans during timeout and poll in `rtp_mode` #1232
   * Drop oversized OpenSSL DTLS datagrams so queued output can proceed #1228
   * Let `STR0M_APPLE_CRYPTO_NAMESPACE` give the Apple crypto bridge its own names #1225
   * Skip incompatible TCP candidate pairs during ICE checks #1226
