@@ -9,63 +9,72 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE};
 use windows_sys::Win32::System::IO::CancelIoEx;
 
-/// Request cancellation of pending reads and writes on this socket handle
-/// issued by any thread in this process. Intended for terminal shutdown:
-/// the caller shuts down the socket first, then calls this function to wake
-/// I/O already in flight. This function performs only the cancellation step.
+/// Ask Windows to cancel pending I/O on this handle, including writes and
+/// operations issued by other threads in this process.
 ///
-/// Returns `Ok(())` if Windows accepted the request or found no pending I/O.
-/// Completion can race cancellation, and a successful request can return
-/// before the reader wakes. Observe the read's own result for its outcome.
+/// This experiment targets terminal shutdown of a synchronous TCP stream.
+/// The caller uses [`TcpStream::shutdown`] first to disable further I/O.
+/// This function neither shuts down nor closes the socket.
+///
+/// Returns `Ok(())` if Windows accepted the request or found no matching I/O.
+/// Operations can complete normally, be canceled or fail for another reason.
+/// Observe each operation's result. The request neither waits for completion
+/// nor protects against new I/O racing it.
+///
+/// # Limitations
+///
+/// [Winsock] calls continued use after canceling overlapped operations
+/// undefined and recommends closing the socket. A shared `&TcpStream`
+/// cannot rule out such operations or later use through an alias. The
+/// safety of this API for that combination remains unresolved. See
+/// `SAFETY.md` before considering it for general use.
 ///
 /// # Errors
 ///
-/// Returns the OS error if Windows rejects the request for any other reason.
-///
-/// See [CancelIoEx] and Microsoft's [Winsock cancellation guidance].
+/// Returns the OS error if [CancelIoEx] fails for any other reason.
 ///
 /// [CancelIoEx]: https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
-/// [Winsock cancellation guidance]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
+/// [Winsock]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
 pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     let socket = s.as_socket();
-    let handle = socket.as_raw_socket() as HANDLE;
+    let handle: HANDLE = ptr::without_provenance_mut(socket.as_raw_socket() as usize);
 
-    // UNSAFE: CancelIoEx takes a native handle and an optional OVERLAPPED
-    // pointer. Neither argument transfers ownership. The argument for each is:
+    // UNSAFE: The local FFI obligations and the limit of the argument are
+    // detailed in SAFETY.md, with sources for each step.
     //
-    // 1. Handle identity and lifetime. AsSocket borrows the Winsock SOCKET
-    //    owned by this live TcpStream [1]. Converting its raw value to HANDLE
-    //    preserves the pointer-sized socket identifier used by the Win32
-    //    binding [2, 3]. Windows consumes it as an opaque handle; we never
-    //    dereference it as a Rust pointer or construct another owner from it.
-    //    We obtain it anew inside this call. The borrow keeps the stream live
-    //    through the syscall, including when another Arc owner is dropped.
+    // 1. Lifetime. TcpStream's AsSocket gives us a live, borrowed SOCKET
+    //    [1]. The reference keeps its owner alive through this call even
+    //    when other Arc owners drop. We neither cache nor close the handle.
+    //    Shutdown disables I/O without ending the socket's lifetime [2].
     //
-    // 2. Operation selection. NULL is an explicitly supported input [3].
-    //    It requests cancellation of outstanding I/O on this handle across
-    //    this process's threads, including writes. We provide no pointer to
-    //    a Rust buffer or to another thread's OVERLAPPED. Consequently there
-    //    is no such allocation for this wrapper to pin, inspect, or release.
+    // 2. Representation. RawSocket and UINT_PTR have pointer width on
+    //    Windows. The system ABI takes a HANDLE [3], an opaque identifier
+    //    here [4]. The conversion preserves its bits without granting any
+    //    access to Rust memory. Neither side dereferences it as an address.
+    //    This relies on a conforming OS and Winsock provider.
     //
-    // 3. Completion belongs to the original I/O operation. A successful
-    //    return only acknowledges the request [3]. In ureq the reading
-    //    thread retains its buffer until std's blocking read returns [4].
-    //    This wrapper never treats the request as permission to free or
-    //    reuse operation storage. Code independently issuing overlapped I/O
-    //    retains its usual obligation to wait for completion.
+    // 3. Selection. NULL is explicitly allowed [5]. We pass no buffer,
+    //    callback, or OVERLAPPED storage. Cancellation can affect any
+    //    outstanding operation on this handle in the process. It leaves
+    //    ownership intact and does not synchronize with completion [5].
     //
-    // 4. Limits of the contract. Cancellation depends on the provider and
-    //    the operation's state [5]. Winsock warns about continued use after
-    //    cancelling overlapped operations [6]; ureq uses this at terminal
-    //    shutdown. Neither prompt wakeup nor one specific read error is a
-    //    premise of the Rust safety argument.
+    // 4. Storage. The synchronous reader keeps its buffer until recv
+    //    returns [6]. Cancellation grants no permission to reuse it.
+    //    Issuers of overlapped I/O must likewise keep their storage alive
+    //    until actual completion, even if cancellation succeeds [5, 7].
     //
-    // [1] https://doc.rust-lang.org/std/os/windows/io/trait.AsSocket.html
-    // [2] https://docs.rs/windows-sys/0.61.2/windows_sys/Win32/System/IO/fn.CancelIoEx.html
-    // [3] https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
-    // [4] https://github.com/rust-lang/rust/blob/1.89.0/library/std/src/sys/net/connection/socket/windows.rs#L301-L328
-    // [5] https://learn.microsoft.com/en-us/windows/win32/fileio/canceling-pending-i-o-operations
-    // [6] https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
+    // 5. Open issue. The borrow proves neither exclusive access nor
+    //    terminal use. The synchronous experiment does not establish that
+    //    arbitrary safe callers avoid Winsock's continued-use warning [7].
+    //    Neither wakeup timing nor a particular read result proves safety.
+    //
+    // [1] https://doc.rust-lang.org/std/os/windows/io/struct.BorrowedSocket.html
+    // [2] https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-shutdown
+    // [3] https://github.com/microsoft/windows-rs/blob/32c3144490c016fe496a0aed769bce60987a2e9d/crates/libs/sys/src/Windows/Win32/System/IO/mod.rs#L3
+    // [4] https://learn.microsoft.com/en-us/windows/win32/winsock/descriptor-allocation-2
+    // [5] https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
+    // [6] https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L228-L256
+    // [7] https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
     let requested = unsafe { CancelIoEx(handle, ptr::null()) };
     if requested != 0 {
         return Ok(());
