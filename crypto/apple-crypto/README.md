@@ -21,6 +21,16 @@ packets. DTLS writes results back into its existing buffers after successful
 encryption or authentication. CryptoKit's public AES-GCM API still produces
 owned output, which the bridge copies into the caller's buffer.
 
+### Two copies in one binary
+
+The bridge's Swift module and C symbols are named after a hash of its source,
+so two different versions of this crate can be linked into one binary. Two
+static libraries that each embed the same version still produce the same
+names, and an app that links both with `-ObjC` or `-all_load` fails with
+duplicate symbols. When you build such a library, set
+`STR0M_APPLE_CRYPTO_NAMESPACE` to a value unique to it, such as its crate
+name, and its bridge gets a Swift module and C symbols of its own.
+
 ## Usage
 
 The primary way to use this backend is via the `apple-crypto` feature flag in `str0m`:
