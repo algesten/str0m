@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Drop oversized OpenSSL DTLS datagrams so queued output can proceed #1228
   * Let `STR0M_APPLE_CRYPTO_NAMESPACE` give the Apple crypto bridge its own names #1225
   * Skip incompatible TCP candidate pairs during ICE checks #1226
   * Avoid copying DTLS-SRTP keying material during SRTP setup #1209
