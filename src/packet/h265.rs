@@ -155,6 +155,7 @@ const MIN_MTU: usize = H265NALU_HEADER_SIZE + H265FRAGMENTATION_UNIT_HEADER_SIZE
 
 #[derive(Debug, Clone)]
 pub struct H265Packetizer {
+    start_code: super::annexb::StartCodeFinder,
     // Parameter sets: heap-allocated but set once per stream (cold path).
     vps_nalu: Option<Vec<u8>>,
     sps_nalu: Option<Vec<u8>>,
@@ -173,6 +174,7 @@ pub struct H265Packetizer {
 impl Default for H265Packetizer {
     fn default() -> Self {
         Self {
+            start_code: Default::default(),
             vps_nalu: None,
             sps_nalu: None,
             pps_nalu: None,
@@ -322,17 +324,6 @@ impl H265Packetizer {
         }
 
         Ok(())
-    }
-
-    /// Finds the next Annex-B NAL unit start code in `payload`, starting at `start`.
-    ///
-    /// Detects `0x00 00 01` or `0x00 00 00 01` as defined by the HEVC Annex-B
-    /// byte stream format (ITU-T Rec. H.265 | ISO/IEC 23008-2, Annex B),
-    /// and returns `(start_index, start_code_len)` (length = 3 or 4).
-    ///
-    /// Returns `(-1, -1)` if no start code is found.
-    fn next_start_code(payload: &[u8], start: usize) -> (isize, isize) {
-        super::annexb::next_start_code_greedy(payload, start)
     }
 
     /// Packetization overview (RFC 7798):
@@ -563,7 +554,7 @@ impl Packetizer for H265Packetizer {
         let mut packets = Vec::with_capacity(estimated_packets);
 
         // If no Annex-B start codes are present, treat as a single NAL unit.
-        let (mut next_start, mut next_len) = Self::next_start_code(payload, 0);
+        let (mut next_start, mut next_len) = self.start_code.next_start_code_greedy(payload, 0);
         if next_start == -1 {
             self.emit_nalu(payload, mtu, &mut packets);
             return Ok(packets);
@@ -572,7 +563,8 @@ impl Packetizer for H265Packetizer {
         // Walk Annex-B bytestream and emit NAL units between start codes.
         while next_start != -1 {
             let nalu_start = (next_start + next_len) as usize;
-            let (next_start2, next_len2) = Self::next_start_code(payload, nalu_start);
+            let (next_start2, next_len2) =
+                self.start_code.next_start_code_greedy(payload, nalu_start);
             next_start = next_start2;
             next_len = next_len2;
 
