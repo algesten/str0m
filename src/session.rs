@@ -69,6 +69,11 @@ pub(crate) struct Session {
     // might be spliced in somewhere.
     pub medias: Vec<Media>,
 
+    /// Conservative sticky flags to skip empty scans in `poll_event`.
+    has_media_events: bool,
+    has_tx_events: bool,
+    has_rx_events: bool,
+
     // The actual RTP encoded streams.
     pub streams: Streams,
 
@@ -196,6 +201,9 @@ impl Session {
         Session {
             id,
             medias: vec![],
+            has_media_events: false,
+            has_tx_events: false,
+            has_rx_events: false,
             streams: Streams::new(enable_stats, *config.mtu.end(), config.pause_threshold),
             app: None,
             reordering_size_audio: config.reordering_size_audio,
@@ -305,7 +313,7 @@ impl Session {
 
         let do_nack = now >= self.nack_at().unwrap_or(not_happening());
 
-        self.streams.handle_timeout(
+        let any_paused = self.streams.handle_timeout(
             now,
             sender_ssrc,
             do_nack,
@@ -316,6 +324,9 @@ impl Session {
             },
             &mut self.feedback_tx,
         );
+        if any_paused {
+            self.has_rx_events = true;
+        }
 
         // Flush any pending RRTRs as a DLRR alongside the Sender Report compound packet.
         // We piggyback on the SR cadence so the DLRR doesn't generate extra standalone
@@ -769,6 +780,9 @@ impl Session {
         // Register reception in nack registers.
         let receipt_outer =
             stream.update_register(now, &header, clock_rate, is_repair, seq_no, is_repair);
+        if receipt_outer.unpaused {
+            self.has_rx_events = true;
+        }
 
         // RED-recovered packets (frame mode) are collected here and delivered after the
         // primary, filling single-packet losses from the next packet's redundancy.
@@ -1010,11 +1024,17 @@ impl Session {
                 let Some(stream) = self.streams.stream_rx(&fb.ssrc()) else {
                     continue;
                 };
+                if matches!(fb, RtcpFb::SenderInfo(_)) {
+                    self.has_rx_events = true;
+                }
                 stream.handle_rtcp(now, fb);
             } else {
                 let Some(stream) = self.streams.stream_tx(&fb.ssrc()) else {
                     continue;
                 };
+                if matches!(fb, RtcpFb::Pli(_) | RtcpFb::Fir(_) | RtcpFb::Remb(_)) {
+                    self.has_tx_events = true;
+                }
                 stream.handle_rtcp(now, fb);
             }
         }
@@ -1079,35 +1099,55 @@ impl Session {
 
         // This must be before pending_packet.take() since we need to emit the unpaused event
         // before the first packet causing the unpause.
-        if let Some(paused) = self.streams.poll_stream_paused() {
+        if self.has_rx_events
+            && let Some(paused) = self.streams.poll_stream_paused()
+        {
             return Some(Event::StreamPaused(paused));
         }
 
-        if self.rtp_mode {
-            if let Some(packet) = self.pending_packet.take() {
-                return Some(Event::RtpPacket(packet));
-            }
+        if self.rtp_mode
+            && let Some(packet) = self.pending_packet.take()
+        {
+            return Some(Event::RtpPacket(packet));
         }
 
-        if let Some(req) = self.streams.poll_keyframe_request() {
+        if self.has_tx_events
+            && let Some(req) = self.streams.poll_keyframe_request()
+        {
             return Some(Event::KeyframeRequest(req));
         }
 
-        if let Some(report) = self.streams.poll_sender_feedback() {
-            return Some(Event::SenderFeedback(report));
+        if self.has_rx_events {
+            if let Some(report) = self.streams.poll_sender_feedback() {
+                return Some(Event::SenderFeedback(report));
+            }
+            self.has_rx_events = false;
         }
 
-        if let Some((mid, bitrate)) = self.streams.poll_remb_request() {
-            return Some(Event::EgressBitrateEstimate(BweKind::Remb {
-                estimate: bitrate,
-                mid,
-            }));
+        if self.has_tx_events {
+            if let Some((mid, bitrate)) = self.streams.poll_remb_request() {
+                return Some(Event::EgressBitrateEstimate(BweKind::Remb {
+                    estimate: bitrate,
+                    mid,
+                }));
+            }
+            self.has_tx_events = false;
         }
 
+        if self.has_media_events {
+            if let Some(ev) = self.poll_media_event() {
+                return Some(ev);
+            }
+            self.has_media_events = false;
+        }
+
+        None
+    }
+
+    fn poll_media_event(&mut self) -> Option<Event> {
         for media in &mut self.medias {
             if media.need_open_event {
                 media.need_open_event = false;
-
                 return Some(Event::MediaAdded(MediaAdded {
                     mid: media.mid(),
                     kind: media.kind(),
@@ -1124,7 +1164,6 @@ impl Session {
                 }));
             }
         }
-
         None
     }
 
@@ -1455,8 +1494,16 @@ impl Session {
         self.medias.len() + usize::from(self.app.is_some())
     }
 
-    pub fn add_media(&mut self, media: Media) {
+    pub fn add_media(&mut self, media: Media) -> &mut Media {
+        if media.need_open_event || media.need_changed_event {
+            self.has_media_events = true;
+        }
         self.medias.push(media);
+        self.medias.last_mut().unwrap()
+    }
+
+    pub fn mark_media_events(&mut self) {
+        self.has_media_events = true;
     }
 
     pub fn medias(&self) -> &[Media] {
@@ -1542,6 +1589,7 @@ impl Session {
         }
 
         media.set_direction(direction);
+        self.has_media_events = true;
 
         if old_dir.is_sending() && !direction.is_sending() {
             self.streams.reset_buffers_tx(mid);
@@ -1805,5 +1853,65 @@ mod tests {
             un_red(&mut header, &data, expected_primary_pt).is_none(),
             "RED associated with Opus must not reinterpret a PCMU primary block as Opus"
         );
+    }
+
+    #[test]
+    fn poll_event_flags_rearm_on_pli_and_direction_change() {
+        let now = Instant::now();
+        let mut session = keyed_session();
+        let mid: Mid = "v0".into();
+        let exts = session.exts.cloned_with_type(false);
+        session.add_media(Media::from_direct_api(
+            mid,
+            0,
+            crate::media::MediaKind::Video,
+            exts,
+        ));
+        session
+            .streams
+            .declare_stream_tx(10.into(), None, MidRid(mid, None));
+
+        // Drain initial MediaAdded event so all event flags clear to false.
+        assert!(matches!(
+            session.poll_event(),
+            Some(Event::MediaAdded(added)) if added.mid == mid
+        ));
+        assert!(session.poll_event().is_none());
+        assert!(!session.has_media_events);
+        assert!(!session.has_tx_events);
+        assert!(!session.has_rx_events);
+
+        // Changing direction must rearm media events and emit MediaChanged.
+        assert!(session.set_direction(mid, Direction::RecvOnly));
+        assert!(matches!(
+            session.poll_event(),
+            Some(Event::MediaChanged(c)) if c.mid == mid && c.direction == Direction::RecvOnly
+        ));
+        assert!(session.poll_event().is_none());
+        assert!(!session.has_media_events);
+
+        // Incoming PLI must rearm TX events and emit KeyframeRequest.
+        let pli = Pli {
+            sender_ssrc: 1.into(),
+            ssrc: 10.into(),
+        };
+        let mut buf = vec![0x80, 201, 0, 1, 0, 0, 0, 1];
+        let mut pkt = [0u8; 64];
+        let len = pli.write_to(&mut pkt);
+        buf.extend_from_slice(&pkt[..len]);
+        let protected = session
+            .srtp_tx
+            .as_mut()
+            .unwrap()
+            .protect_rtcp(&buf, Vec::new());
+        let mut readiness = Readiness::idle();
+        session.handle_rtcp_receive(now, &protected, &mut readiness.wake());
+
+        assert!(matches!(
+            session.poll_event(),
+            Some(Event::KeyframeRequest(req)) if req.mid == mid && req.kind == KeyframeRequestKind::Pli
+        ));
+        assert!(session.poll_event().is_none());
+        assert!(!session.has_tx_events);
     }
 }
