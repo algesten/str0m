@@ -561,14 +561,14 @@ impl DtlsInstance for OsslDtlsInstance {
     }
 
     fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a> {
-        // Return pending packets first
-        if let Some(packet) = self.pending_packets.pop_front() {
+        // Return pending packets first. One larger than the buffer never fits:
+        // drop it rather than let it block the queue.
+        while let Some(packet) = self.pending_packets.pop_front() {
             if packet.len() <= buf.len() {
                 buf[..packet.len()].copy_from_slice(&packet);
                 return DtlsOutput::Packet(&buf[..packet.len()]);
-            } else {
-                self.pending_packets.push_front(packet);
             }
+            debug!("Dropping oversized DTLS packet: {}", packet.len());
         }
 
         // Return timeout
@@ -708,5 +708,23 @@ impl DtlsProvider for OsslDtlsProvider {
                     .to_string(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_packet_does_not_block_output() {
+        let cert = crate::cert::generate_certificate_impl().unwrap();
+        let mut dtls = OsslDtlsInstance::new(&cert, DATAGRAM_MTU_TARGET).unwrap();
+        dtls.pending_packets.push_back(vec![0; 2001]);
+        dtls.pending_packets.push_back(vec![0; 100]);
+
+        let mut buf = [0; 2000];
+        let output = dtls.poll_output(&mut buf);
+
+        assert!(matches!(output, DtlsOutput::Packet(p) if p.len() == 100));
     }
 }
