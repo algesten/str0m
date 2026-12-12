@@ -180,21 +180,6 @@ fn is_valid_peer_addr(addr: SocketAddr) -> bool {
     addr.port() != 0 && !addr.ip().to_canonical().is_unspecified()
 }
 
-/// RFC 6544 §6.2: when both sides declare a TCP role, only so/so,
-/// active/passive, and passive/active pairs are allowed.
-fn tcptypes_can_pair(local: Option<TcpType>, remote: Option<TcpType>) -> bool {
-    use TcpType::*;
-    match (local, remote) {
-        (Some(local), Some(remote)) => {
-            matches!(
-                (local, remote),
-                (Active, Passive) | (Passive, Active) | (So, So)
-            )
-        }
-        _ => true,
-    }
-}
-
 const REMOTE_PEER_REFLEXIVE_TEMP_FOUNDATION: &str = "tmp_prflx";
 
 /// How long a USE-CANDIDATE keeps a pair counted as the controlling agent's
@@ -876,7 +861,7 @@ impl IceAgent {
                 }
 
                 // TCP candidates pair by their tcptype (RFC 6544 section 6.2).
-                if !tcptypes_can_pair(local.tcptype(), remote.tcptype()) {
+                if !Self::tcp_roles_can_pair(local, remote) {
                     continue 'outer;
                 }
 
@@ -966,6 +951,23 @@ impl IceAgent {
             let pair = self.candidate_pairs.pop();
             debug!("Remove overflow pair {:?}", Pii(&pair));
         }
+    }
+
+    fn tcp_roles_can_pair(local: &Candidate, remote: &Candidate) -> bool {
+        if local.proto() == Protocol::Udp {
+            return true;
+        }
+
+        let roles = (local.tcptype(), remote.tcptype());
+        let (Some(local), Some(remote)) = roles else {
+            return true;
+        };
+
+        use TcpType::*;
+        matches!(
+            (local, remote),
+            (Active, Passive) | (Passive, Active) | (So, So)
+        )
     }
 
     /// Invalidate a candidate and remove it from the connection.
