@@ -51,6 +51,35 @@ impl StartCodeFinder {
 mod test {
     use super::*;
 
+    #[test]
+    fn matches_byte_wise_scan_on_adversarial_input() {
+        let finder = StartCodeFinder::default();
+        let mut x = 0x1234_5678_9abc_def1_u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for round in 0..20_000 {
+            let len = (next() % 70) as usize;
+            let alphabet = [2, 3, 4, 256][round % 4];
+            let buf: Vec<u8> = (0..len).map(|_| (next() % alphabet) as u8).collect();
+            for start in 0..=len {
+                assert_eq!(
+                    finder.next_start_code_greedy(&buf, start),
+                    greedy_reference(&buf, start),
+                    "greedy {buf:?} from {start}"
+                );
+                assert_eq!(
+                    finder.next_start_code_3_or_4(&buf, start),
+                    three_or_four_reference(&buf, start),
+                    "3-or-4 {buf:?} from {start}"
+                );
+            }
+        }
+    }
+
     fn greedy_reference(nalu: &[u8], start: usize) -> (isize, isize) {
         let mut zero_count = 0;
         for (i, &b) in nalu[start..].iter().enumerate() {
@@ -79,34 +108,5 @@ mod test {
             i += 1;
         }
         (-1, -1)
-    }
-
-    #[test]
-    fn matches_byte_wise_scan_on_adversarial_input() {
-        let finder = StartCodeFinder::default();
-        let mut x = 0x1234_5678_9abc_def1_u64;
-        let mut next = || {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x
-        };
-        for round in 0..20_000 {
-            let len = (next() % 70) as usize;
-            let alphabet = [2, 3, 4, 256][round % 4];
-            let buf: Vec<u8> = (0..len).map(|_| (next() % alphabet) as u8).collect();
-            for start in 0..=len {
-                assert_eq!(
-                    finder.next_start_code_greedy(&buf, start),
-                    greedy_reference(&buf, start),
-                    "greedy {buf:?} from {start}"
-                );
-                assert_eq!(
-                    finder.next_start_code_3_or_4(&buf, start),
-                    three_or_four_reference(&buf, start),
-                    "3-or-4 {buf:?} from {start}"
-                );
-            }
-        }
     }
 }
