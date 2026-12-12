@@ -612,8 +612,12 @@
 //!
 //! ### Can I utilize str0m with any Rust async runtime?
 //!
-//! Absolutely! str0m is fully sync, ensuring that it integrates seamlessly with any Rust async
-//! runtime you opt for.
+//! Absolutely! str0m is fully sync and does not depend on a particular async runtime. However,
+//! a sync API is not automatically non-blocking. str0m does no network I/O itself, but encryption,
+//! decryption, and other media processing can use nontrivial CPU time. Do not assume that every
+//! `Rtc` call fits within your runtime's latency budget; choose a thread or task boundary that
+//! matches your workload, such as running the WebRTC state on a dedicated thread when it must not
+//! share executor time with other async tasks.
 //!
 //! ### Can I create a client with str0m?
 //!
