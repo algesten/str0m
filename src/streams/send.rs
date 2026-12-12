@@ -1296,18 +1296,21 @@ impl StreamTx {
         self.send_queue.need_timeout()
     }
 
+    /// Returns `true` when this call ran first-timeout initialization.
     pub(crate) fn handle_timeout<'a>(
         &mut self,
         now: Instant,
         get_media: impl FnOnce() -> (&'a Media, &'a CodecConfig),
-    ) {
+    ) -> bool {
         // If kind is None, this is the first time we ever get a handle_timeout.
-        if self.kind.is_none() {
+        let initialized = self.kind.is_none();
+        if initialized {
             let (media, config) = get_media();
             self.on_first_timeout(media, config);
         }
 
         self.send_queue.handle_timeout(now);
+        initialized
     }
 
     fn on_first_timeout(&mut self, media: &Media, config: &CodecConfig) {

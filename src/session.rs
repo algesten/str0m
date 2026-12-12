@@ -1012,6 +1012,9 @@ impl Session {
                 };
                 stream.handle_rtcp(now, fb);
             } else {
+                if matches!(fb, RtcpFb::SrReq(_)) {
+                    self.streams.invalidate_sr_cache();
+                }
                 let Some(stream) = self.streams.stream_tx(&fb.ssrc()) else {
                     continue;
                 };
@@ -1383,15 +1386,15 @@ impl Session {
         self.medias.iter().any(|m| m.mid() == mid) || self.app.is_some_and(|app| app.mid == mid)
     }
 
-    fn regular_feedback_at(&self) -> Option<Instant> {
+    fn regular_feedback_at(&mut self) -> Option<Instant> {
         self.streams.regular_feedback_at(self.intervals)
     }
 
-    fn paused_at(&self) -> Option<Instant> {
+    fn paused_at(&mut self) -> Option<Instant> {
         self.streams.paused_at()
     }
 
-    fn nack_at(&self) -> Option<Instant> {
+    fn nack_at(&mut self) -> Option<Instant> {
         // Paused streams stop counting as NACK-enabled once their pending retries finish,
         // so an idle session doesn't wake every NACK_MIN_INTERVAL for as long as it lives.
         if !self.streams.any_nack_enabled() {
@@ -1805,5 +1808,57 @@ mod tests {
             un_red(&mut header, &data, expected_primary_pt).is_none(),
             "RED associated with Opus must not reinterpret a PCMU primary block as Opus"
         );
+    }
+
+    #[test]
+    fn sr_req_invalidates_cached_sr_deadline() {
+        let mut cfg = RtcConfig::new().set_rtp_mode(true).enable_bwe(None);
+        cfg.codec_config().clear();
+        cfg.codec_config().enable_vp8(true);
+        let mut session = Session::new(&cfg);
+        let crypto = crate::crypto::test_default_provider();
+        let profile = SrtpProfile::AEAD_AES_128_GCM;
+        let mat = KeyingMaterial::new(&vec![0; profile.keying_material_len()]);
+        session.set_keying_material(mat, crypto, profile, true);
+
+        let mid: Mid = "v0".into();
+        let exts = session.exts.cloned_with_type(false);
+        session.add_media(Media::from_direct_api(
+            mid,
+            0,
+            crate::media::MediaKind::Video,
+            exts,
+        ));
+        session
+            .streams
+            .declare_stream_tx(10.into(), None, MidRid(mid, None));
+
+        let now = Instant::now();
+        let mut readiness = Readiness::idle();
+        session.handle_timeout(now, &mut readiness.wake()).unwrap();
+        session.handle_timeout(now, &mut readiness.wake()).unwrap();
+        while session.poll_datagram(now).is_some() {}
+        let (cached_at, _) = session.poll_timeout();
+        assert!(cached_at.is_some_and(|t| t > now));
+
+        let sr_req = SrReq {
+            sender_ssrc: 1.into(),
+            ssrc: 10.into(),
+        };
+        let mut buf = vec![0x80, 201, 0, 1, 0, 0, 0, 1];
+        let mut pkt = [0u8; 64];
+        let len = sr_req.write_to(&mut pkt);
+        buf.extend_from_slice(&pkt[..len]);
+        let protected = session
+            .srtp_tx
+            .as_mut()
+            .unwrap()
+            .protect_rtcp(&buf, Vec::new());
+        let later = now + Duration::from_millis(50);
+        session.handle_rtcp_receive(later, &protected, &mut readiness.wake());
+
+        let (due_at, reason) = session.poll_timeout();
+        assert_eq!(reason, Reason::Feedback);
+        assert!(due_at.is_some_and(|t| t <= later));
     }
 }
