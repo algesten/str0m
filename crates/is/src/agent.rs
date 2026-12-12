@@ -2644,6 +2644,22 @@ mod test {
     }
 
     #[test]
+    fn form_udp_pairs_regardless_of_tcptype_extension() {
+        let local = Candidate::from_sdp_string(
+            "candidate:1 1 udp 100 192.0.2.1 1234 typ host tcptype active",
+        )
+        .unwrap();
+        let remote = Candidate::from_sdp_string(
+            "candidate:2 1 udp 100 192.0.2.2 4321 typ host tcptype active",
+        )
+        .unwrap();
+        let mut agent = new_test_agent();
+        agent.add_local_candidate(local).unwrap();
+        agent.add_remote_candidate(remote);
+        assert_eq!(agent.pair_indexes(), [(0, 0)]);
+    }
+
+    #[test]
     fn form_pairs_skip_redundant() {
         let mut agent = new_test_agent();
 
