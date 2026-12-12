@@ -186,7 +186,10 @@ fn tcptypes_can_pair(local: Option<TcpType>, remote: Option<TcpType>) -> bool {
     use TcpType::*;
     match (local, remote) {
         (Some(local), Some(remote)) => {
-            matches!((local, remote), (Active, Passive) | (Passive, Active) | (So, So))
+            matches!(
+                (local, remote),
+                (Active, Passive) | (Passive, Active) | (So, So)
+            )
         }
         _ => true,
     }
@@ -2633,14 +2636,8 @@ mod test {
 
         // remote 0 active, 1 passive, 2 so
         agent.add_remote_candidate(tcp(ipv4_3(), TcpType::Active));
-        agent.add_remote_candidate(tcp(
-            "1.1.1.4:1000".parse().unwrap(),
-            TcpType::Passive,
-        ));
-        agent.add_remote_candidate(tcp(
-            "1.1.1.5:1000".parse().unwrap(),
-            TcpType::So,
-        ));
+        agent.add_remote_candidate(tcp("1.1.1.4:1000".parse().unwrap(), TcpType::Passive));
+        agent.add_remote_candidate(tcp("1.1.1.5:1000".parse().unwrap(), TcpType::So));
 
         // Allowed: active/passive, passive/active, so/so.
         assert_eq!(agent.pair_indexes(), [(0, 1), (1, 0), (2, 2)]);
