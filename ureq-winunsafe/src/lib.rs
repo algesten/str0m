@@ -70,10 +70,10 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     //
     // [1] https://doc.rust-lang.org/std/os/windows/io/struct.BorrowedSocket.html
     // [2] https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-shutdown
-    // [3] https://github.com/microsoft/windows-rs/blob/32c3144490c016fe496a0aed769bce60987a2e9d/crates/libs/sys/src/Windows/Win32/System/IO/mod.rs#L3
+    // [3] https://docs.rs/windows-sys/0.61.2/windows_sys/Win32/System/IO/fn.CancelIoEx.html
     // [4] https://learn.microsoft.com/en-us/windows/win32/winsock/descriptor-allocation-2
     // [5] https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
-    // [6] https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L228-L256
+    // [6] SAFETY.md links to Rust 1.100.0's recv_with_flags and Winsock's recv contract.
     // [7] https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
     let requested = unsafe { CancelIoEx(handle, ptr::null()) };
     if requested != 0 {

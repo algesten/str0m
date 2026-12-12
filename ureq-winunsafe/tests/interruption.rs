@@ -196,6 +196,9 @@ proptest! {
         deadline in any::<bool>(), reader_yields in 0u8..32, closer_yields in 0u8..32,
         delay_us in prop_oneof![Just(0u64), 1u64..2000],
     ) {
-        check_shutdown(deadline.then_some(READ_TIMEOUT), Timing::Race { reader_yields, closer_yields, delay_us });
+        check_shutdown(
+            deadline.then_some(READ_TIMEOUT),
+            Timing::Race { reader_yields, closer_yields, delay_us },
+        );
     }
 }

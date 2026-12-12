@@ -61,13 +61,25 @@ The linked binding sources matched the installed registry files byte for
 byte. The crate's [version requirement][manifest] permits other 0.61 releases,
 so recheck the declarations when changing versions.
 
-| Obligation | Evidence |
-| --- | --- |
-| Calling convention | The [SDK declaration][sdk] uses `BOOL WINAPI`. The [binding][binding] imports `kernel32.dll` through [`windows-link`][link] with the target's [`system` ABI][abi]. We rely on Windows honoring this non-unwinding ABI. The wrapper supplies no callback across it. |
-| Handle bits | [Winsock `SOCKET`][sdk-socket] is [`UINT_PTR`][types]. The [binding][socket] uses `usize`. Rust [`RawSocket`][raw-type] is [`u32` or `u64` by pointer width][width]. Conversion to `usize` preserves every bit, even for [large values or zero][values]. |
-| Opaque token | [`HANDLE`][handle] corresponds to [`PVOID`][types]. [`without_provenance_mut`][ptr] encodes the address without permission to access memory. No Rust allocation backs this argument. Neither Rust nor a conforming handle consumer uses it as a user-space memory address. |
-| Operation selector | The SDK's optional input pointer and the binding's `*const OVERLAPPED` both accept [null][cancel]. There is no pointee, alignment, initialization, aliasing or pinning obligation for that argument. |
-| Result | The [binding's `BOOL`][bool] is a signed 32-bit integer, matching [Win32 `int`][types]. Every bit pattern is valid. [Nonzero means success][cancel], including values other than 1. |
+* **Calling convention.** The [SDK declaration][sdk] (`ioapiset.h`, lines
+  114–120) uses `BOOL WINAPI`. The [binding][binding] imports `kernel32.dll`
+  via [`windows-link`][link] with the target's [`system` ABI][abi]. We rely
+  on Windows honoring this non-unwinding ABI. We supply no callback across it.
+* **Handle bits.** [Winsock `SOCKET`][sdk-socket] (`WinSock2.h`, line 122)
+  is [`UINT_PTR`][types]. The [binding][socket] uses `usize`. Rust
+  [`RawSocket`][raw-type] is [`u32` or `u64` by pointer width][width].
+  Conversion to `usize` preserves every bit, even for
+  [large values or zero][values].
+* **Opaque token.** [`HANDLE`][handle] corresponds to [`PVOID`][types].
+  [`without_provenance_mut`][ptr] encodes an address without permission to
+  access memory. No Rust allocation backs this argument. Neither Rust nor
+  a conforming handle consumer uses it as a user-space memory address.
+* **Operation selector.** The SDK's optional input pointer and the binding's
+  `*const OVERLAPPED` both accept [null][cancel]. There is no pointee,
+  alignment, initialization, aliasing or pinning obligation for that argument.
+* **Result.** The [binding's `BOOL`][bool] is a signed 32-bit integer,
+  matching [Win32 `int`][types]. Every bit pattern is valid.
+  [Nonzero means success][cancel], including values other than 1.
 
 Width alone cannot establish handle identity. [Winsock descriptor allocation][allocation]
 requires an IFS provider to register its file-system handle and a non-IFS
@@ -179,12 +191,20 @@ $env:PROPTEST_CASES = '2048'
 cargo test --locked --test interruption fuzz_read_shutdown_race -- --exact --nocapture
 ```
 
-| [Test][test] | Observed on both systems |
+| [Test][test] | Observed on both systems in run 48979253366 |
 | --- | --- |
-| Silent peer with no deadline or 15 s deadline | After shutdown and cancellation, reads returned [WSAEINTR (10004)][wsaeintr], classified `Uncategorized`, within 2 s. That error bypasses the [retry branch][retry] for `Interrupted`. |
+| Silent peer with no deadline or 15 s deadline | [WSAEINTR (10004)][wsaeintr] within 2 s. |
 | Shutdown before read | EOF with either deadline setting. |
 | Byte sent just before shutdown | Read one byte with either deadline setting. |
-| [Plain shutdown control][controls] | The observing thread timed out after 2 s. The read itself had no deadline. The control records the outcome without asserting a timeout. |
+| [Plain shutdown control][controls] | The observing thread timed out after 2 s. |
+
+The silent-peer result was `Uncategorized`, bypassing the [retry branch][retry]
+for `Interrupted`. The control had no read deadline and recorded the outcome
+without asserting a timeout. [Run 48979611793][retest] on documentation-only
+head `08368c3b` (test merge `4100df95`) passed the same matrix on the same
+compiler. In that run, the data-arrival case with no deadline returned
+[10053][wsaeintr] (`ConnectionAborted`) on both systems. The different
+outcomes are consistent with a race between delivery and [shutdown][shutdown].
 
 In the blocked cases, the [reader][test] reported no result during the
 150 ms before shutdown. This cannot establish kernel entry or which
@@ -307,39 +327,50 @@ done
 [cleanup]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsacleanup
 [lock]: Cargo.lock#L421-L434
 [manifest]: Cargo.toml
-[sdk]: https://github.com/microsoft/win32metadata/blob/d31cac6680cadbaf39045301128048baccec92d2/generation/WinSDK/RecompiledIdlHeaders/um/ioapiset.h#L112-L122
-[binding]: https://github.com/microsoft/windows-rs/blob/32c3144490c016fe496a0aed769bce60987a2e9d/crates/libs/sys/src/Windows/Win32/System/IO/mod.rs#L3
-[link]: https://github.com/microsoft/windows-rs/blob/d468916ac27a36fb8a12bafc1bf5c0ec2fe92238/crates/libs/link/src/lib.rs#L4-L27
+[sdk]:
+https://github.com/microsoft/win32metadata/blob/d31cac66/generation/WinSDK/RecompiledIdlHeaders/um/ioapiset.h
+[binding]:
+https://github.com/microsoft/windows-rs/blob/32c3144490/crates/libs/sys/src/Windows/Win32/System/IO/mod.rs#L3
+[link]: https://github.com/microsoft/windows-rs/blob/d468916ac2/crates/libs/link/src/lib.rs#L4-L27
 [abi]: https://doc.rust-lang.org/reference/items/external-blocks.html
-[sdk-socket]: https://github.com/microsoft/win32metadata/blob/d31cac6680cadbaf39045301128048baccec92d2/generation/WinSDK/RecompiledIdlHeaders/um/WinSock2.h#L122
+[sdk-socket]:
+https://github.com/microsoft/win32metadata/blob/d31cac66/generation/WinSDK/RecompiledIdlHeaders/um/WinSock2.h
 [types]: https://learn.microsoft.com/en-us/windows/win32/winprog/windows-data-types
-[socket]: https://github.com/microsoft/windows-rs/blob/32c3144490c016fe496a0aed769bce60987a2e9d/crates/libs/sys/src/Windows/Win32/Networking/WinSock/mod.rs#L4353
+[socket]: https://docs.rs/windows-sys/0.61.2/windows_sys/Win32/Networking/WinSock/type.SOCKET.html
 [raw-type]: https://doc.rust-lang.org/std/os/windows/io/type.RawSocket.html
 [width]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/os/windows/raw.rs#L9-L16
 [values]: https://learn.microsoft.com/en-us/windows/win32/winsock/socket-data-type-2
-[handle]: https://github.com/microsoft/windows-rs/blob/32c3144490c016fe496a0aed769bce60987a2e9d/crates/libs/sys/src/Windows/Win32/Foundation/mod.rs#L5119
+[handle]: https://docs.rs/windows-sys/0.61.2/windows_sys/Win32/Foundation/type.HANDLE.html
 [ptr]: https://doc.rust-lang.org/std/ptr/fn.without_provenance_mut.html
-[bool]: https://github.com/microsoft/windows-rs/blob/32c3144490c016fe496a0aed769bce60987a2e9d/crates/libs/sys/src/core/mod.rs#L6
+[bool]: https://github.com/microsoft/windows-rs/blob/32c3144490/crates/libs/sys/src/core/mod.rs#L6
 [allocation]: https://learn.microsoft.com/en-us/windows/win32/winsock/descriptor-allocation-2
 [wpu]: https://learn.microsoft.com/en-us/windows/win32/api/ws2spi/nf-ws2spi-wpucreatesockethandle
 [fileio]: https://learn.microsoft.com/en-us/windows/win32/fileio/synchronous-and-asynchronous-i-o
 [handles]: https://learn.microsoft.com/en-us/windows/win32/winsock/socket-handles-2
 [pending]: https://learn.microsoft.com/en-us/windows/win32/fileio/canceling-pending-i-o-operations
 [interrupt]: tests/interruption.rs#L117-L122
-[sd]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L396-L404
+[sd]:
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L396-L404
 [shutdown]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-shutdown
 [rust-shutdown]: https://doc.rust-lang.org/std/net/struct.TcpStream.html#method.shutdown
 [recv]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-recv
 [result]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsagetoverlappedresult
-[ci-std]: https://github.com/rust-lang/rust/blob/1.100.1/library/std/src/sys/net/connection/socket/windows.rs#L228-L256
-[std]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L228-L256
-[create]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L118-L144
+[ci-std]:
+https://github.com/rust-lang/rust/blob/1.100.1/library/std/src/sys/net/connection/socket/windows.rs#L228-L256
+[std]:
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L228-L256
+[create]:
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L118-L144
 [read]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/net/tcp.rs#L720-L751
-[delegate]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/mod.rs#L426-L450
+[delegate]:
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/mod.rs#L426-L450
 [send]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-send
-[old-std]: https://github.com/rust-lang/rust/blob/1.89.0/library/std/src/sys/net/connection/socket/windows.rs#L301-L329
-[vec-read]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L262-L278
-[vec-write]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L349-L364
+[old-std]:
+https://github.com/rust-lang/rust/blob/1.89.0/library/std/src/sys/net/connection/socket/windows.rs#L301-L329
+[vec-read]:
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L262-L278
+[vec-write]:
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L349-L364
 [wsarecv]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsarecv
 [wsasend]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasend
 [cancel-io]: https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelio
@@ -349,15 +380,16 @@ done
 [ctor]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/io/error.rs#L40-L45
 [errno]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/io/error/windows.rs#L7-L9
 [api]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/pal/windows/api.rs#L242-L245
-[code]: https://github.com/microsoft/windows-rs/blob/32c3144490c016fe496a0aed769bce60987a2e9d/crates/libs/sys/src/Windows/Win32/Foundation/mod.rs#L3342
+[code]: https://docs.rs/windows-sys/0.61.2/windows_sys/Win32/Foundation/constant.ERROR_NOT_FOUND.html
 [codes]: https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--1000-1299-
 [idle]: tests/interruption.rs#L160-L169
 [run]: https://github.com/algesten/str0m/actions/runs/48979253366
 [cihead]: https://github.com/algesten/str0m/commit/0323fb10de32593eca9a2875387a48b18dbfde49
 [workflow]: ../.github/workflows/ureq-winunsafe.yml
 [wsaeintr]: https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2
+[controls]: tests/interruption.rs#L171-L204
 [retry]: tests/interruption.rs#L124-L141
-[controls]: tests/interruption.rs#L171-L201
+[retest]: https://github.com/algesten/str0m/actions/runs/48979611793
 [compiler]: https://doc.rust-lang.org/rustc/command-line-arguments.html
 [miri]: https://github.com/rust-lang/miri
 [set]: https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setlasterror
