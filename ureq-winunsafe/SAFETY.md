@@ -1,6 +1,6 @@
 # Safety audit of `cancel_io_ex(&TcpStream)`
 
-**Keep this an unpublished experiment.** The [single unsafe call][wrapper]
+**Scope of the safety argument.** The [single unsafe call][wrapper]
 is defensible for the [synchronous shutdown test][test] on a conforming
 Windows stack. One issue blocks a general safe API. [Winsock][overlapped]
 calls continued use of a socket with canceled outstanding operations
@@ -146,7 +146,7 @@ from actually posting overlapped I/O.
   overlapped and completion routine arguments. [`WSARecv`][wsarecv] and
   [`WSASend`][wsasend] document non-overlapped semantics for that pair.
   [`recv`][recv] also prohibits a nested blocking Winsock call from an APC
-  interrupting a blocking call. This experiment schedules no APC and calls
+  interrupting a blocking call. The shutdown path schedules no APC and calls
   the cancellation API from a different thread.
 
 [`CancelIo`][cancel-io] is limited to the issuing thread's overlapped work.

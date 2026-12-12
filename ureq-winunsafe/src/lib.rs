@@ -1,4 +1,4 @@
-//! Windows socket I/O cancellation for terminal connection shutdown.
+#![doc = include_str!("../README.md")]
 #![cfg(windows)]
 
 use std::io;
@@ -12,7 +12,7 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 /// Ask Windows to cancel pending I/O on this handle, including writes and
 /// operations issued by other threads in this process.
 ///
-/// This experiment targets terminal shutdown of a synchronous TCP stream.
+/// Use this during terminal shutdown of a synchronous TCP stream.
 /// The caller uses [`TcpStream::shutdown`] first to disable further I/O.
 /// This function neither shuts down nor closes the socket.
 ///
@@ -64,7 +64,7 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     //    until actual completion, even if cancellation succeeds [5, 7].
     //
     // 5. Open issue. The borrow proves neither exclusive access nor
-    //    terminal use. The synchronous experiment does not establish that
+    //    terminal use. Testing synchronous reads does not establish that
     //    arbitrary safe callers avoid Winsock's continued-use warning [7].
     //    Neither wakeup timing nor a particular read result proves safety.
     //

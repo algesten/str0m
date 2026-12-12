@@ -1,4 +1,4 @@
-name: Windows TCP shutdown experiment
+name: ureq-winunsafe
 on:
   pull_request:
     paths:
@@ -24,6 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Package and verify the library
+        if: matrix.suite == 'specific'
+        run: cargo package --locked
+      - name: Compile the public usage example
+        if: matrix.suite == 'specific'
+        run: cargo test --locked --doc
       - name: Specific shutdown cases and plain-shutdown control
         if: matrix.suite == 'specific'
         run: cargo test --locked --test interruption -- --nocapture --skip fuzz_read_shutdown_race
