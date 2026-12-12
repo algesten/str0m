@@ -116,7 +116,8 @@ trait ShutdownHandle: Send + Sync {
 
 impl ShutdownHandle for TcpStream {
     fn interrupt(&self) -> io::Result<()> {
-        ureq_winunsafe::shutdown(self)
+        self.shutdown(Shutdown::Both)?;
+        ureq_winunsafe::cancel_io_ex(self)
     }
 }
 
@@ -154,6 +155,17 @@ fn shutdown_before_read() {
 fn data_arriving_during_shutdown() {
     check_shutdown(None, Timing::DataArrives);
     check_shutdown(Some(READ_TIMEOUT), Timing::DataArrives);
+}
+
+#[test]
+fn cancel_without_pending_io_leaves_idle_connection_open() {
+    let (reader, mut peer) = connection();
+    ureq_winunsafe::cancel_io_ex(&reader).unwrap();
+    reader.set_read_timeout(Some(BOUND)).unwrap();
+    peer.write_all(&[7]).unwrap();
+    let mut byte = [0];
+    (&*reader).read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [7]);
 }
 
 #[test]
