@@ -21,6 +21,7 @@ pub struct H264CodecExtra {
 /// Breaking changes may be made in minor or patch releases.
 #[derive(Default, Debug, Clone)]
 pub struct H264Packetizer {
+    start_code: super::annexb::StartCodeFinder,
     sps_nalu: Option<Vec<u8>>,
     pps_nalu: Option<Vec<u8>>,
 }
@@ -110,21 +111,6 @@ pub fn detect_h264_nalu(payload: &[u8], target_nalu: u8) -> bool {
 }
 
 impl H264Packetizer {
-    fn next_ind(nalu: &[u8], start: usize) -> (isize, isize) {
-        let mut zero_count = 0;
-
-        for (i, &b) in nalu[start..].iter().enumerate() {
-            if b == 0 {
-                zero_count += 1;
-                continue;
-            } else if b == 1 && zero_count >= 2 {
-                return ((start + i - zero_count) as isize, zero_count as isize + 1);
-            }
-            zero_count = 0
-        }
-        (-1, -1)
-    }
-
     fn emit(&mut self, nalu: &[u8], mtu: usize, payloads: &mut Vec<Vec<u8>>) {
         if nalu.is_empty() {
             return;
@@ -241,14 +227,15 @@ impl Packetizer for H264Packetizer {
 
         let mut payloads = vec![];
 
-        let (mut next_ind_start, mut next_ind_len) = H264Packetizer::next_ind(payload, 0);
+        let (mut next_ind_start, mut next_ind_len) =
+            self.start_code.next_start_code_greedy(payload, 0);
         if next_ind_start == -1 {
             self.emit(payload, mtu, &mut payloads);
         } else {
             while next_ind_start != -1 {
                 let prev_start = (next_ind_start + next_ind_len) as usize;
                 let (next_ind_start2, next_ind_len2) =
-                    H264Packetizer::next_ind(payload, prev_start);
+                    self.start_code.next_start_code_greedy(payload, prev_start);
                 next_ind_start = next_ind_start2;
                 next_ind_len = next_ind_len2;
                 if next_ind_start != -1 {

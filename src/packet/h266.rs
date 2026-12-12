@@ -208,6 +208,7 @@ pub fn detect_h266_keyframe(payload: &[u8]) -> bool {
 /// H266 packetizer (RFC 9328): Single NAL / AP (28) / FU (29).
 #[derive(Debug)]
 pub struct H266Packetizer {
+    start_code: super::annexb::StartCodeFinder,
     /// Cached parameter sets, sent as an AP before the next non-param NAL.
     vps_nalu: Option<Vec<u8>>,
     sps_nalu: Option<Vec<u8>>,
@@ -221,6 +222,7 @@ pub struct H266Packetizer {
 impl Default for H266Packetizer {
     fn default() -> Self {
         H266Packetizer {
+            start_code: Default::default(),
             vps_nalu: None,
             sps_nalu: None,
             pps_nalu: None,
@@ -305,24 +307,6 @@ impl H266Packetizer {
             buf.extend_from_slice(n);
         }
         true
-    }
-
-    /// Find the next Annex-B start code at/after `start`.
-    /// Returns (offset, length) or (-1, -1).
-    fn next_start_code(payload: &[u8], start: usize) -> (isize, isize) {
-        let mut i = start;
-        while i + 3 <= payload.len() {
-            if payload[i] == 0 && payload[i + 1] == 0 {
-                if payload[i + 2] == 1 {
-                    return (i as isize, 3);
-                }
-                if i + 4 <= payload.len() && payload[i + 2] == 0 && payload[i + 3] == 1 {
-                    return (i as isize, 4);
-                }
-            }
-            i += 1;
-        }
-        (-1, -1)
     }
 
     /// Emit one NAL unit as RTP payload(s):
@@ -527,7 +511,7 @@ impl Packetizer for H266Packetizer {
         let mut packets = Vec::with_capacity(estimated_packets);
 
         // No start codes: treat the whole payload as one NAL unit.
-        let (mut next_start, mut next_len) = Self::next_start_code(payload, 0);
+        let (mut next_start, mut next_len) = self.start_code.next_start_code_3_or_4(payload, 0);
         if next_start == -1 {
             self.emit_nalu(payload, mtu, &mut packets);
             return Ok(packets);
@@ -536,7 +520,7 @@ impl Packetizer for H266Packetizer {
         // Walk the Annex-B bytestream.
         while next_start != -1 {
             let nalu_start = (next_start + next_len) as usize;
-            let (s2, l2) = Self::next_start_code(payload, nalu_start);
+            let (s2, l2) = self.start_code.next_start_code_3_or_4(payload, nalu_start);
             next_start = s2;
             next_len = l2;
 
