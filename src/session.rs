@@ -402,20 +402,33 @@ impl Session {
             return;
         }
 
-        let probe_media = probe_media.filter(|_| self.pacer.active_cluster().is_some());
-        self.streams.set_probe_media(probe_media);
-        let medias = &self.medias;
-        let codecs = &self.codec_config;
-        let iter = self.streams.send_queue_states(now, |mid, pt| {
-            // Reuse the already-validated fallback binding when it matches.
-            probe_media == Some((mid, pt))
-                || medias
-                    .iter()
-                    .find(|m| m.mid() == mid)
-                    .is_some_and(|media| Self::probe_pt(media, codecs, Some(pt)).is_some())
-        });
+        let padding_request = match &mut self.pacer {
+            PacerImpl::Null(pacer) => {
+                let stale = pacer.begin_timeout(now);
+                self.streams
+                    .update_dirty_tx_states(now, stale, |ssrc, midrid, count| {
+                        pacer.update_queue(ssrc, midrid, count);
+                    });
+                return;
+            }
+            PacerImpl::LeakyBucket(pacer) => {
+                let probe_media = probe_media.filter(|_| pacer.active_cluster().is_some());
+                self.streams.set_probe_media(probe_media);
+                let medias = &self.medias;
+                let codecs = &self.codec_config;
+                let iter = self.streams.send_queue_states(now, |mid, pt| {
+                    // Reuse the already-validated fallback binding when it matches.
+                    probe_media == Some((mid, pt))
+                        || medias
+                            .iter()
+                            .find(|m| m.mid() == mid)
+                            .is_some_and(|media| Self::probe_pt(media, codecs, Some(pt)).is_some())
+                });
+                pacer.handle_timeout(now, iter)
+            }
+        };
 
-        let Some(padding_request) = self.pacer.handle_timeout(now, iter) else {
+        let Some(padding_request) = padding_request else {
             return;
         };
 
@@ -1266,8 +1279,11 @@ impl Session {
 
         // Figure out which, if any, queue to poll
         // The cluster_id is captured by the pacer at poll time, before register_send() might clear it
-        let (midrid, cluster_id) = self.pacer.poll_queue()?;
-        let stream = self.streams.stream_tx_by_midrid(midrid)?;
+        let (ssrc, midrid, cluster_id) = self.pacer.poll_queue()?;
+        let stream = match ssrc {
+            Some(ssrc) => self.streams.stream_tx_for_poll(&ssrc)?,
+            None => self.streams.stream_tx_by_midrid_for_poll(midrid)?,
+        };
         let Some(media) = self.medias.iter().find(|m| m.mid() == stream.mid()) else {
             trace!("Pacer pointed to mid {} which has no media", midrid.mid());
             return None;
@@ -1805,5 +1821,123 @@ mod tests {
             un_red(&mut header, &data, expected_primary_pt).is_none(),
             "RED associated with Opus must not reinterpret a PCMU primary block as Opus"
         );
+    }
+
+    fn rtp_session_with_videos(mids: &[(&str, u32)]) -> Session {
+        let mut cfg = RtcConfig::new().set_rtp_mode(true).enable_bwe(None);
+        cfg.codec_config().clear();
+        cfg.codec_config().enable_vp8(true);
+        let mut session = Session::new(&cfg);
+        for (idx, &(mid_str, ssrc)) in mids.iter().enumerate() {
+            let mid: Mid = mid_str.into();
+            let exts = session.exts.cloned_with_type(false);
+            session.add_media(Media::from_direct_api(
+                mid,
+                idx,
+                crate::media::MediaKind::Video,
+                exts,
+            ));
+            session
+                .streams
+                .declare_stream_tx(ssrc.into(), None, MidRid(mid, None));
+        }
+        session
+    }
+
+    fn key_session(session: &mut Session) {
+        let crypto = crate::crypto::test_default_provider();
+        let profile = SrtpProfile::AEAD_AES_128_GCM;
+        let mat = KeyingMaterial::new(&vec![0; profile.keying_material_len()]);
+        session.set_keying_material(mat, crypto, profile, true);
+    }
+
+    #[test]
+    fn pre_dtls_write_drains_after_keys_arrive() {
+        let mut session = rtp_session_with_videos(&[("v0", 10)]);
+        let pt = session.codec_config.params()[0].pt();
+        let now = Instant::now();
+
+        session
+            .streams
+            .stream_tx(&10.into())
+            .unwrap()
+            .write_rtp(crate::rtp::RtpWrite::new(
+                pt,
+                1.into(),
+                9000,
+                now,
+                [1, 2, 3],
+            ));
+        let mut readiness = Readiness::idle();
+        session.handle_timeout(now, &mut readiness.wake()).unwrap();
+        assert!(session.poll_datagram(now).is_none());
+
+        key_session(&mut session);
+        let later = now + Duration::from_millis(10);
+        session
+            .handle_timeout(later, &mut readiness.wake())
+            .unwrap();
+        let mut datagrams = 0;
+        while session.poll_datagram(later).is_some() {
+            datagrams += 1;
+        }
+        assert!(datagrams >= 1, "queued packet must drain once keys arrive");
+        assert!(
+            session
+                .streams
+                .stream_tx_for_poll(&10.into())
+                .unwrap()
+                .queue_info()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn idle_stream_is_not_recomputed_on_unrelated_send() {
+        let mut session = rtp_session_with_videos(&[("v0", 10), ("v1", 20)]);
+        key_session(&mut session);
+        let pt = session.codec_config.params()[0].pt();
+        let t0 = Instant::now();
+        let mut readiness = Readiness::idle();
+
+        session.handle_timeout(t0, &mut readiness.wake()).unwrap();
+        while session.poll_datagram(t0).is_some() {}
+        let v0_before = session
+            .streams
+            .stream_tx_for_poll(&10.into())
+            .unwrap()
+            .queue_info()
+            .unwrap()
+            .created_at();
+        assert_eq!(v0_before, t0);
+
+        let t1 = t0 + Duration::from_millis(20);
+        session
+            .streams
+            .stream_tx(&20.into())
+            .unwrap()
+            .write_rtp(crate::rtp::RtpWrite::new(pt, 1.into(), 9000, t1, [7, 8, 9]));
+        session.handle_timeout(t1, &mut readiness.wake()).unwrap();
+        assert!(session.poll_datagram(t1).is_some());
+
+        let v0_after = session
+            .streams
+            .stream_tx_for_poll(&10.into())
+            .unwrap()
+            .queue_info()
+            .unwrap()
+            .created_at();
+        let v1_after = session
+            .streams
+            .stream_tx_for_poll(&20.into())
+            .unwrap()
+            .queue_info()
+            .unwrap()
+            .created_at();
+        assert_eq!(
+            v0_after, t0,
+            "untouched idle stream should not be resnapshotted"
+        );
+        assert_eq!(v1_after, t1, "active stream should refresh its snapshot");
     }
 }
