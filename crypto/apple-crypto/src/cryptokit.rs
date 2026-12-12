@@ -41,6 +41,24 @@ unsafe extern "C" {
         aad_count: usize,
         output: *mut u8,
     ) -> i32;
+    #[link_name = concat!(env!("STR0M_CRYPTOKIT_PREFIX"), "hybrid_kx_available")]
+    fn str0m_cryptokit_hybrid_kx_available() -> i32;
+    #[link_name = concat!(env!("STR0M_CRYPTOKIT_PREFIX"), "hybrid_kx_new")]
+    fn str0m_cryptokit_hybrid_kx_new(public_key: *mut u8) -> *mut c_void;
+    #[link_name = concat!(env!("STR0M_CRYPTOKIT_PREFIX"), "hybrid_kx_complete")]
+    fn str0m_cryptokit_hybrid_kx_complete(
+        context: *mut c_void,
+        peer: *const u8,
+        secret: *mut u8,
+    ) -> i32;
+    #[link_name = concat!(env!("STR0M_CRYPTOKIT_PREFIX"), "hybrid_kx_encapsulate")]
+    fn str0m_cryptokit_hybrid_kx_encapsulate(
+        peer: *const u8,
+        public_key: *mut u8,
+        secret: *mut u8,
+    ) -> i32;
+    #[link_name = concat!(env!("STR0M_CRYPTOKIT_PREFIX"), "hybrid_kx_free")]
+    fn str0m_cryptokit_hybrid_kx_free(context: *mut c_void);
 }
 
 fn digest<const N: usize>(data: &[u8]) -> [u8; N] {
@@ -294,6 +312,80 @@ impl Drop for AesGcm {
     fn drop(&mut self) {
         // SAFETY: This handle owns the retained context and releases it exactly once.
         unsafe { str0m_cryptokit_aes_gcm_key_free(self.0.as_ptr()) };
+    }
+}
+
+pub(crate) const HYBRID_CLIENT_SHARE_LEN: usize = 1216;
+pub(crate) const HYBRID_SERVER_SHARE_LEN: usize = 1120;
+pub(crate) const HYBRID_SECRET_LEN: usize = 64;
+
+pub(crate) struct HybridKeyExchange(NonNull<c_void>);
+
+// SAFETY: CryptoKit keys have no thread affinity. Completion consumes this
+// handle, and no borrowed operation exposes concurrent access to the context.
+unsafe impl Send for HybridKeyExchange {}
+unsafe impl Sync for HybridKeyExchange {}
+
+impl HybridKeyExchange {
+    pub(crate) fn is_available() -> bool {
+        // SAFETY: The bridge checks OS availability without creating or accessing keys.
+        unsafe { str0m_cryptokit_hybrid_kx_available() == 1 }
+    }
+
+    pub(crate) fn new(public_key: &mut [u8; HYBRID_CLIENT_SHARE_LEN]) -> Result<Self, Error> {
+        // SAFETY: Swift writes exactly one 1216-byte client share and returns an owned context.
+        let context = unsafe { str0m_cryptokit_hybrid_kx_new(public_key.as_mut_ptr()) };
+        NonNull::new(context)
+            .map(Self)
+            .ok_or(Error::OperationFailed)
+    }
+
+    pub(crate) fn complete(
+        self,
+        peer: &[u8],
+        secret: &mut [u8; HYBRID_SECRET_LEN],
+    ) -> Result<(), Error> {
+        if peer.len() != HYBRID_SERVER_SHARE_LEN {
+            return Err(Error::InvalidKeyLength);
+        }
+        // SAFETY: The context is live; Swift reads a 1120-byte share and writes 64 secret bytes.
+        let status = unsafe {
+            str0m_cryptokit_hybrid_kx_complete(self.0.as_ptr(), peer.as_ptr(), secret.as_mut_ptr())
+        };
+        if status != 0 {
+            return Err(Error::OperationFailed);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn encapsulate(
+        peer: &[u8],
+        public_key: &mut [u8; HYBRID_SERVER_SHARE_LEN],
+        secret: &mut [u8; HYBRID_SECRET_LEN],
+    ) -> Result<(), Error> {
+        if peer.len() != HYBRID_CLIENT_SHARE_LEN {
+            return Err(Error::InvalidKeyLength);
+        }
+        // SAFETY: Swift reads a 1216-byte client share and writes a 1120-byte server
+        // share and 64-byte secret. All three buffers are disjoint and live for the call.
+        let status = unsafe {
+            str0m_cryptokit_hybrid_kx_encapsulate(
+                peer.as_ptr(),
+                public_key.as_mut_ptr(),
+                secret.as_mut_ptr(),
+            )
+        };
+        if status != 0 {
+            return Err(Error::OperationFailed);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HybridKeyExchange {
+    fn drop(&mut self) {
+        // SAFETY: This handle owns the retained context and releases it exactly once.
+        unsafe { str0m_cryptokit_hybrid_kx_free(self.0.as_ptr()) };
     }
 }
 

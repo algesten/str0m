@@ -196,3 +196,124 @@ public func aesGcm(
         return 1
     }
 }
+
+@_cdecl("str0m_cryptokit_hybrid_kx_available")
+public func hybridKxAvailable() -> Int32 {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, iOS 26.0, *) {
+        return 1
+    }
+    #endif
+    return 0
+}
+
+#if compiler(>=6.2)
+@available(macOS 26.0, iOS 26.0, *)
+private final class HybridKeyExchange {
+    let kem: MLKEM768.PrivateKey
+    let x25519: Curve25519.KeyAgreement.PrivateKey
+
+    init() throws {
+        kem = try MLKEM768.PrivateKey()
+        x25519 = Curve25519.KeyAgreement.PrivateKey()
+    }
+
+    var publicKey: Data {
+        kem.publicKey.rawRepresentation + x25519.publicKey.rawRepresentation
+    }
+
+    func complete(_ peer: UnsafeRawPointer, _ output: UnsafeMutableRawPointer) throws {
+        let kemSecret = try kem.decapsulate(Data(bytes: peer, count: 1088))
+        let x25519Key = try Curve25519.KeyAgreement.PublicKey(
+            rawRepresentation: UnsafeRawBufferPointer(start: peer.advanced(by: 1088), count: 32)
+        )
+        let x25519Secret = try x25519.sharedSecretFromKeyAgreement(with: x25519Key)
+        Self.copySecret(kemSecret, x25519Secret, output)
+    }
+
+    private static func copySecret(
+        _ kem: SymmetricKey, _ x25519: SharedSecret, _ output: UnsafeMutableRawPointer
+    ) {
+        // RFC 10024 concatenates the raw secrets, unlike CryptoKit's X-Wing KEM.
+        kem.withUnsafeBytes { output.copyMemory(from: $0.baseAddress!, byteCount: 32) }
+        x25519.withUnsafeBytes {
+            output.advanced(by: 32).copyMemory(from: $0.baseAddress!, byteCount: 32)
+        }
+    }
+
+    static func encapsulate(
+        _ peer: UnsafeRawPointer, _ publicKey: UnsafeMutablePointer<UInt8>,
+        _ secret: UnsafeMutableRawPointer
+    ) throws {
+        let kem = try MLKEM768.PublicKey(rawRepresentation: Data(bytes: peer, count: 1184))
+        let x25519Key = try Curve25519.KeyAgreement.PublicKey(
+            rawRepresentation: UnsafeRawBufferPointer(start: peer.advanced(by: 1184), count: 32)
+        )
+        let x25519 = Curve25519.KeyAgreement.PrivateKey()
+        let x25519Secret = try x25519.sharedSecretFromKeyAgreement(with: x25519Key)
+        let result = try kem.encapsulate()
+        let share = result.encapsulated + x25519.publicKey.rawRepresentation
+        share.copyBytes(to: publicKey, count: 1120)
+        copySecret(result.sharedSecret, x25519Secret, secret)
+    }
+}
+#endif
+
+// Rust checks the fixed share/secret sizes before calling these entry points.
+// New CryptoKit types stay behind both compiler and runtime availability checks.
+@_cdecl("str0m_cryptokit_hybrid_kx_new")
+public func hybridKxNew(_ publicKey: UnsafeMutablePointer<UInt8>) -> UnsafeMutableRawPointer? {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, iOS 26.0, *) {
+        do {
+            let context = try HybridKeyExchange()
+            context.publicKey.copyBytes(to: publicKey, count: 1216)
+            return Unmanaged.passRetained(context).toOpaque()
+        } catch {
+            return nil
+        }
+    }
+    #endif
+    return nil
+}
+
+@_cdecl("str0m_cryptokit_hybrid_kx_complete")
+public func hybridKxComplete(
+    _ context: UnsafeMutableRawPointer, _ peer: UnsafeRawPointer, _ secret: UnsafeMutableRawPointer
+) -> Int32 {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, iOS 26.0, *) {
+        do {
+            let key = Unmanaged<HybridKeyExchange>.fromOpaque(context).takeUnretainedValue()
+            try key.complete(peer, secret)
+            return 0
+        } catch {
+            return 1
+        }
+    }
+    #endif
+    return 1
+}
+
+@_cdecl("str0m_cryptokit_hybrid_kx_encapsulate")
+public func hybridKxEncapsulate(
+    _ peer: UnsafeRawPointer, _ publicKey: UnsafeMutablePointer<UInt8>,
+    _ secret: UnsafeMutableRawPointer
+) -> Int32 {
+    #if compiler(>=6.2)
+    if #available(macOS 26.0, iOS 26.0, *) {
+        do {
+            try HybridKeyExchange.encapsulate(peer, publicKey, secret)
+            return 0
+        } catch {
+            return 1
+        }
+    }
+    #endif
+    return 1
+}
+
+@_cdecl("str0m_cryptokit_hybrid_kx_free")
+public func hybridKxFree(_ context: UnsafeMutableRawPointer) {
+    Unmanaged<AnyObject>.fromOpaque(context).release()
+}

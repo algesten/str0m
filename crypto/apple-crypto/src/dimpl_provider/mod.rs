@@ -18,7 +18,7 @@ pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: cipher_suite::ALL_CIPHER_SUITES,
         dtls13_cipher_suites: cipher_suite::ALL_DTLS13_CIPHER_SUITES,
-        kx_groups: kx_group::ALL_KX_GROUPS,
+        kx_groups: kx_group::kx_groups(),
         signature_verification: &sign::SIGNATURE_VERIFIER,
         key_provider: &sign::KEY_PROVIDER,
         secure_random: &SECURE_RANDOM,

@@ -306,14 +306,77 @@ impl SupportedKxGroup for P384 {
     }
 }
 
-#[cfg(not(feature = "fips140"))]
-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+pub(super) fn kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    // Cache successful key-generation probes, not keys or transient failures.
+    fn available(cached: &AtomicBool, probe: impl FnOnce() -> bool) -> bool {
+        if cached.load(Relaxed) {
+            return true;
+        }
+        let supported = probe();
+        if supported {
+            cached.store(true, Relaxed);
+        }
+        supported
+    }
+
+    static X25519: AtomicBool = AtomicBool::new(false);
+    static MLKEM768: AtomicBool = AtomicBool::new(false);
+    let x25519 = available(&X25519, || {
+        super::x25519::KX_GROUP_X25519
+            .start_exchange(Buf::new())
+            .is_ok()
+    });
+    let mlkem = x25519 && available(&MLKEM768, super::x25519_mlkem768::mlkem_available);
+    groups_for_capabilities(x25519, mlkem)
+}
+
+fn groups_for_capabilities(x25519: bool, mlkem: bool) -> &'static [&'static dyn SupportedKxGroup] {
+    if !x25519 {
+        static EC_GROUPS: &[&dyn SupportedKxGroup] = &[&KX_GROUP_P384, &KX_GROUP_P256];
+        return EC_GROUPS;
+    }
+    if !mlkem {
+        return &ALL_KX_GROUPS[1..];
+    }
+    ALL_KX_GROUPS
+}
+
+static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    &super::x25519_mlkem768::KX_GROUP_X25519_MLKEM768,
+    #[cfg(not(feature = "fips140"))]
     &super::x25519::KX_GROUP_X25519,
-    &KX_GROUP_P256,
     &KX_GROUP_P384,
+    &KX_GROUP_P256,
 ];
-#[cfg(feature = "fips140")]
-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[&KX_GROUP_P256, &KX_GROUP_P384];
 
 static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn missing_primitives_leave_only_usable_groups() {
+        let names = |x25519, mlkem| {
+            groups_for_capabilities(x25519, mlkem)
+                .iter()
+                .map(|group| group.name())
+                .collect::<Vec<_>>()
+        };
+        let ec = [NamedGroup::Secp384r1, NamedGroup::Secp256r1];
+        assert_eq!(names(false, true), ec);
+        assert_eq!(names(false, false), ec);
+
+        let mut classical = ec.to_vec();
+        if !cfg!(feature = "fips140") {
+            classical.insert(0, NamedGroup::X25519);
+        }
+        assert_eq!(names(true, false), classical);
+        classical.insert(0, NamedGroup::X25519MLKEM768);
+        assert_eq!(names(true, true), classical);
+    }
+}

@@ -147,14 +147,48 @@ impl SupportedKxGroup for P384 {
 static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
 
-#[cfg(not(feature = "fips140"))]
-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
-    &KX_GROUP_P256,
-    &KX_GROUP_P384,
+static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    #[cfg(ossl300)]
+    &super::x25519_mlkem768::KX_GROUP_X25519_MLKEM768,
+    #[cfg(not(feature = "fips140"))]
     &super::x25519::KX_GROUP_X25519,
+    &KX_GROUP_P384,
+    &KX_GROUP_P256,
 ];
-#[cfg(feature = "fips140")]
-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[&KX_GROUP_P256, &KX_GROUP_P384];
+
+#[cfg(ossl300)]
+pub(super) fn key_type_available(name: &std::ffi::CStr) -> bool {
+    openssl::init();
+    // Null context and property query use the same provider settings as the exchange.
+    let ctx = unsafe {
+        openssl_sys::EVP_PKEY_CTX_new_from_name(
+            std::ptr::null_mut(),
+            name.as_ptr(),
+            std::ptr::null(),
+        )
+    };
+    if ctx.is_null() {
+        let error = openssl::error::ErrorStack::get();
+        tracing::debug!(?name, %error, "OpenSSL key type unavailable");
+        return false;
+    }
+    unsafe { openssl_sys::EVP_PKEY_CTX_free(ctx) };
+    true
+}
+
+pub(super) fn kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
+    #[cfg(ossl300)]
+    {
+        if !key_type_available(c"X25519") {
+            static EC_GROUPS: &[&dyn SupportedKxGroup] = &[&KX_GROUP_P384, &KX_GROUP_P256];
+            return EC_GROUPS;
+        }
+        if !super::x25519_mlkem768::is_available() {
+            return &ALL_KX_GROUPS[1..];
+        }
+    }
+    ALL_KX_GROUPS
+}
 
 #[cfg(test)]
 mod tests {
@@ -248,10 +282,10 @@ mod tests {
         assert!(Box::new(alice).complete(&bob_pub, &mut out).is_err());
     }
 
-    /// Verify all groups in ALL_KX_GROUPS are distinct.
+    /// Verify all advertised groups are distinct.
     #[test]
     fn all_kx_groups_unique() {
-        let names: Vec<_> = ALL_KX_GROUPS.iter().map(|g| g.name()).collect();
+        let names: Vec<_> = kx_groups().iter().map(|g| g.name()).collect();
         for (i, a) in names.iter().enumerate() {
             for b in &names[i + 1..] {
                 assert_ne!(a, b, "duplicate key exchange group");
@@ -259,31 +293,57 @@ mod tests {
         }
     }
 
-    /// ALL_KX_GROUPS contains the expected groups.
+    /// Advertised groups reflect both provider capabilities and feature policy.
     #[test]
     fn all_kx_groups_contains_expected() {
-        let names: Vec<_> = ALL_KX_GROUPS.iter().map(|g| g.name()).collect();
+        let names: Vec<_> = kx_groups().iter().map(|g| g.name()).collect();
         assert!(names.contains(&NamedGroup::Secp256r1));
         assert!(names.contains(&NamedGroup::Secp384r1));
         #[cfg(not(feature = "fips140"))]
-        assert!(names.contains(&NamedGroup::X25519));
+        assert_eq!(
+            names.contains(&NamedGroup::X25519),
+            PKey::generate_x25519().is_ok()
+        );
+        #[cfg(feature = "fips140")]
+        assert!(!names.contains(&NamedGroup::X25519));
+        #[cfg(ossl300)]
+        {
+            let hybrid = &super::super::x25519_mlkem768::KX_GROUP_X25519_MLKEM768;
+            if key_type_available(c"X25519") && key_type_available(c"ML-KEM-768") {
+                let client = hybrid.start_exchange(Buf::new()).unwrap();
+                let mut server_share = Buf::new();
+                let mut server_secret = Buf::new();
+                hybrid
+                    .complete_exchange(client.pub_key(), &mut server_share, &mut server_secret)
+                    .unwrap();
+                client.complete(&server_share, &mut Buf::new()).unwrap();
+                assert_eq!(names[0], NamedGroup::X25519MLKEM768);
+            } else {
+                assert!(!names.contains(&NamedGroup::X25519MLKEM768));
+            }
+        }
+        #[cfg(not(ossl300))]
+        assert!(!names.contains(&NamedGroup::X25519MLKEM768));
     }
 
     /// SupportedKxGroup trait produces working exchanges for all groups.
     #[test]
     fn all_kx_groups_produce_working_exchanges() {
-        for group in ALL_KX_GROUPS {
+        for group in kx_groups() {
             let alice = group.start_exchange(Buf::new()).unwrap();
-            let bob = group.start_exchange(Buf::new()).unwrap();
-
-            let bob_pub = bob.pub_key().to_vec();
-            let alice_pub = alice.pub_key().to_vec();
-
+            let mut bob_pub = Buf::new();
+            let mut bob_secret = Buf::new();
+            if group.name() == NamedGroup::X25519MLKEM768 {
+                group
+                    .complete_exchange(alice.pub_key(), &mut bob_pub, &mut bob_secret)
+                    .unwrap();
+            } else {
+                let bob = group.start_exchange(Buf::new()).unwrap();
+                bob_pub.extend_from_slice(bob.pub_key());
+                bob.complete(alice.pub_key(), &mut bob_secret).unwrap();
+            }
             let mut alice_secret = Buf::new();
             alice.complete(&bob_pub, &mut alice_secret).unwrap();
-
-            let mut bob_secret = Buf::new();
-            bob.complete(&alice_pub, &mut bob_secret).unwrap();
 
             assert_eq!(
                 alice_secret.as_ref(),

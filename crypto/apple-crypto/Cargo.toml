@@ -28,6 +28,7 @@ x509-cert.workspace = true
 
 # Constant-time comparison for crypto
 subtle.workspace = true
+zeroize.workspace = true
 
 [build-dependencies]
 sha2.workspace = true

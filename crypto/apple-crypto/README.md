@@ -15,6 +15,13 @@ Hashes, HMAC and AES-GCM call CryptoKit directly through the bridge.
 CommonCrypto supplies AES-ECB for SRTP key derivation and DTLS record number
 protection; key and certificate operations use Security.framework.
 
+On macOS 26+ and iOS 26+, builds using Swift 6.2+ prefer X25519MLKEM768 hybrid
+post-quantum key exchange for DTLS 1.3, using CryptoKit's ML-KEM-768 and X25519
+primitives with the TLS wire format (not X-Wing). Swift availability checks
+exclude the hybrid group on older OS versions; older Swift toolchains compile
+only the classical implementation. Minimum deployment targets are unchanged.
+Classical fallback prefers P384 over P256.
+
 The bridge borrows input buffers directly, including fragmented HMAC messages
 and SRTP associated data. AES-GCM ciphers retain their CryptoKit key between
 packets. DTLS writes results back into its existing buffers after successful

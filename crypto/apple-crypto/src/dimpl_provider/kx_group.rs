@@ -1,4 +1,4 @@
-//! Key exchange group implementations for Apple platforms using Security framework.
+//! Key exchange groups for Apple platforms using Security.framework and CryptoKit.
 
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::data::CFData;
@@ -10,6 +10,8 @@ use dimpl::{CryptoError, CryptoOperation};
 use security_framework::key::{GenerateKeyOptions, KeyType, SecKey};
 
 use dimpl::crypto::{ActiveKeyExchange, NamedGroup, SupportedKxGroup};
+
+use crate::cryptokit::{self, HybridKeyExchange};
 
 // Security framework key exchange algorithm
 #[link(name = "Security", kind = "framework")]
@@ -215,9 +217,168 @@ impl SupportedKxGroup for P384 {
     }
 }
 
-/// Static instances of supported key exchange groups.
+#[derive(Debug)]
+struct X25519MlKem768;
+
+impl SupportedKxGroup for X25519MlKem768 {
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+
+    fn start_exchange(&self, mut buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
+        if !HybridKeyExchange::is_available() {
+            return Err(CryptoError::UnsupportedKeyExchangeGroup(self.name()));
+        }
+        let mut public_key = [0; cryptokit::HYBRID_CLIENT_SHARE_LEN];
+        let key = HybridKeyExchange::new(&mut public_key)
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateEphemeralKey))?;
+        buf.clear();
+        buf.extend_from_slice(&public_key);
+        Ok(Box::new(ActiveHybridKeyExchange {
+            key,
+            public_key: buf,
+        }))
+    }
+
+    fn complete_exchange(
+        &self,
+        peer_pub: &[u8],
+        public_key: &mut Buf,
+        shared_secret: &mut Buf,
+    ) -> Result<(), CryptoError> {
+        if !HybridKeyExchange::is_available() {
+            return Err(CryptoError::UnsupportedKeyExchangeGroup(self.name()));
+        }
+        let mut share = [0; cryptokit::HYBRID_SERVER_SHARE_LEN];
+        let mut secret = zeroize::Zeroizing::new([0; cryptokit::HYBRID_SECRET_LEN]);
+        HybridKeyExchange::encapsulate(peer_pub, &mut share, &mut secret)
+            .map_err(|_| CryptoError::InvalidPublicKey(self.name()))?;
+        public_key.clear();
+        public_key.extend_from_slice(&share);
+        shared_secret.clear();
+        shared_secret.extend_from_slice(secret.as_ref());
+        Ok(())
+    }
+}
+
+struct ActiveHybridKeyExchange {
+    key: HybridKeyExchange,
+    public_key: Buf,
+}
+
+impl ActiveKeyExchange for ActiveHybridKeyExchange {
+    fn pub_key(&self) -> &[u8] {
+        &self.public_key
+    }
+
+    fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError> {
+        let mut secret = zeroize::Zeroizing::new([0; cryptokit::HYBRID_SECRET_LEN]);
+        self.key
+            .complete(peer_pub, &mut secret)
+            .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;
+        out.clear();
+        out.extend_from_slice(secret.as_ref());
+        Ok(())
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+}
+
+impl std::fmt::Debug for ActiveHybridKeyExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveHybridKeyExchange")
+            .field("public_key_len", &self.public_key.len())
+            .finish_non_exhaustive()
+    }
+}
+
+static KX_GROUP_X25519_MLKEM768: X25519MlKem768 = X25519MlKem768;
 static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
 
-/// All supported key exchange groups.
-pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[&KX_GROUP_P256, &KX_GROUP_P384];
+pub(super) fn kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
+    if !HybridKeyExchange::is_available() {
+        return CLASSICAL_KX_GROUPS;
+    }
+    ALL_KX_GROUPS
+}
+
+static CLASSICAL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[&KX_GROUP_P384, &KX_GROUP_P256];
+static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] =
+    &[&KX_GROUP_X25519_MLKEM768, &KX_GROUP_P384, &KX_GROUP_P256];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advertised_groups_complete_exchanges() {
+        for group in super::super::default_provider().kx_groups {
+            let client = group.start_exchange(Buf::new()).unwrap();
+            let mut server_share = Buf::new();
+            let mut server_secret = Buf::new();
+            if group.name() == NamedGroup::X25519MLKEM768 {
+                group
+                    .complete_exchange(client.pub_key(), &mut server_share, &mut server_secret)
+                    .unwrap();
+            } else {
+                let server = group.start_exchange(Buf::new()).unwrap();
+                server_share.extend_from_slice(server.pub_key());
+                server
+                    .complete(client.pub_key(), &mut server_secret)
+                    .unwrap();
+            }
+            let mut client_secret = Buf::new();
+            client.complete(&server_share, &mut client_secret).unwrap();
+            assert!(!client_secret.is_empty());
+            assert_eq!(client_secret.as_ref(), server_secret.as_ref());
+        }
+    }
+
+    #[test]
+    fn malformed_hybrid_shares_preserve_outputs() {
+        if !HybridKeyExchange::is_available() {
+            return;
+        }
+        for len in [
+            0,
+            cryptokit::HYBRID_CLIENT_SHARE_LEN - 1,
+            cryptokit::HYBRID_CLIENT_SHARE_LEN,
+            cryptokit::HYBRID_CLIENT_SHARE_LEN + 1,
+        ] {
+            let mut public = Buf::new();
+            public.extend_from_slice(b"public");
+            let mut secret = Buf::new();
+            secret.extend_from_slice(b"secret");
+            assert!(
+                KX_GROUP_X25519_MLKEM768
+                    .complete_exchange(&vec![0; len], &mut public, &mut secret)
+                    .is_err()
+            );
+            assert_eq!(public.as_ref(), b"public");
+            assert_eq!(secret.as_ref(), b"secret");
+        }
+        for len in [
+            0,
+            cryptokit::HYBRID_SERVER_SHARE_LEN - 1,
+            cryptokit::HYBRID_SERVER_SHARE_LEN,
+            cryptokit::HYBRID_SERVER_SHARE_LEN + 1,
+        ] {
+            let client = KX_GROUP_X25519_MLKEM768.start_exchange(Buf::new()).unwrap();
+            let mut secret = Buf::new();
+            secret.extend_from_slice(b"secret");
+            assert!(client.complete(&vec![0; len], &mut secret).is_err());
+            assert_eq!(secret.as_ref(), b"secret");
+        }
+        let client = KX_GROUP_X25519_MLKEM768.start_exchange(Buf::new()).unwrap();
+        let mut share = client.pub_key().to_vec();
+        share[..1184].fill(0xff);
+        assert!(
+            KX_GROUP_X25519_MLKEM768
+                .complete_exchange(&share, &mut Buf::new(), &mut Buf::new())
+                .is_err()
+        );
+    }
+}
