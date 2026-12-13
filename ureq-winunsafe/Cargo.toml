@@ -2,7 +2,7 @@
 name = "ureq-winunsafe"
 version = "0.1.0"
 edition = "2024"
-description = "Windows TCP I/O cancellation for terminal connection shutdown"
+description = "Windows API wrappers that isolate unsafe code for ureq"
 license = "MIT"
 repository = "https://github.com/algesten/str0m"
 readme = "README.md"

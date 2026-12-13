@@ -43,19 +43,25 @@ rules is needed.
   request after the check. [`CancelIoEx(handle, NULL)`][cancel] can select
   that request too. It has no filter for synchronous operations.
 
-### What remains unresolved
+### Socket reuse after cancellation of overlapped I/O
 
-In its discussion of overlapped I/O, [Winsock][overlapped] describes
-continued use of the socket after cancellation as undefined and recommends
-closing it. The warning does not say whether canceling a synchronous
-`recv` has the same consequence.
+With only the [audited `TcpStream` methods](#standard-library-socket-operations),
+there is no overlapped request for `CancelIoEx` to cancel. Each synchronous
+call keeps its buffer borrowed until it returns, even on error. The
+[loopback tests](#windows-loopback) exercise this path.
 
-The warning alone does not establish [Rust undefined behavior][sound].
-Microsoft leaves the memory-safety consequences of socket reuse unspecified,
-even if the issuer keeps all storage alive through completion. The
-[loopback tests](#windows-loopback) exercise synchronous reads only.
-A safe wrapper cannot rely on callers excluding other I/O or promising
-to close the socket afterward.
+The [Winsock guidance on socket reuse][overlapped] concerns a specific
+sequence. For example, another library calls [`WSARecv`][wsarecv] with a
+`WSAOVERLAPPED` structure on the same handle. Windows cancels that request
+in response to [`CancelIoEx`][cancel]. A caller then reads from the socket
+again. Winsock describes that subsequent use as undefined and recommends
+closing the socket after canceling the overlapped request.
+
+The [safe signature][wrapper] permits that later read. The audit identified
+no [Rust memory-safety violation][sound]. The buffer lifetime argument
+covers the canceled operation, while Winsock gives no safety guarantee for
+the subsequent read. Concurrent `TcpStream` calls alone cannot produce this
+sequence.
 
 ## Handle identity and lifetime
 
@@ -146,7 +152,8 @@ cannot cancel an operation. [Microsoft gives no general driver guarantee][pendin
    [`CancelIoEx`][cancel] distinguishes queued completion packets for
    pending asynchronous I/O from successfully canceled synchronous I/O.
    This wrapper consumes no notification and cannot discharge the issuer's
-   obligations. [Socket reuse](#what-remains-unresolved) is a separate issue.
+   obligations. [Socket reuse](#socket-reuse-after-cancellation-of-overlapped-io)
+   is a separate issue.
 
 ### Standard library socket operations
 
@@ -339,7 +346,7 @@ do
 done
 ```
 
-[wrapper]: src/lib.rs#L41-L97
+[wrapper]: src/lib.rs#L39-L95
 [test]: tests/interruption.rs#L30-L105
 [overlapped]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
 [sound]: https://doc.rust-lang.org/reference/behavior-considered-undefined.html

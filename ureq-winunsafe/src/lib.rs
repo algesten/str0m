@@ -22,15 +22,13 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 ///
 /// # Windows overlapped I/O
 ///
-/// Concurrent reads and writes through [`TcpStream`] use synchronous
-/// Winsock calls in the Rust versions examined in `SAFETY.md`. A socket
-/// can support overlapped I/O without any such operation in progress.
+/// The [`TcpStream`] reads and writes examined in `SAFETY.md` use synchronous
+/// Winsock calls, even across threads. They submit no overlapped requests.
 ///
-/// Another library could submit an [overlapped operation][Winsock] on the
-/// same handle. This function cannot reliably detect or exclude that work.
-/// If Windows cancels such an operation, Winsock describes continued use
-/// of the socket as undefined and recommends closing it. The implications
-/// for Rust memory safety in that case remain unresolved.
+/// If other code explicitly submits an overlapped request on the same
+/// handle, this function can cancel it too. After Windows cancels such a
+/// request, [Winsock] recommends closing the socket and describes further
+/// use of that socket as undefined.
 ///
 /// # Errors
 ///
@@ -42,8 +40,8 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     let socket = s.as_socket();
     let handle: HANDLE = ptr::without_provenance_mut(socket.as_raw_socket() as usize);
 
-    // UNSAFE: The local FFI obligations and the limit of the argument are
-    // detailed in SAFETY.md, with sources for each step.
+    // UNSAFE: We pass a live socket handle and a null operation selector.
+    // SAFETY.md documents the contracts and sources for each step.
     //
     // 1. Lifetime. TcpStream's AsSocket gives us a live, borrowed SOCKET
     //    [1]. The input borrow keeps the stream live through the call.
@@ -66,13 +64,13 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     //    Issuers of overlapped I/O must likewise keep their storage alive
     //    until actual completion, even if cancellation succeeds [5, 7].
     //
-    // 5. Scope. Concurrent std reads remain synchronous [6]. Setting
+    // 5. Socket reuse. Concurrent std reads remain synchronous [6].
     //    WSA_FLAG_OVERLAPPED enables overlapped I/O without issuing it [7].
-    //    A library can issue it through the same borrowed socket [8].
-    //    Checking for pending work would race with new submissions, and
-    //    NULL selects both kinds of I/O [5]. The borrow allows reuse after
-    //    cancellation. Winsock's warning about reuse after canceling an
-    //    overlapped operation [7] leaves the memory-safety question open.
+    //    Another library can submit an overlapped request on the same
+    //    borrowed handle [8]. NULL can select that request too [5].
+    //    If Windows cancels it, Winsock recommends closing the socket and
+    //    leaves further use undefined [7]. The borrow still permits reuse.
+    //    SAFETY.md covers this case separately from buffer lifetime.
     //
     // [1] https://doc.rust-lang.org/std/os/windows/io/struct.BorrowedSocket.html
     // [2] https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-shutdown
