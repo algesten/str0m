@@ -1,12 +1,13 @@
 # Safety audit of `cancel_io_ex(&TcpStream)`
 
-**Scope of the safety argument.** The [single unsafe call][wrapper]
-is defensible for the [synchronous shutdown test][test] on a conforming
-Windows stack. One issue blocks a general safe API. [Winsock][overlapped]
+**Scope of the safety argument.** The [safe signature][wrapper] accepts any live
+`&TcpStream`. Its [soundness][sound] must hold with any ownership pattern,
+with concurrent or future I/O, and with or without prior shutdown. The borrow
+establishes handle lifetime. The following platform question remains open.
+[Winsock][overlapped]
 calls continued use of a socket with canceled outstanding operations
 undefined in its discussion of overlapped I/O. It recommends closing the
-socket. [Rust soundness][sound] must hold for every safe client, including
-one that never calls `shutdown`.
+socket.
 
 A client can share a `TcpStream`, borrow its [socket][as] for another
 library, and continue reading through the original stream. Nothing in
@@ -92,28 +93,20 @@ cannot cancel an operation. [Microsoft gives no general driver guarantee][pendin
 
 ## What happens to outstanding I/O
 
-1. **Disable future traffic.** The [test caller][interrupt] invokes
-   `shutdown(Both)` first and propagates its failure. Rust [maps it to
-   `SD_BOTH`][sd]. [Win32 shutdown][shutdown] disables subsequent sends and
-   receives, leaves the handle open and can reset TCP if unread data arrives.
-   [Rust's public docs][rust-shutdown] also describe immediate return of
-   pending I/O. Microsoft's text about subsequent calls gives no such timing
-   guarantee for an already blocked [`recv`][recv]. The control below tests
-   this discrepancy.
-2. **Request cancellation.** [`CancelIoEx(handle, NULL)`][cancel] can affect
+1. **Request cancellation.** [`CancelIoEx(handle, NULL)`][cancel] can affect
    all outstanding requests on the handle from any thread in this process,
    including writes. It cannot single out a reader. [Driver support, request
    state and per-thread processing][pending] matter. A request may finish
    before cancellation, new work may escape it, and repeated or concurrent
    attempts may find nothing. The function provides no barrier against
    further I/O, deadline, or guarantee that a blocked thread wakes.
-3. **Observe completion.** [The operation][cancel] can finish normally, be
+2. **Observe completion.** [The operation][cancel] can finish normally, be
    aborted, or fail otherwise. Neither a successful request nor an empty
    search permits storage reuse. The wrapper passes no pointer to Rust data,
    creates no operation, and frees no operation storage. The [test][test]
    waits for the reader's own result and joins it. Its timeout limits the
    observation. The syscall and subsequent cleanup can take longer.
-4. **Preserve outstanding storage.** An independent issuer of overlapped I/O
+3. **Preserve outstanding storage.** An independent issuer of overlapped I/O
    must retain each buffer, `OVERLAPPED` and notification state through
    [actual completion][fileio], including after [close][close]. Use the
    operation's chosen notification mechanism. [`WSAGetOverlappedResult`][result]
@@ -177,9 +170,16 @@ code and interpreted Rust answer different questions.
 
 ### Windows loopback
 
-The [test harness][test] models ureq's ownership pattern. The reader holds
+The [test harness][test] exercises one shutdown sequence. The reader holds
 an [`Arc<TcpStream>`][arc], and the shutdown thread [upgrades a weak
 reference][weak] before passing `&TcpStream` to the wrapper.
+
+In these tests the [shutdown thread][interrupt] calls `shutdown(Both)` before
+requesting cancellation. Rust [maps it to SD_BOTH][sd]. [Win32 shutdown][shutdown]
+disables subsequent sends and receives and leaves the handle open. The
+[Rust documentation][rust-shutdown] also describes immediate return of pending
+I/O. The plain-shutdown control measures what happens to an already blocked
+[`recv`][recv]. This ordering is a property of the test.
 
 [Run 48979253366][run] used PR [head 0323fb10][cihead], checked out as
 GitHub test merge `62f99520`. On `windows-2022` and `windows-2025`, rustc

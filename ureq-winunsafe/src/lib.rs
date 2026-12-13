@@ -12,9 +12,8 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 /// Ask Windows to cancel pending I/O on this handle, including writes and
 /// operations issued by other threads in this process.
 ///
-/// Use this during terminal shutdown of a synchronous TCP stream.
-/// The caller uses [`TcpStream::shutdown`] first to disable further I/O.
-/// This function neither shuts down nor closes the socket.
+/// This function leaves the socket open. Calls to [`TcpStream::shutdown`]
+/// are separate operations.
 ///
 /// Returns `Ok(())` if Windows accepted the request or found no matching I/O.
 /// Operations can complete normally, be canceled or fail for another reason.
@@ -45,7 +44,7 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     // 1. Lifetime. TcpStream's AsSocket gives us a live, borrowed SOCKET
     //    [1]. The input borrow keeps the stream live through the call.
     //    We neither cache nor close the handle.
-    //    Shutdown disables I/O without ending the socket's lifetime [2].
+    //    This lifetime comes from the borrow, regardless of shutdown state [1, 2].
     //
     // 2. Representation. RawSocket and UINT_PTR have pointer width on
     //    Windows. The system ABI takes a HANDLE [3], an opaque identifier
@@ -58,8 +57,8 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     //    outstanding operation on this handle in the process. It leaves
     //    ownership intact and does not synchronize with completion [5].
     //
-    // 4. Storage. The synchronous reader keeps its buffer until recv
-    //    returns [6]. Cancellation grants no permission to reuse it.
+    // 4. Storage. This wrapper passes no operation buffers. For synchronous
+    //    recv, the buffer remains borrowed until the call returns [6].
     //    Issuers of overlapped I/O must likewise keep their storage alive
     //    until actual completion, even if cancellation succeeds [5, 7].
     //

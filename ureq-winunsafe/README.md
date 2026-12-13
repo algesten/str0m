@@ -1,10 +1,11 @@
 # ureq-winunsafe
 
-A Windows-only Rust library exposing one function,
-`cancel_io_ex(&TcpStream) -> std::io::Result<()>`,
-for interrupting pending socket I/O during terminal connection shutdown.
+A Windows-only wrapper for requesting cancellation of outstanding I/O on a TCP
+socket. Its only function is `cancel_io_ex(&TcpStream) -> std::io::Result<()>`.
+It borrows the socket for the call. Other references may exist and may issue I/O
+concurrently.
 
-Pass a reference to the TCP stream whose pending I/O should be cancelled.
+One use is to wake a blocked reader when shutting down a connection:
 
 ```no_run
 use std::io;
@@ -17,8 +18,8 @@ fn stop_connection(socket: &TcpStream) -> io::Result<()> {
 ```
 
 A successful return means Windows accepted the cancellation request or found
-no pending I/O. The reader observes completion through its own read result.
+no pending I/O. Each operation reports its own completion.
 
-The safety audit covers terminal shutdown of a synchronous TCP connection.
-It records an open question about subsequent use through aliases after
-cancelling overlapped I/O. [Safety audit](SAFETY.md).
+The [safety audit](SAFETY.md) considers every caller allowed by the safe
+signature. Soundness remains unresolved for socket reuse after cancelling
+overlapped I/O.
