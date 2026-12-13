@@ -20,23 +20,31 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 /// Observe each operation's result. The request neither waits for completion
 /// nor protects against new I/O racing it.
 ///
-/// # Windows overlapped I/O
+/// # What is Overlapped IO
 ///
-/// The [`TcpStream`] reads and writes examined in `SAFETY.md` use synchronous
-/// Winsock calls, even across threads. They submit no overlapped requests.
+/// An ordinary [`TcpStream`] read is finished when `read()` returns. If a
+/// nonblocking read returns [`WouldBlock`](io::ErrorKind::WouldBlock), you
+/// have to try again. Reading on one thread while another writes to the
+/// same socket is still ordinary socket I/O.
 ///
-/// If other code explicitly submits an overlapped request on the same
-/// handle, this function can cancel it too. After Windows cancels such a
-/// request, [Winsock] recommends closing the socket and describes further
-/// use of that socket as undefined.
+/// Windows **overlapped I/O** lets a call return while the read is still
+/// pending. Windows can fill the buffer and report completion later.
+/// A library can request this by passing a `WSAOVERLAPPED` structure to
+/// [`WSARecv`]. Ordinary `TcpStream` reads and writes do not do this.
+///
+/// The promise in the name refers to these pending Windows requests on
+/// the same socket handle. This function can cancel them too. If Windows
+/// cancels an overlapped request, [Winsock] recommends closing the socket
+/// and describes further use as undefined.
 ///
 /// # Errors
 ///
 /// Returns the OS error if [CancelIoEx] fails for any other reason.
 ///
 /// [CancelIoEx]: https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
+/// [`WSARecv`]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsarecv
 /// [Winsock]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
-pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
+pub fn cancel_io_ex_i_promise_no_overlapped_io(s: &TcpStream) -> io::Result<()> {
     let socket = s.as_socket();
     let handle: HANDLE = ptr::without_provenance_mut(socket.as_raw_socket() as usize);
 

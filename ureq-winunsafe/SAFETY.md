@@ -1,9 +1,11 @@
-# Safety audit of `cancel_io_ex(&TcpStream)`
+# Safety audit of `cancel_io_ex_i_promise_no_overlapped_io(&TcpStream)`
 
-The [safe signature][wrapper] accepts any live `&TcpStream`. Its
-[soundness][sound] must hold with concurrent and future I/O, with or
-without prior shutdown. The borrow keeps the handle alive during the call.
-It gives the wrapper no exclusive control over which operations are issued.
+The [safe signature][wrapper] accepts any live `&TcpStream`. The promise
+in the name is a reminder about Windows overlapped I/O. It adds no safety
+precondition for callers. The wrapper must remain [sound][sound] with
+concurrent and future I/O, with or without prior shutdown. The borrow
+keeps the handle alive during the call. It gives the wrapper no exclusive
+control over which operations are issued.
 
 ## Concurrent calls and Windows overlapped I/O
 
@@ -272,13 +274,14 @@ do
 done
 ```
 
-Inspect `cancel_io_ex` in each file. MIR shows a borrowed socket, one
-`CancelIoEx` with a null `OVERLAPPED`, and a branch on zero leading to
-last-error retrieval. IR shows a 32-bit handle on i686 (x86 stdcall,
-`_CancelIoEx@8`) and 64 bits elsewhere, an `i32` result, Windows `errno`
-as the first call on the failure path, and comparison with 1168. The
-conversion change from `01533863` preserved this IR apart from local
-variable numbering. These checks do not execute Win32 or prove its behavior.
+Inspect `cancel_io_ex_i_promise_no_overlapped_io` in each file. MIR shows
+a borrowed socket, one `CancelIoEx` with a null `OVERLAPPED`, and a branch
+on zero leading to last-error retrieval. IR shows a 32-bit handle on i686
+(x86 stdcall, `_CancelIoEx@8`) and 64 bits elsewhere. The result is an
+`i32`. The failure path calls Windows `errno` first and compares the
+error code with 1168. The conversion change from `01533863` preserved this
+IR apart from local variable numbering. These checks do not execute Win32
+or prove its behavior.
 
 ### Miri
 
@@ -346,7 +349,7 @@ do
 done
 ```
 
-[wrapper]: src/lib.rs#L39-L95
+[wrapper]: src/lib.rs#L47-L103
 [test]: tests/interruption.rs#L30-L105
 [overlapped]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
 [sound]: https://doc.rust-lang.org/reference/behavior-considered-undefined.html
