@@ -75,7 +75,7 @@ jobs:
             !*.png
             !*.graffle
       - name: Martin's snowflake formatting rules
-        uses: algesten/snowflake@v1.1.0
+        uses: algesten/snowflake@v1.1.2
         with:
           check_diff: true
           # SDP fixture strings must remain on one JSON line.
