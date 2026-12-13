@@ -33,12 +33,10 @@ cannot by itself establish that control.
   stores nor closes it. [Rust's I/O safety rules][io] allow borrowing for
   calls that preserve the resource lifetime. [`CancelIoEx`][cancel] leaves
   the handle open. The raw integer alone would give no such lifetime proof.
-* **Concurrent use.** The input reference keeps the owner alive through the
-  call. In the [test][test], a successful [`Weak::upgrade`][weak] supplies
-  a strong [`Arc`][arc] to the same stream. A weak reference alone would
-  not suffice. The reader also holds its own strong reference through
-  `read`. Dropping another `Arc` cannot run the [socket destructor][drop]
-  during either borrow. [`closesocket`][close] forbids racing a Winsock
+* **Concurrent use.** The shared borrow keeps the stream live for the call,
+  so safe Rust cannot run its [socket destructor][drop] during that borrow.
+  Other references can still issue I/O on the same socket.
+  [`closesocket`][close] forbids racing a Winsock
   call on that descriptor and allows immediate descriptor reuse. Force-closing
   the borrowed socket during `recv` would violate both contracts.
 * **Aliases.** [`try_clone`][clone] creates another owner via
@@ -178,6 +176,10 @@ Run the following from `ureq-winunsafe/`. Native Windows behavior, generated
 code and interpreted Rust answer different questions.
 
 ### Windows loopback
+
+The [test harness][test] models ureq's ownership pattern. The reader holds
+an [`Arc<TcpStream>`][arc], and the shutdown thread [upgrades a weak
+reference][weak] before passing `&TcpStream` to the wrapper.
 
 [Run 48979253366][run] used PR [head 0323fb10][cihead], checked out as
 GitHub test merge `62f99520`. On `windows-2022` and `windows-2025`, rustc

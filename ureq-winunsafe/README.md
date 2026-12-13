@@ -4,8 +4,7 @@ A Windows-only Rust library exposing one function,
 `cancel_io_ex(&TcpStream) -> std::io::Result<()>`,
 for interrupting pending socket I/O during terminal connection shutdown.
 
-Call it from the thread initiating shutdown, using the same socket the reader
-holds. A shared `Arc<TcpStream>` can supply the borrow.
+Pass a reference to the TCP stream whose pending I/O should be cancelled.
 
 ```no_run
 use std::io;

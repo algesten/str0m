@@ -43,8 +43,8 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     // detailed in SAFETY.md, with sources for each step.
     //
     // 1. Lifetime. TcpStream's AsSocket gives us a live, borrowed SOCKET
-    //    [1]. The reference keeps its owner alive through this call even
-    //    when other Arc owners drop. We neither cache nor close the handle.
+    //    [1]. The input borrow keeps the stream live through the call.
+    //    We neither cache nor close the handle.
     //    Shutdown disables I/O without ending the socket's lifetime [2].
     //
     // 2. Representation. RawSocket and UINT_PTR have pointer width on
