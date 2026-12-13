@@ -1,29 +1,61 @@
 # Safety audit of `cancel_io_ex(&TcpStream)`
 
-**Scope of the safety argument.** The [safe signature][wrapper] accepts any live
-`&TcpStream`. Its [soundness][sound] must hold with any ownership pattern,
-with concurrent or future I/O, and with or without prior shutdown. The borrow
-establishes handle lifetime. The following platform question remains open.
-[Winsock][overlapped]
-calls continued use of a socket with canceled outstanding operations
-undefined in its discussion of overlapped I/O. It recommends closing the
-socket.
+The [safe signature][wrapper] accepts any live `&TcpStream`. Its
+[soundness][sound] must hold with concurrent and future I/O, with or
+without prior shutdown. The borrow keeps the handle alive during the call.
+It gives the wrapper no exclusive control over which operations are issued.
 
-A client can share a `TcpStream`, borrow its [socket][as] for another
-library, and continue reading through the original stream. Nothing in
-`&TcpStream` excludes another abstraction issuing overlapped I/O, this
-function canceling it, and an alias issuing another operation. The
-[Windows I/O safety rules][io] allow non-closing calls through a borrowed
-socket. They cannot answer the Winsock question about what happens next.
+## Concurrent calls and Windows overlapped I/O
 
-The warning does not specify whether the consequences extend to memory
-safety. The documentation establishes neither Rust undefined behavior nor
-a guarantee that only network behavior is affected. Even if every operation
-keeps its storage alive, that separate reuse question remains. Before
-release, obtain a sufficient platform guarantee or design an interface that
-enforces control over the socket and its I/O lifecycle. An earlier
-`shutdown` or ownership of one of several [shared descriptors][shared]
-cannot by itself establish that control.
+Two threads can each read into a separate buffer through the same
+[`TcpStream`][stream]. The stream is `Sync`, and Rust implements
+[`Read` and `Write` for `&TcpStream`][read]. Both calls can be in progress
+at once. Each still uses the same synchronous Winsock interface it would
+use on a single thread.
+
+Windows [overlapped I/O][overlapped] is a way to submit an individual
+operation. For example, a single thread can pass a `WSAOVERLAPPED` structure
+to [`WSARecv`][wsarecv] and receive notification of completion later.
+The [standard library calls examined below](#standard-library-socket-operations)
+never submit such a request, even when they run concurrently.
+
+Rust [creates sockets][create] with `WSA_FLAG_OVERLAPPED`. This enables
+overlapped I/O without submitting any. [`set_nonblocking`][nonblocking]
+changes the blocking mode [independently][overlapped]. [`SO_OPENTYPE`][options]
+affects subsequent sockets only. Neither clears the flag on an existing
+socket. Omitting it when calling [`WSASocketW`][wsasocket] would also
+disable receive and send [timeouts][options].
+
+### Can the wrapper detect another library's overlapped I/O?
+
+Another library can [borrow the same socket][as] and wrap an overlapped
+Winsock call in a safe API. Rust's [I/O safety rules][io] permit borrowed
+access that preserves the socket's lifetime. The caller can still use the
+original stream. No socket duplication or violation of Rust's borrowing
+rules is needed.
+
+* [`WSAGetOverlappedResult`][result] requires the original operation's
+  `WSAOVERLAPPED` pointer. The wrapper receives only a stream.
+* [`GetThreadIOPendingFlag`][thread-io] reports whether a particular thread
+  has pending I/O of any kind. It cannot identify overlapped requests on
+  this socket across all threads.
+* Even an accurate snapshot would go stale if another thread submitted a
+  request after the check. [`CancelIoEx(handle, NULL)`][cancel] can select
+  that request too. It has no filter for synchronous operations.
+
+### What remains unresolved
+
+In its discussion of overlapped I/O, [Winsock][overlapped] describes
+continued use of the socket after cancellation as undefined and recommends
+closing it. The warning does not say whether canceling a synchronous
+`recv` has the same consequence.
+
+The warning alone does not establish [Rust undefined behavior][sound].
+Microsoft leaves the memory-safety consequences of socket reuse unspecified,
+even if the issuer keeps all storage alive through completion. The
+[loopback tests](#windows-loopback) exercise synchronous reads only.
+A safe wrapper cannot rely on callers excluding other I/O or promising
+to close the socket afterward.
 
 ## Handle identity and lifetime
 
@@ -114,19 +146,17 @@ cannot cancel an operation. [Microsoft gives no general driver guarantee][pendin
    [`CancelIoEx`][cancel] distinguishes queued completion packets for
    pending asynchronous I/O from successfully canceled synchronous I/O.
    This wrapper consumes no notification and cannot discharge the issuer's
-   obligations. That still leaves the [continued-use warning][overlapped].
+   obligations. [Socket reuse](#what-remains-unresolved) is a separate issue.
 
-### Why the test's read is synchronous
+### Standard library socket operations
 
 These are implementation observations for Rust 1.100.0. The [Windows socket
 source for the CI compiler][ci-std] matched the [local compiler's source][std]
-byte for byte. [Socket creation][create] requests `WSA_FLAG_OVERLAPPED`.
-[Winsock][overlapped] distinguishes that capability from blocking mode and
-from actually posting overlapped I/O.
+byte for byte.
 
 * [`Read` and `Write` on `&TcpStream`][read] delegate to the
-  [socket implementation][delegate]. Ordinary reads call [`recv`][std],
-  ordinary writes [`send`][send]. The synchronous caller retains its slice
+  [socket implementation][delegate]. Ordinary reads call [`recv`][std]
+  and ordinary writes call [`send`][send]. The caller retains its slice
   until the call returns. This trusts [`recv`][recv] to respect its length,
   return the actual byte count on success and cease using the buffer upon
   return. Rust [advances the buffer][std] only on success and treats
@@ -137,8 +167,8 @@ from actually posting overlapped I/O.
   overlapped and completion routine arguments. [`WSARecv`][wsarecv] and
   [`WSASend`][wsasend] document non-overlapped semantics for that pair.
   [`recv`][recv] also prohibits a nested blocking Winsock call from an APC
-  interrupting a blocking call. The shutdown path schedules no APC and calls
-  the cancellation API from a different thread.
+  interrupting a blocking call. The wrapper schedules no APC. The loopback
+  tests request cancellation from a different thread.
 
 [`CancelIo`][cancel-io] is limited to the issuing thread's overlapped work.
 Microsoft [directs synchronous cancellation][fileio] to
@@ -309,10 +339,15 @@ do
 done
 ```
 
-[wrapper]: src/lib.rs#L38-L90
+[wrapper]: src/lib.rs#L41-L97
 [test]: tests/interruption.rs#L30-L105
 [overlapped]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
 [sound]: https://doc.rust-lang.org/reference/behavior-considered-undefined.html
+[stream]: https://doc.rust-lang.org/std/net/struct.TcpStream.html
+[nonblocking]: https://doc.rust-lang.org/std/net/struct.TcpStream.html#method.set_nonblocking
+[wsasocket]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasocketw
+[options]: https://learn.microsoft.com/en-us/windows/win32/winsock/sol-socket-socket-options
+[thread-io]: https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadiopendingflag
 [as]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/os/windows/io/socket.rs#L305-L311
 [io]: https://doc.rust-lang.org/std/os/windows/io/index.html
 [shared]: https://learn.microsoft.com/en-us/windows/win32/winsock/shared-sockets-2
@@ -365,7 +400,7 @@ https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connectio
 https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/windows.rs#L118-L144
 [read]: https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/net/tcp.rs#L720-L751
 [delegate]:
-https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/mod.rs#L426-L450
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connection/socket/mod.rs#L426-L453
 [send]: https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-send
 [old-std]:
 https://github.com/rust-lang/rust/blob/1.89.0/library/std/src/sys/net/connection/socket/windows.rs#L301-L329

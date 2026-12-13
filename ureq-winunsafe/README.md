@@ -5,7 +5,8 @@ socket. Its only function is `cancel_io_ex(&TcpStream) -> std::io::Result<()>`.
 It borrows the socket for the call. Other references may exist and may issue I/O
 concurrently.
 
-One use is to wake a blocked reader when shutting down a connection:
+For example, a caller shutting down a connection can ask Windows to wake a
+blocked reader.
 
 ```no_run
 use std::io;
@@ -20,6 +21,15 @@ fn stop_connection(socket: &TcpStream) -> io::Result<()> {
 A successful return means Windows accepted the cancellation request or found
 no pending I/O. Each operation reports its own completion.
 
-The [safety audit](SAFETY.md) considers every caller allowed by the safe
-signature. Soundness remains unresolved for socket reuse after cancelling
-overlapped I/O.
+## Windows overlapped I/O
+
+Concurrent `TcpStream` reads and writes use synchronous Winsock calls in
+the Rust versions examined in the [safety audit](SAFETY.md). Another
+library could submit Windows overlapped I/O on the same socket. The
+wrapper cannot reliably detect or exclude those requests.
+
+If Windows cancels an overlapped operation, [Winsock] recommends closing
+the socket and describes continued use as undefined. Whether reuse in
+that case can affect Rust memory safety remains unresolved.
+
+[Winsock]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2

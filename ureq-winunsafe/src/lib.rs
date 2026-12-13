@@ -20,13 +20,17 @@ use windows_sys::Win32::System::IO::CancelIoEx;
 /// Observe each operation's result. The request neither waits for completion
 /// nor protects against new I/O racing it.
 ///
-/// # Limitations
+/// # Windows overlapped I/O
 ///
-/// [Winsock] calls continued use after canceling overlapped operations
-/// undefined and recommends closing the socket. A shared `&TcpStream`
-/// cannot rule out such operations or later use through an alias. The
-/// safety of this API for that combination remains unresolved. See
-/// `SAFETY.md` before considering it for general use.
+/// Concurrent reads and writes through [`TcpStream`] use synchronous
+/// Winsock calls in the Rust versions examined in `SAFETY.md`. A socket
+/// can support overlapped I/O without any such operation in progress.
+///
+/// Another library could submit an [overlapped operation][Winsock] on the
+/// same handle. This function cannot reliably detect or exclude that work.
+/// If Windows cancels such an operation, Winsock describes continued use
+/// of the socket as undefined and recommends closing it. The implications
+/// for Rust memory safety in that case remain unresolved.
 ///
 /// # Errors
 ///
@@ -62,10 +66,13 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     //    Issuers of overlapped I/O must likewise keep their storage alive
     //    until actual completion, even if cancellation succeeds [5, 7].
     //
-    // 5. Open issue. The borrow proves neither exclusive access nor
-    //    terminal use. Testing synchronous reads does not establish that
-    //    arbitrary safe callers avoid Winsock's continued-use warning [7].
-    //    Neither wakeup timing nor a particular read result proves safety.
+    // 5. Scope. Concurrent std reads remain synchronous [6]. Setting
+    //    WSA_FLAG_OVERLAPPED enables overlapped I/O without issuing it [7].
+    //    A library can issue it through the same borrowed socket [8].
+    //    Checking for pending work would race with new submissions, and
+    //    NULL selects both kinds of I/O [5]. The borrow allows reuse after
+    //    cancellation. Winsock's warning about reuse after canceling an
+    //    overlapped operation [7] leaves the memory-safety question open.
     //
     // [1] https://doc.rust-lang.org/std/os/windows/io/struct.BorrowedSocket.html
     // [2] https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-shutdown
@@ -74,6 +81,7 @@ pub fn cancel_io_ex(s: &TcpStream) -> io::Result<()> {
     // [5] https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
     // [6] SAFETY.md links to Rust 1.100.0's recv_with_flags and Winsock's recv contract.
     // [7] https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
+    // [8] https://doc.rust-lang.org/std/os/windows/io/index.html
     let requested = unsafe { CancelIoEx(handle, ptr::null()) };
     if requested != 0 {
         return Ok(());
