@@ -63,7 +63,8 @@ The [safe signature][wrapper] permits that later read. The audit identified
 no [Rust memory-safety violation][sound]. The buffer lifetime argument
 covers the canceled operation, while Winsock gives no safety guarantee for
 the subsequent read. Concurrent `TcpStream` calls alone cannot produce this
-sequence.
+sequence. The [appendix](#appendix-on-winsock-cancellation-in-practice)
+compares reports of socket reuse, lost data and premature storage release.
 
 ## Handle identity and lifetime
 
@@ -349,6 +350,76 @@ do
 done
 ```
 
+## Appendix on Winsock cancellation in practice
+
+The [loopback tests](#windows-loopback) interrupt synchronous reads. The
+reports below also cover explicit Windows overlapped requests. They help
+explain why the result of a cancellation request, completion of the
+original operation and later use of the socket are separate questions.
+
+### Canceling a send sometimes broke the connection
+
+In [2012 experiments on the Python development list][python-dev],
+Richard Oudkerk tried both `CancelIo` and `CancelIoEx`. After requesting
+cancellation of an overlapped `WSARecv`, he checked the operation's result
+to see whether it had already completed. He reported no trouble with
+receives. After canceling a `WSASend`, later reads or writes sometimes
+failed with `WSAECONNABORTED` or `WSAECONNRESET`.
+
+This distinction matters here because [`CancelIoEx(handle, NULL)`][cancel]
+can also affect pending writes, even when the caller wants to wake a reader.
+
+### CPython lost data when a receive finished first
+
+In [a 2019 account of an asyncio race][asyncio-race], Victor Stinner
+traced 176 missing bytes to a receive that had already succeeded.
+`CancelIoEx` returned `ERROR_NOT_FOUND`. The event loop later received
+the completion but ignored it because the Python future was canceled.
+The [CPython fix][asyncio-fix] let the pending receive finish and saved
+its data until reading resumed.
+
+Our [wrapper][wrapper] returns `Ok(())` when Windows finds nothing to
+cancel. The reader can still have bytes to process.
+
+### .NET uses a null selector during socket close
+
+In [.NET runtime issue 16236][dotnet-discussion], a contributor cited
+the [Winsock warning][overlapped] and proposed ending the connection on
+cancellation. [Stephen Toub's follow-up][dotnet-triage] distinguished
+interrupting calls during disposal from canceling individual asynchronous
+operations. During [socket close][dotnet-close], .NET 10 calls
+[`CancelIoEx(handle, null)`][dotnet-unblock] to unblock outstanding calls.
+Our wrapper uses the same selector and leaves the socket open.
+
+### .NET tests a send after canceling receives
+
+The [.NET 10 regression test][dotnet-receive-test] starts a receive on the
+server, cancels it and waits for the cancellation exception. It does this
+twice, first with a zero-length buffer and then with a one-byte buffer.
+It then sends one byte from the same server socket and checks that the
+client receives it.
+
+The [Windows cancellation callback][dotnet-targeted] passes the pending
+operation's `OVERLAPPED` pointer. Even with this selector, [the .NET team
+reported][dotnet-scope] that canceling one TCP receive on Windows could
+cancel all pending receives on that socket. The test checks a later send
+after targeted cancellation. It gives no general guarantee about socket
+reuse after `CancelIoEx(handle, NULL)`.
+
+### PJSIP kept operation storage alive through completion
+
+[PJSIP issue 985][pjsip-issue] describes a crash when the application
+freed memory containing a `WSAOVERLAPPED` while Windows could still write
+to it. The [reproducer][pjsip-test] used UDP sockets with a separate
+memory pool for each receiving socket. The [2025 fix][pjsip-fix] moved
+pending operation storage into the I/O queue and [kept the registration
+key alive until cancellation completed][pjsip-release].
+
+The failure involved freeing operation storage too early. Our wrapper
+neither supplies nor frees that storage. The [issuer's responsibility
+to retain it](#what-happens-to-outstanding-io) continues after
+`CancelIoEx` returns.
+
 [wrapper]: src/lib.rs#L47-L103
 [test]: tests/interruption.rs#L30-L105
 [overlapped]: https://learn.microsoft.com/en-us/windows/win32/winsock/overlapped-i-o-and-event-objects-2
@@ -442,3 +513,23 @@ https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/net/connectio
 [set]: https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-setlasterror
 [exposed]: https://doc.rust-lang.org/std/ptr/fn.with_exposed_provenance_mut.html
 [edition]: https://doc.rust-lang.org/edition-guide/rust-2024/index.html
+[python-dev]: https://mail.python.org/pipermail/python-dev/2012-November/122884.html
+[asyncio-race]: https://vstinner.github.io/asyncio-proactor-wsarecv-cancellation-data-loss.html
+[asyncio-fix]: https://github.com/python/cpython/commit/79790bc35fe722a49977b52647f9b5fe1deda2b7
+[dotnet-discussion]: https://github.com/dotnet/runtime/issues/16236#issuecomment-412328815
+[dotnet-triage]: https://github.com/dotnet/runtime/issues/16236#issuecomment-537657679
+[dotnet-close]:
+https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Net.Sockets/src/System/Net/Sockets/SafeSocketHandle.cs#L92-L122
+[dotnet-unblock]:
+https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Net.Sockets/src/System/Net/Sockets/SafeSocketHandle.Windows.cs#L128-L133
+[dotnet-receive-test]:
+https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Net.Sockets/tests/FunctionalTests/SendReceive/SendReceive.cs#L1481-L1504
+[dotnet-targeted]:
+https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Net.Sockets/src/System/Net/Sockets/SocketAsyncEventArgs.Windows.cs#L190-L218
+[dotnet-scope]: https://github.com/dotnet/corefx/pull/36516
+[pjsip-issue]: https://github.com/pjsip/pjproject/issues/985
+[pjsip-test]:
+https://github.com/pjsip/pjproject/blob/cbfbbc47b663c6bf38c0625f4b1189557895ae8d/pjlib/src/pjlib-test/ioq_iocp_unreg_test.c#L127-L151
+[pjsip-fix]: https://github.com/pjsip/pjproject/pull/4136
+[pjsip-release]:
+https://github.com/pjsip/pjproject/blob/cbfbbc47b663c6bf38c0625f4b1189557895ae8d/pjlib/src/pj/ioqueue_winnt.c#L1084-L1108
