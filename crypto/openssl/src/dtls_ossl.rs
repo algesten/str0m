@@ -827,13 +827,13 @@ mod tests {
         let mut events = Vec::new();
 
         loop {
+            let handshake_timeout_pending = dtls.next_timeout.is_some();
             match dtls.poll_output(&mut buf) {
                 DtlsOutput::Packet(packet) => packets.push(packet.to_vec()),
                 DtlsOutput::Connected => events.push(Event::Connected),
                 DtlsOutput::ApplicationData(data) => events.push(Event::Data(data.to_vec())),
                 DtlsOutput::CloseNotify => events.push(Event::CloseNotify),
-                // The handshake timer is due within a second. Idle is an hour away.
-                DtlsOutput::Timeout(at) if at > Instant::now() + IDLE_THRESHOLD => break,
+                DtlsOutput::Timeout(_) if !handshake_timeout_pending => break,
                 _ => {}
             }
         }
@@ -847,8 +847,6 @@ mod tests {
         Data(Vec<u8>),
         CloseNotify,
     }
-
-    const IDLE_THRESHOLD: Duration = Duration::from_secs(60);
 
     /// Once the peer has closed, OpenSSL answers every read with zero bytes. A
     /// datagram that arrives late must not keep the read loop going.
