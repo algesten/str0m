@@ -1,10 +1,17 @@
 # Unreleased
 
   * Drain bundled OpenSSL DTLS records and bound unread input #1221
+  * Drop oversized OpenSSL DTLS datagrams so queued output can proceed #1228
+  * Let `STR0M_APPLE_CRYPTO_NAMESPACE` give the Apple crypto bridge its own names #1225
+  * Skip incompatible TCP candidate pairs during ICE checks #1226
+  * Avoid copying DTLS-SRTP keying material during SRTP setup #1209
+  * Speed up Annex B scanning in H.264, H.265, and H.266 packetization #1229
+  * Configure the receive stream NACK window through the direct API #1178
   * Add `DirectApi::send_sr_req` to request an RTCP Sender Report (breaking) #1220
   * Accept SDP ICE candidate extensions in any order #1218
   * Start SDP-negotiated DTLS when ICE can carry the handshake #1217
   * Speed up NACK processing for large retransmission queues #1195
+  * Stop polling for a data channel stream ID while all IDs are in use #1227
   * Correct RTCP RTT rounding and timestamp wraparound #1165
   * Draw ICE credentials, STUN ids and SSRCs from the provider random source #1207
   * Require a random source when the `fastrand` fallback is disabled (breaking) #1207

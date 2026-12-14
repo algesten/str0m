@@ -60,6 +60,7 @@ dimpl = { version = "0.9.0", default-features = false }
 drv = { version = "0.4.3" }
 time = "0.3.47"
 base64ct = "1"
+memchr = "2.4.0"
 
 # Proto dependencies
 openssl = "0.10.78"
@@ -142,6 +143,7 @@ arrayvec.workspace = true
 serde.workspace = true
 time.workspace = true
 base64ct.workspace = true
+memchr.workspace = true
 
 # DTLS made for str0m (required dependency)
 dimpl.workspace = true

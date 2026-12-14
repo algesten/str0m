@@ -177,6 +177,9 @@ pub(crate) struct ChannelHandler {
     /// Stream IDs of closed channels whose reset handshake is still
     /// outstanding, excluded from allocation until it completes.
     closed_stream_ids: Vec<u16>,
+    /// Our stream id parity, set while every id of that parity is taken.
+    /// Allocation waits until one is released.
+    exhausted_parity: Option<u16>,
 }
 
 #[derive(Debug)]
@@ -290,11 +293,15 @@ impl ChannelHandler {
     }
 
     fn need_allocation(&self) -> bool {
-        self.allocations.iter().any(|a| {
-            a.sctp_stream_id.is_none()
+        self.allocations
+            .iter()
+            .filter(|a| a.sctp_stream_id.is_none())
+            .any(|a| match a.negotiated_stream_id {
                 // A negotiated id that is still held cannot be allocated yet.
-                && a.negotiated_stream_id.is_none_or(|want| !self.is_held(want))
-        })
+                Some(want) => !self.is_held(want),
+                // Neither can an automatic one while every id is taken.
+                None => self.exhausted_parity.is_none(),
+            })
     }
 
     fn need_open(&self) -> bool {
@@ -341,6 +348,11 @@ impl ChannelHandler {
                 continue;
             }
 
+            // Every id is taken until one is released, walking them again finds nothing.
+            if self.exhausted_parity.is_some() {
+                continue;
+            }
+
             // We need to allocate. Walk this parity's ids until we find a free one.
             //
             // A remote peer can fill every id (sctp-proto enforces no stream-count),
@@ -354,9 +366,9 @@ impl ChannelHandler {
             }
 
             if taken.contains(&proposed) {
-                // Exhausted, the loop broke on overflow, leave the channel
-                // unallocated, it is retried on the next timeout.
+                // The loop overflowed, no id is free. Retried once one is released.
                 warn!("SCTP stream id space exhausted, cannot allocate {:?}", a.id);
+                self.exhausted_parity = Some(base);
                 continue;
             }
 
@@ -433,6 +445,22 @@ impl ChannelHandler {
     pub fn stream_reset_complete(&mut self, stream_id: u16) {
         if let Some(pos) = self.closed_stream_ids.iter().position(|c| *c == stream_id) {
             self.closed_stream_ids.remove(pos);
+            self.stream_id_released(stream_id);
+        }
+    }
+
+    /// An id was released. Retry an exhausted allocation if it is free and of our parity.
+    fn stream_id_released(&mut self, sctp_stream_id: u16) {
+        if self.exhausted_parity != Some(sctp_stream_id % 2) {
+            return;
+        }
+
+        // Another held generation or a channel can still occupy the id.
+        let is_allocated = self.channel_id_by_stream_id(sctp_stream_id).is_some();
+        let is_free = !self.is_held(sctp_stream_id) && !is_allocated;
+
+        if is_free {
+            self.exhausted_parity = None;
         }
     }
 
@@ -440,6 +468,7 @@ impl ChannelHandler {
     /// The held IDs belong to an association nobody will send on again.
     pub fn association_lost(&mut self) {
         self.closed_stream_ids.clear();
+        self.exhausted_parity = None;
     }
 
     /// Remove a closed channel.
@@ -450,11 +479,18 @@ impl ChannelHandler {
             .find(|a| a.id == id)
             .and_then(|a| a.sctp_stream_id);
 
-        if let (true, Some(stream_id)) = (reset_pending, stream_id) {
-            self.closed_stream_ids.push(stream_id);
-        }
+        self.allocations.retain(|a| a.id != id);
 
-        self.allocations.retain(|a| a.id != id)
+        let Some(stream_id) = stream_id else {
+            return;
+        };
+
+        if reset_pending {
+            self.closed_stream_ids.push(stream_id);
+        } else {
+            // No reset holds the id back, it is free now.
+            self.stream_id_released(stream_id);
+        }
     }
 }
 
@@ -778,5 +814,132 @@ mod tests {
             alloc.sctp_stream_id.is_none(),
             "no id can be allocated when the peer holds the whole parity"
         );
+    }
+
+    /// With every id of our parity taken, only network input can release one.
+    /// An immediate timeout in the meantime makes the caller spin.
+    #[test]
+    fn exhausted_stream_id_space_does_not_spin_timeout() {
+        let now = Instant::now();
+
+        // The client allocates the even ids and the server the odd ones.
+        for (client, base) in [(true, 0), (false, 1)] {
+            let mut sctp = RtcSctp::new(1200, crate::sctp::LOCAL_MAX_MESSAGE_SIZE);
+            sctp.init(client, now, None, None).unwrap();
+
+            let mut handler = ChannelHandler {
+                closed_stream_ids: (base..=u16::MAX).step_by(2).collect(),
+                ..Default::default()
+            };
+            let id = handler.new_channel(&Default::default());
+            handler.confirm(id, Default::default());
+
+            // The first attempt finds the id space exhausted.
+            assert!(handler.poll_timeout(&sctp).is_some());
+            let mut readiness = Readiness::idle();
+            handler.handle_timeout(now, &mut sctp, &mut readiness.wake());
+            assert!(!readiness.wants_events());
+            assert!(handler.stream_id_by_channel_id(id).is_none());
+
+            assert_eq!(
+                handler.poll_timeout(&sctp),
+                None,
+                "an exhausted id space must not request an immediate timeout"
+            );
+
+            // An id of the other parity does not help.
+            let other = base ^ 1;
+            handler.closed_stream_ids.push(other);
+            handler.stream_reset_complete(other);
+            assert_eq!(handler.poll_timeout(&sctp), None);
+
+            // One of ours does.
+            let released = base + 2;
+            handler.stream_reset_complete(released);
+            assert!(handler.poll_timeout(&sctp).is_some());
+
+            let mut readiness = Readiness::idle();
+            handler.handle_timeout(now, &mut sctp, &mut readiness.wake());
+            assert_eq!(handler.stream_id_by_channel_id(id), Some(released));
+            assert!(sctp.config(released).is_some());
+            assert_eq!(handler.poll_timeout(&sctp), None);
+        }
+    }
+
+    /// Each way a stream id is freed lets an exhausted allocation retry.
+    #[test]
+    fn exhausted_stream_id_space_retries_after_id_is_released() {
+        let now = Instant::now();
+        let mut sctp = RtcSctp::new(1200, crate::sctp::LOCAL_MAX_MESSAGE_SIZE);
+        sctp.init(true, now, None, None).unwrap();
+
+        // A client that found every even id taken, with a channel open on id 0 and
+        // another waiting for an id. Seeded directly, filling the id space is slow.
+        let exhausted = || {
+            let mut handler = ChannelHandler {
+                exhausted_parity: Some(0),
+                ..Default::default()
+            };
+            let open = handler.new_channel(&Default::default());
+            handler.allocations[0].sctp_stream_id = Some(0);
+            handler.new_channel(&Default::default());
+            (handler, open)
+        };
+
+        // A channel closed without a reset frees its id at once.
+        let (mut handler, open) = exhausted();
+        assert_eq!(handler.poll_timeout(&sctp), None);
+        handler.remove_channel(open, false);
+        assert!(handler.poll_timeout(&sctp).is_some());
+
+        // A channel closed with a reset keeps its id held until the reset completes.
+        let (mut handler, open) = exhausted();
+        handler.remove_channel(open, true);
+        assert_eq!(handler.poll_timeout(&sctp), None);
+        handler.stream_reset_complete(0);
+        assert!(handler.poll_timeout(&sctp).is_some());
+
+        // An id held by two resets is free only once both complete.
+        let (mut handler, _) = exhausted();
+        handler.closed_stream_ids.extend([2, 2]);
+        handler.stream_reset_complete(2);
+        assert_eq!(handler.poll_timeout(&sctp), None);
+        handler.stream_reset_complete(2);
+        assert!(handler.poll_timeout(&sctp).is_some());
+
+        // An id a reset released is not free while a channel is open on it.
+        let (mut handler, _) = exhausted();
+        handler.closed_stream_ids.push(0);
+        handler.stream_reset_complete(0);
+        assert_eq!(handler.poll_timeout(&sctp), None);
+
+        // A lost association releases every held id.
+        let (mut handler, _) = exhausted();
+        handler.association_lost();
+        assert!(handler.poll_timeout(&sctp).is_some());
+    }
+
+    /// A pass over an exhausted id space still grants a negotiated id, and does not
+    /// walk the ids again for a channel that waits for an automatic one.
+    #[test]
+    fn exhausted_stream_id_space_is_not_walked_again() {
+        let sctp = RtcSctp::new(1200, crate::sctp::LOCAL_MAX_MESSAGE_SIZE);
+
+        // Seeded directly. No id is taken, so a repeated walk would show up as an
+        // allocation.
+        let mut handler = ChannelHandler {
+            exhausted_parity: Some(1),
+            ..Default::default()
+        };
+        let waiting = handler.new_channel(&Default::default());
+        let negotiated = handler.new_channel(&ChannelConfig {
+            negotiated: Some(4),
+            ..Default::default()
+        });
+
+        handler.do_allocations(&sctp);
+
+        assert_eq!(handler.stream_id_by_channel_id(negotiated), Some(4));
+        assert_eq!(handler.stream_id_by_channel_id(waiting), None);
     }
 }

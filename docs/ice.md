@@ -139,6 +139,16 @@ and evaluation of candidate pairs continue regardless of nomination state.
 
 The ICE agent can change the nominated pair without needing an ICE restart.
 
+## TCP candidate pairs
+
+When both TCP roles are known, str0m pairs active with passive (in either direction)
+and simultaneous-open with simultaneous-open. If either role is missing, str0m skips
+the role check for compatibility with callers that omit it.
+
+[RFC 6544 §6.2](https://www.rfc-editor.org/rfc/rfc6544.html#section-6.2) also requires
+full ICE agents to prune pairs whose local candidate is passive. str0m currently keeps
+those pairs in its checklist.
+
 # Sources
 
 * https://datatracker.ietf.org/doc/html/rfc8859 - SDP attribute categories

@@ -8,6 +8,7 @@ use crate::sdp::MediaType;
 
 use crate::rtp::vla::encode_leb_u63;
 
+mod annexb;
 mod av1;
 pub use av1::Av1CodecExtra;
 pub use av1::detect_av1_keyframe;
