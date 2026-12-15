@@ -1472,9 +1472,10 @@ impl Rtc {
 
     /// Checks if we are connected.
     ///
-    /// This tests if we have ICE connection, DTLS and the SRTP crypto derived contexts are up.
+    /// This matches [`Event::Connected`]: ICE is connected and DTLS has finished.
+    /// SRTP keying is not required — data-channel-only peers may omit `use_srtp`.
     pub fn is_connected(&self) -> bool {
-        self.ice.state().is_connected() && self.dtls_connected && self.session.is_connected()
+        self.ice.state().is_connected() && self.dtls_connected
     }
 
     /// Make changes to the Rtc session via SDP.

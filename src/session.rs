@@ -1592,6 +1592,7 @@ impl Session {
     }
 
     /// Checks whether the SRTP contexts are up.
+    #[allow(dead_code)] // still useful to probe SRTP separately from Rtc::is_connected
     pub fn is_connected(&self) -> bool {
         self.srtp_rx.is_some() && self.srtp_tx.is_some()
     }
