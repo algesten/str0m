@@ -115,6 +115,9 @@ pub(crate) struct Session {
     // temporary buffer when getting the next (unencrypted) RTP packet from Media line.
     poll_packet_buf: Vec<u8>,
 
+    // temporary buffer when serializing the next (unencrypted) RTCP compound packet.
+    poll_feedback_buf: Vec<u8>,
+
     // Buffers of sent datagrams handed back with `Rtc::recycle`. SRTP and
     // SRTCP protection writes into them before it allocates a new one.
     recycled: Vec<Vec<u8>>,
@@ -226,6 +229,7 @@ impl Session {
             pacer,
             pacer_control: PacerControl::new(),
             poll_packet_buf: vec![0; 2000],
+            poll_feedback_buf: Vec::new(),
             recycled: Vec::new(),
             pending_packet: None,
             media_bytes_rx: 0,
@@ -1228,7 +1232,9 @@ impl Session {
         let encryptable_mtu: usize = (self.mtu() - SRTCP_OVERHEAD) & !3;
         assert!(encryptable_mtu.is_multiple_of(4));
 
-        let mut data = vec![0_u8; encryptable_mtu];
+        let data = &mut self.poll_feedback_buf;
+        data.clear();
+        data.resize(encryptable_mtu, 0);
 
         let mut raw_packets = self.raw_packets.as_mut();
         let output = move |fb| {
@@ -1237,17 +1243,15 @@ impl Session {
             }
         };
 
-        let len = Rtcp::write_packet(&mut self.feedback_tx, &mut data, output);
+        let len = Rtcp::write_packet(&mut self.feedback_tx, data, output);
 
         if len == 0 {
             return None;
         }
 
-        data.truncate(len);
-
         let srtp = self.srtp_tx.as_mut()?;
         let out = self.recycled.pop().unwrap_or_default();
-        let protected = srtp.protect_rtcp(&data, out);
+        let protected = srtp.protect_rtcp(&data[..len], out);
 
         assert!(
             protected.len() < self.mtu(),
