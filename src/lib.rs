@@ -1745,6 +1745,7 @@ impl Rtc {
         // Poll DTLS output - collect packets, handle events
         let mut just_connected = false;
         loop {
+            let buf_len = self.dtls_buf.len();
             match self.dtls.poll_output(&mut self.dtls_buf) {
                 DtlsOutput::Packet(_) => {
                     unreachable!("We don't expect DTLS packets here since we use poll_packet");
@@ -1809,6 +1810,10 @@ impl Rtc {
                 DtlsOutput::CloseNotify => {
                     self.start_close()?;
                     return Ok(Some(Output::Event(Event::Closed)));
+                }
+                DtlsOutput::BufferTooSmall { needed } if needed > buf_len => {
+                    // The pending output stays queued in the DTLS instance. Grow and poll again.
+                    self.dtls_buf.resize(needed, 0);
                 }
                 other => {
                     return Err(RtcError::Dtls(DtlsError::Io(std::io::Error::other(
