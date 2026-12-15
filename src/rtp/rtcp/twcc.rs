@@ -320,8 +320,9 @@ impl TwccRecvRegister {
                 if let Some(time_start) = self.time_start {
                     // If time goes back more than 8192 millis from the time point we've
                     // chosen as our 0, we can't represent that in the report. Let's just
-                    // forget about it and hope for the best.
-                    if time_start - time >= Duration::from_millis(8192) {
+                    // forget about it and hope for the best. Most packets arrive after
+                    // `time_start`, so compare first to skip subtracting instants.
+                    if time < time_start && time_start - time >= Duration::from_millis(8192) {
                         return;
                     }
                 }
