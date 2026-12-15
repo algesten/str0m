@@ -13,7 +13,7 @@ use crate::crypto::dtls::SrtpProfile;
 use crate::format::CodecConfig;
 use crate::format::PayloadParams;
 use crate::format::Vp9PacketizerMode;
-use crate::io::DatagramSend;
+use crate::io::{DATAGRAM_MAX_PACKET_SIZE, DatagramSend};
 use crate::media::AppSpecificFeedback;
 use crate::media::Media;
 use crate::media::{KeyframeRequestKind, MID_PROBE};
@@ -228,7 +228,7 @@ impl Session {
             enable_twcc_feedback: false,
             pacer,
             pacer_control: PacerControl::new(),
-            poll_packet_buf: vec![0; 2000],
+            poll_packet_buf: vec![0; DATAGRAM_MAX_PACKET_SIZE],
             poll_feedback_buf: Vec::new(),
             recycled: Vec::new(),
             pending_packet: None,
@@ -1310,12 +1310,14 @@ impl Session {
 
         self.pacer.register_send(now, payload_size.into(), midrid);
 
+        let packet = &buf[..header.header_len + payload_size];
+
         if let Some(raw_packets) = &mut self.raw_packets {
-            raw_packets.push_back(Box::new(RawPacket::RtpTx(header.clone(), buf.clone())));
+            raw_packets.push_back(Box::new(RawPacket::RtpTx(header.clone(), packet.to_vec())));
         }
 
         let out = self.recycled.pop().unwrap_or_default();
-        let protected = srtp_tx.protect_rtp(buf, &header, *seq_no, out);
+        let protected = srtp_tx.protect_rtp(packet, &header, *seq_no, out);
 
         if twcc_enabled {
             let packet_id = if let Some(cluster) = cluster_id {
