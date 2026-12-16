@@ -686,6 +686,7 @@ extern crate tracing;
 use bwe::{Bwe, BweKind};
 use change::{DirectApi, SdpApi};
 use rtp::RawPacket;
+use std::borrow::Cow;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -931,6 +932,8 @@ pub struct Rtc {
     remote_fingerprint: Option<Fingerprint>,
     remote_addrs: Vec<SocketAddr>,
     send_addr: Option<SendAddr>,
+    /// The latest DTLS datagram from a source ICE has not validated yet.
+    early_dtls: Option<(SocketAddr, Vec<u8>)>,
     need_init_time: bool,
     last_now: Instant,
     peer_bytes_rx: u64,
@@ -1324,6 +1327,7 @@ impl Rtc {
             remote_fingerprint: None,
             remote_addrs: vec![],
             send_addr: None,
+            early_dtls: None,
             need_init_time: true,
             last_now: start,
             peer_bytes_rx: 0,
@@ -1753,6 +1757,8 @@ impl Rtc {
                     if !self.dtls_connected {
                         debug!("DTLS connected");
                         self.dtls_connected = true;
+                        // Connected DTLS authenticates its own input; nothing is held for it.
+                        self.early_dtls = None;
                         just_connected = true;
                     }
                 }
@@ -2225,10 +2231,7 @@ impl Rtc {
         // Disjoint borrows so each subsystem gets its own armed `Wake`.
         let Rtc {
             ice,
-            dtls,
             session,
-            state,
-            last_now,
             readiness,
             ..
         } = self;
@@ -2244,18 +2247,44 @@ impl Rtc {
                 // ICE is an external crate; arm both on its behalf.
                 ice.handle_packet(recv_time, packet);
                 drop(readiness.wake());
-            }
-            Dtls(dtls_packet) => {
-                // A failed receive can still change DTLS state and timers.
-                let _wake = readiness.wake();
-                if *state == RtcState::Alive {
-                    dtls.maybe_start(false, recv_time.max(*last_now))?;
+
+                // The exchange may have validated the source of an early DTLS datagram.
+                if let Some((source, held)) = self.early_dtls.take() {
+                    self.handle_dtls_receive(recv_time, source, held.into())?;
                 }
-                dtls.handle_receive(dtls_packet)?;
             }
+            Dtls(packet) => self.handle_dtls_receive(recv_time, r.source, packet.into())?,
             Rtp(rtp) => session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake()),
             Rtcp(rtcp) => session.handle_rtcp_receive(recv_time, rtcp, &mut readiness.wake()),
         }
+
+        Ok(())
+    }
+
+    fn handle_dtls_receive(
+        &mut self,
+        recv_time: Instant,
+        source: SocketAddr,
+        packet: Cow<'_, [u8]>,
+    ) -> Result<(), RtcError> {
+        // DTLS cannot authenticate its input before the handshake completes, so until then
+        // it only sees datagrams from a source ICE has validated. Any other is held, not
+        // dropped, because a peer can start DTLS just before our check on its address is
+        // answered.
+        let nominated = self.send_addr.as_ref().map(|s| s.destination);
+        let validated = nominated == Some(source) || self.ice.has_viable_remote_candidate(source);
+        if !validated && !self.dtls_connected {
+            trace!("Hold DTLS from unvalidated source: {:?}", Pii(source));
+            self.early_dtls = Some((source, packet.into_owned()));
+            return Ok(());
+        }
+
+        // A failed receive can still change DTLS state and timers.
+        let _wake = self.readiness.wake();
+        if self.state == RtcState::Alive {
+            self.dtls.maybe_start(false, recv_time.max(self.last_now))?;
+        }
+        self.dtls.handle_receive(&packet)?;
 
         Ok(())
     }
@@ -2435,6 +2464,82 @@ mod test {
         let n = std::mem::size_of::<Event>();
         // The inline color-space extension includes optional HDR metadata.
         assert!(n < 560);
+    }
+
+    /// DTLS can change its timeout even when processing a packet returns an error.
+    #[test]
+    #[cfg(any(
+        feature = "aws-lc-rs",
+        feature = "rust-crypto",
+        feature = "openssl-dimpl",
+        feature = "wincrypto",
+        feature = "apple-crypto",
+    ))]
+    fn rejected_client_hello_still_exposes_new_handshake_deadline() {
+        use std::net::Ipv4Addr;
+        use std::time::Duration;
+
+        use crate::config::DtlsVersion;
+        use crate::net::{Protocol, Receive};
+
+        init_crypto_default();
+        let now = Instant::now();
+        let mut rtc = Rtc::builder()
+            .set_dtls_version(DtlsVersion::Dtls12)
+            .build(now);
+        rtc.direct_api().start_dtls(false).unwrap();
+
+        // Until it connects, DTLS is only read from a source ICE has validated. Nominate
+        // the sender by hand, so that no ICE timer competes with the DTLS deadline under test.
+        let source: SocketAddr = (Ipv4Addr::LOCALHOST, 1234).into();
+        let destination: SocketAddr = (Ipv4Addr::LOCALHOST, 5678).into();
+        rtc.send_addr = Some(SendAddr {
+            proto: Protocol::Udp,
+            source: destination,
+            destination: source,
+        });
+
+        match rtc.poll_output().unwrap() {
+            Output::Timeout(deadline) => assert!(deadline > now + Duration::from_secs(60)),
+            output => panic!("expected an idle timeout, got {output:?}"),
+        }
+
+        // A structurally valid ClientHello starts dimpl's handshake deadline before
+        // its unsupported DTLS 1.0 client version is rejected by body validation.
+        let mut body = vec![0xfe, 0xff];
+        body.extend_from_slice(&[0; 32]); // random
+        body.extend_from_slice(&[0, 0]); // empty session ID and cookie
+        body.extend_from_slice(&[0, 2, 0xc0, 0x2b]); // one cipher suite
+        body.extend_from_slice(&[1, 0]); // null compression
+        body.extend_from_slice(&[0, 0]); // no extensions
+        let body_len = body.len() as u8;
+        let mut handshake = vec![1, 0, 0, body_len, 0, 0, 0, 0, 0, 0, 0, body_len];
+        handshake.extend_from_slice(&body);
+        let mut packet = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0];
+        packet.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+        packet.extend_from_slice(&handshake);
+
+        let input = Input::Receive(
+            now,
+            Receive {
+                proto: Protocol::Udp,
+                source,
+                destination,
+                contents: packet.as_slice().try_into().unwrap(),
+            },
+        );
+        let error = rtc.handle_input(input).unwrap_err();
+        assert!(matches!(error, RtcError::Dtls(_)));
+        assert!(error.to_string().contains("unsupported DTLS version"));
+
+        match rtc.poll_output().unwrap() {
+            Output::Timeout(deadline) => assert!(
+                deadline <= now + Duration::from_secs(60),
+                "the changed DTLS deadline must replace the previously cached idle timeout"
+            ),
+            output => panic!("expected the DTLS handshake timeout, got {output:?}"),
+        }
+        assert_eq!(rtc.last_timeout_reason(), Reason::DTLS);
     }
 }
 
