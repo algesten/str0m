@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Add `Bwe::set_min_estimate`, a floor for the bandwidth estimate that adds no padding
   * Drain bundled OpenSSL DTLS records and bound unread input #1221
   * Skip frame-mode media scans during timeout and poll in `rtp_mode` #1232
   * Drop oversized OpenSSL DTLS datagrams so queued output can proceed #1228

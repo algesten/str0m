@@ -138,6 +138,15 @@ impl DelayController {
         );
     }
 
+    /// Set the lowest estimate the controller may produce.
+    ///
+    /// The default minimum still applies below it.
+    pub fn set_min_bitrate(&mut self, min_bitrate: Bitrate) {
+        let min_bitrate = min_bitrate.max(MIN_BITRATE);
+        self.rate_control.set_min_bitrate(min_bitrate);
+        self.last_estimate = self.last_estimate.map(|e| e.max(min_bitrate));
+    }
+
     /// Get the latest estimate.
     pub fn last_estimate(&self) -> Option<Bitrate> {
         self.last_estimate

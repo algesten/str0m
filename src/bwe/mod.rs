@@ -57,6 +57,7 @@ pub struct Bwe {
     bwe: SendSideBandwidthEstimator,
     desired_bitrate: Bitrate,
     minimum_bitrate: Bitrate,
+    min_estimate: Bitrate,
     smoother: EstimateSmoother,
 }
 
@@ -67,6 +68,7 @@ impl Bwe {
             bwe: send_side_bwe,
             desired_bitrate: Bitrate::ZERO,
             minimum_bitrate: Bitrate::ZERO,
+            min_estimate: Bitrate::ZERO,
             smoother: EstimateSmoother::new(),
         }
     }
@@ -89,6 +91,7 @@ impl Bwe {
 
     pub fn reset(&mut self, init_bitrate: Bitrate) {
         self.bwe.reset(init_bitrate);
+        self.bwe.set_min_estimate(self.min_estimate);
     }
 
     pub fn update<'t>(
@@ -134,6 +137,11 @@ impl Bwe {
     pub fn minimum_bitrate(&self) -> Bitrate {
         self.minimum_bitrate
     }
+
+    pub fn set_min_estimate(&mut self, min_estimate: Bitrate) {
+        self.min_estimate = min_estimate;
+        self.bwe.set_min_estimate(min_estimate);
+    }
 }
 
 struct SendSideBandwidthEstimator {
@@ -148,6 +156,8 @@ struct SendSideBandwidthEstimator {
     alr_detector: AlrDetector,
     link_capacity_estimator: LinkCapacityEstimator,
     last_updated_estimate: Option<Bitrate>,
+    /// The lowest estimate reported, whatever the controllers conclude.
+    min_estimate: Bitrate,
 }
 
 #[derive(Default)]
@@ -159,6 +169,8 @@ struct RttBasedBackoff {
     last_sent: Option<Instant>,
     last_decrease: Option<Instant>,
     target: Option<Bitrate>,
+    /// The configured floor of the estimate, as for the controllers (see `set_min_estimate`).
+    min_estimate: Option<Bitrate>,
 }
 
 impl RttBasedBackoff {
@@ -213,7 +225,7 @@ impl RttBasedBackoff {
         self.target = Some(
             delay_limit
                 .map_or(target, |limit| target.min(limit))
-                .max(MIN_BITRATE),
+                .max(MIN_BITRATE.max(self.min_estimate.unwrap_or(Bitrate::ZERO))),
         );
     }
 }
@@ -239,7 +251,21 @@ impl SendSideBandwidthEstimator {
             alr_detector,
             link_capacity_estimator: LinkCapacityEstimator::new(),
             last_updated_estimate: None,
+            min_estimate: Bitrate::ZERO,
         }
+    }
+
+    /// Set the lowest estimate to report.
+    ///
+    /// Both controllers and the RTT-based backoff stop decreasing at this rate, so a later
+    /// increase starts from it.
+    pub fn set_min_estimate(&mut self, min_estimate: Bitrate) {
+        self.min_estimate = min_estimate;
+        self.delay_controller.set_min_bitrate(min_estimate);
+        self.loss_controller.set_min_bitrate(min_estimate);
+        self.rtt_backoff.min_estimate = Some(min_estimate);
+        self.rtt_backoff.target = self.rtt_backoff.target.map(|t| t.max(min_estimate));
+        self.propagate_estimate();
     }
 
     /// Whether the delay-based detector currently signals overuse.
@@ -459,7 +485,7 @@ impl SendSideBandwidthEstimator {
         let loss_result = self.loss_controller.loss_based_result();
 
         // Only apply loss-based limiting when actively in a loss-limiting state
-        match loss_result.state {
+        let estimate = match loss_result.state {
             LossControllerState::DelayBased => {
                 // Loss controller defers to delay-based estimate
                 delay_estimate
@@ -473,7 +499,9 @@ impl SendSideBandwidthEstimator {
                     (None, None) => None,
                 }
             }
-        }
+        };
+
+        estimate.map(|e| e.max(self.min_estimate))
     }
 
     /// Start analyzing a probe cluster.
@@ -643,6 +671,44 @@ mod test {
         assert_eq!(backoff.target, Some(MIN_BITRATE));
         backoff.update(at(6101), backoff.target, None);
         assert_eq!(backoff.target, Some(MIN_BITRATE));
+    }
+
+    #[test]
+    fn min_estimate_bounds_the_rtt_backoff() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut bwe = Bwe::new(Bitrate::kbps(1000));
+        bwe.set_min_estimate(Bitrate::kbps(900));
+        bwe.on_twcc_packet_sent(start);
+        bwe.on_twcc_packet_sent(at(3000));
+        bwe.handle_timeout(at(3500), false);
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::kbps(1000)));
+
+        // Without feedback for over 3 s, the backoff would take 1000 to 800 kbit/s.
+        bwe.on_twcc_packet_sent(at(3501));
+        bwe.handle_timeout(at(3501), false);
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::kbps(900)));
+        bwe.on_twcc_packet_sent(at(4502));
+        bwe.handle_timeout(at(4502), false);
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::kbps(900)));
+    }
+
+    #[test]
+    fn min_estimate_bounds_the_estimate_and_survives_reset() {
+        let mut bwe = Bwe::new(Bitrate::kbps(300));
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::kbps(300)));
+
+        bwe.set_min_estimate(Bitrate::mbps(4));
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::mbps(4)));
+
+        bwe.reset(Bitrate::kbps(500));
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::mbps(4)));
+
+        // Zero restores the estimator's own bounds.
+        bwe.set_min_estimate(Bitrate::ZERO);
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::mbps(4)));
+        bwe.reset(Bitrate::kbps(500));
+        assert_eq!(bwe.last_estimate(), Some(Bitrate::kbps(500)));
     }
 
     #[test]

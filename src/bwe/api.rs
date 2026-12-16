@@ -91,6 +91,36 @@ impl<'a> Bwe<'a> {
         m.no_events();
     }
 
+    /// Configure the lowest bandwidth estimate.
+    ///
+    /// The estimate never drops below `min_estimate`, whatever delay or loss
+    /// the estimator observes. Pacing follows the estimate, so it never drops
+    /// below that rate either. Use this when the application cannot send below
+    /// a known rate, for example an encoder with a minimum bitrate: an estimate
+    /// under it would only hold the media back in the pacer queue.
+    ///
+    /// Unlike the `minimum` of [`set_bitrate`][Self::set_bitrate], this adds no
+    /// padding. Defaults to zero, which keeps the estimator's own lower bounds.
+    ///
+    /// This only has an effect when BWE is enabled via
+    /// [`RtcConfig::enable_bwe`][crate::RtcConfig::enable_bwe]. The value is
+    /// retained across [`reset`][Self::reset].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use str0m::{Rtc, bwe::Bitrate};
+    /// # let mut rtc = Rtc::builder().enable_bwe(Some(Bitrate::mbps(2))).build(std::time::Instant::now());
+    /// // The encoder cannot go below 1 Mbit/s.
+    /// rtc.bwe().set_min_estimate(Bitrate::mbps(1));
+    /// ```
+    pub fn set_min_estimate(&mut self, min_estimate: Bitrate) {
+        let mut m = self.0.mutate();
+        m.session.set_bwe_min_estimate(min_estimate);
+        // Like set_bitrate: only timers and pacer rates change, no event is queued.
+        m.no_events();
+    }
+
     /// Reset the BWE with a new init_bitrate
     ///
     /// This discards the current estimator state and starts estimation again
