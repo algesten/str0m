@@ -65,6 +65,14 @@ impl RateControl {
         }
     }
 
+    /// Set the lowest estimate the controller may produce.
+    ///
+    /// A current estimate below the new minimum is raised to it.
+    pub fn set_min_bitrate(&mut self, min_bitrate: Bitrate) {
+        self.min_bitrate = min_bitrate.min(self.max_bitrate);
+        self.estimated_bitrate = self.estimated_bitrate.max(self.min_bitrate);
+    }
+
     /// Update with input from the delay controller.
     pub fn update(
         &mut self,
@@ -412,6 +420,21 @@ mod test {
             let rate_controller = make_control(100_000);
 
             assert_eq!(rate_controller.estimated_bitrate().as_u64(), 100_000);
+        }
+
+        #[test]
+        fn test_min_bitrate_bounds_decrease() {
+            let now = Instant::now();
+            let mut rate_controller = make_control(1_000_000);
+            rate_controller.set_min_bitrate(800_000.into());
+
+            // Overuse with a very low observed bitrate would decrease to 85 % of it.
+            rate_controller.update(Signal::Overuse, 100_000.into(), None, now);
+            assert_eq!(rate_controller.estimated_bitrate().as_u64(), 800_000);
+
+            // Raising the minimum above the estimate raises the estimate.
+            rate_controller.set_min_bitrate(900_000.into());
+            assert_eq!(rate_controller.estimated_bitrate().as_u64(), 900_000);
         }
 
         #[test]

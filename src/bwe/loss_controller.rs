@@ -10,6 +10,9 @@ use crate::{Bitrate, DataSize};
 
 use super::time::{TimeDelta, Timestamp};
 
+/// The lowest estimate produced when no higher minimum is configured.
+const DEFAULT_MIN_BITRATE: Bitrate = Bitrate::kbps(1);
+
 /// Loss controller based on libWebRTC's `LossBasedBweV2`.
 ///
 /// ## Overview
@@ -137,7 +140,7 @@ impl LossController {
             current_estimate: ChannelParameters::new(config.initial_inherent_loss_estimate),
             bandwidth_estimate: Bitrate::NEG_INFINITY,
 
-            min_bitrate: Bitrate::kbps(1),
+            min_bitrate: DEFAULT_MIN_BITRATE,
             max_bitrate: Bitrate::INFINITY,
 
             // review usage from here on after
@@ -431,9 +434,11 @@ impl LossController {
         self.max_bitrate = max_bitrate;
     }
 
-    #[cfg(test)]
+    /// Set the lowest estimate the controller may produce.
+    ///
+    /// The default minimum still applies below it.
     pub fn set_min_bitrate(&mut self, min_bitrate: Bitrate) {
-        self.min_bitrate = min_bitrate;
+        self.min_bitrate = min_bitrate.max(DEFAULT_MIN_BITRATE);
     }
 
     pub fn loss_based_result(&self) -> LossBasedBweResult {

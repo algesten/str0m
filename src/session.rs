@@ -1451,6 +1451,13 @@ impl Session {
         }
     }
 
+    pub fn set_bwe_min_estimate(&mut self, min_estimate: Bitrate) {
+        if let Some(bwe) = self.bwe.as_mut() {
+            bwe.set_min_estimate(min_estimate);
+            self.configure_pacer();
+        }
+    }
+
     pub fn reset_bwe(&mut self, init_bitrate: Bitrate) {
         if let Some(bwe) = self.bwe.as_mut() {
             bwe.reset(init_bitrate);
