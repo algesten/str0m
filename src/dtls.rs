@@ -7,7 +7,7 @@ use std::time::Instant;
 use crate::crypto::Fingerprint;
 use crate::crypto::Sha256Provider;
 use crate::crypto::dtls::{DtlsCert, DtlsOutput, ProtocolVersion};
-use crate::crypto::dtls::{DtlsInstance, DtlsProvider, DtlsVersion};
+use crate::crypto::dtls::{DtlsImplError, DtlsInstance, DtlsProvider, DtlsVersion};
 use crate::crypto::{CryptoError, DtlsError};
 use crate::io::DatagramSend;
 use crate::util::{already_happened, not_happening};
@@ -184,9 +184,15 @@ impl Dtls {
             return Ok(());
         }
 
-        self.instance
-            .handle_packet(packet)
-            .map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
+        let result = self.instance.handle_packet(packet);
+        if matches!(result, Err(DtlsImplError::ReceiveQueueFull)) {
+            // The backend had no room to queue this datagram. That is a datagram lost in
+            // transit, as with a full socket buffer.
+            debug!("Dropping DTLS datagram: receive queue full");
+            return Ok(());
+        }
+
+        result.map_err(|e| DtlsError::CryptoError(CryptoError::Other(format!("DTLS error: {}", e))))
     }
 
     /// Send application data over DTLS.
@@ -335,5 +341,42 @@ mod tests {
         client.close().unwrap();
         let err = client.handle_input(data).unwrap_err();
         assert!(!is_would_block(&err));
+    }
+
+    #[test]
+    #[cfg(any(
+        feature = "aws-lc-rs",
+        feature = "rust-crypto",
+        feature = "openssl-dimpl",
+        feature = "wincrypto",
+        feature = "apple-crypto",
+    ))]
+    fn full_receive_queue_drops_datagram() {
+        // A fragment of a handshake message far ahead of the one DTLS waits for. It is
+        // well formed and never handled, so it stays in the receive queue.
+        fn early_fragment(message_seq: u16) -> Vec<u8> {
+            let mut packet = vec![22, 0xfe, 0xfd, 0, 0]; // handshake record, epoch 0
+            packet.extend_from_slice(&[0, 0, 0, 0]); // record sequence, six bytes
+            packet.extend_from_slice(&message_seq.to_be_bytes());
+            packet.extend_from_slice(&[0, 22]); // record length
+            packet.extend_from_slice(&[11, 0, 0, 20]); // certificate of 20 bytes
+            packet.extend_from_slice(&message_seq.to_be_bytes());
+            packet.extend_from_slice(&[0, 0, 0, 0, 0, 10]); // its first 10 bytes
+            packet.extend_from_slice(&[0; 10]);
+            packet
+        }
+
+        for version in [DtlsVersion::Dtls12, DtlsVersion::Dtls13, DtlsVersion::Auto] {
+            let now = Instant::now();
+            let mut server = new_dtls(now, version);
+            server.set_active(false);
+            server.start(now).unwrap();
+
+            // More fragments than the receive queue holds, which is 30. Fewer than the 64
+            // datagrams an auto-sensing server retains before it refuses for that reason.
+            for message_seq in 100..140 {
+                server.handle_receive(&early_fragment(message_seq)).unwrap();
+            }
+        }
     }
 }
