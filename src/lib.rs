@@ -2251,7 +2251,12 @@ impl Rtc {
                 if *state == RtcState::Alive {
                     dtls.maybe_start(false, recv_time.max(*last_now))?;
                 }
-                dtls.handle_receive(dtls_packet)?;
+                if let Err(error) = dtls.handle_receive(dtls_packet) {
+                    // A DTLS error leaves the session unrecoverable. Close the RTC so
+                    // it does not keep taking input for a dead session.
+                    *state = RtcState::Closed;
+                    return Err(error.into());
+                }
             }
             Rtp(rtp) => session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake()),
             Rtcp(rtcp) => session.handle_rtcp_receive(recv_time, rtcp, &mut readiness.wake()),
