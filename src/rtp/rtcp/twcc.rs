@@ -301,7 +301,8 @@ impl TwccRecvRegister {
     /// Extend the TWCC sequence number of a received packet, or `None` if it wraps back
     /// before sequence number 0.
     pub fn extend_seq(&self, seq: u16) -> Option<TwccSeq> {
-        let prev = self.max_seq().map(|s| *s);
+        // With zero retained receipts, a report drains the entire queue.
+        let prev = self.max_seq().or(self.trimmed_to).map(|s| *s);
         let extended = extend_u16(prev, seq);
 
         // Extending backwards past 0 wraps around to near u64::MAX. That can't be reported,
@@ -1661,22 +1662,6 @@ mod test {
         assert!(reg.loss().is_some());
     }
 
-    /// Receives `seqs` one millisecond apart, starting at `now`.
-    fn receive(reg: &mut TwccRecvRegister, seqs: impl IntoIterator<Item = u64>, now: &mut Instant) {
-        for seq in seqs {
-            reg.update_seq(seq.into(), *now);
-            *now += Duration::from_millis(1);
-        }
-    }
-
-    fn send_register_with(seqs: std::ops::RangeInclusive<u64>, now: Instant) -> TwccSendRegister {
-        let mut send = TwccSendRegister::new(1000);
-        for seq in seqs {
-            send.register_seq(TwccPacketId::new(seq), now, 100);
-        }
-        send
-    }
-
     #[test]
     fn late_packet_before_trimmed_history_does_not_report_losses() {
         let mut now = Instant::now();
@@ -1704,6 +1689,22 @@ mod test {
             .map(|r| *r.seq())
             .collect();
         assert_eq!(lost_but_received, Vec::<u64>::new());
+    }
+
+    fn send_register_with(seqs: std::ops::RangeInclusive<u64>, now: Instant) -> TwccSendRegister {
+        let mut send = TwccSendRegister::new(1000);
+        for seq in seqs {
+            send.register_seq(TwccPacketId::new(seq), now, 100);
+        }
+        send
+    }
+
+    /// Receives `seqs` one millisecond apart, starting at `now`.
+    fn receive(reg: &mut TwccRecvRegister, seqs: impl IntoIterator<Item = u64>, now: &mut Instant) {
+        for seq in seqs {
+            reg.update_seq(seq.into(), *now);
+            *now += Duration::from_millis(1);
+        }
     }
 
     #[test]
@@ -1744,18 +1745,11 @@ mod test {
                 let Some(report) = recv.build_report(1100) else {
                     continue;
                 };
-                // Every packet we've been told about as missing must really not have been
-                // received before the report was built, unless it arrives later.
-                // Anything the register once reported as received must never be reported
-                // missing in a later report, which is what a rewind past trimmed
-                // history causes.
                 let max = recv.max_seq().unwrap();
                 for (seq, status, _) in report.into_iter(time_zero, max) {
-                    if status == PacketStatus::NotReceived
-                        && !recv.queue.iter().any(|r| r.seq == seq)
-                    {
+                    if status == PacketStatus::NotReceived {
                         assert!(
-                            !received.contains(&*seq) || recv.trimmed_to.is_none_or(|t| seq > t),
+                            !received.contains(&*seq),
                             "keep={keep}: received {} reported missing",
                             *seq
                         );
@@ -1795,22 +1789,22 @@ mod test {
     #[test]
     fn late_packet_before_trim_boundary_is_ignored_but_counted() {
         let mut now = Instant::now();
-        let mut recv = TwccRecvRegister::new(10);
+        let mut recv = TwccRecvRegister::new(1);
 
-        receive(&mut recv, 10..=100, &mut now);
-        let _ = recv.build_report(1100).unwrap();
-        let front = recv.queue.front().map(|r| *r.seq).unwrap();
-        assert!(front > 10);
+        receive(&mut recv, [10, 12, 14], &mut now);
+        recv.build_report(1100).unwrap();
 
-        // Older than the oldest remembered packet, and at/below a drained one.
-        let before = recv.queue.len();
-        receive(&mut recv, [5, 11, front - 1], &mut now);
-        assert_eq!(recv.queue.len(), before);
+        // We trimmed through 12. Count 11 locally without reporting 12 as lost.
+        receive(&mut recv, [11], &mut now);
         assert!(!recv.has_unreported());
         assert!(recv.build_report(1100).is_none());
+        assert_eq!(recv.loss(), Some(1.0 / 5.0));
 
-        // Reception is still accounted for in the loss statistics.
-        assert!(recv.loss().is_some());
+        // A duplicate at the boundary stays ignored, but the gap above it is safe.
+        receive(&mut recv, [12], &mut now);
+        assert!(!recv.has_unreported());
+        receive(&mut recv, [13], &mut now);
+        assert_eq!(recv.build_report(1100).unwrap().base_seq, 13);
     }
 
     #[test]
