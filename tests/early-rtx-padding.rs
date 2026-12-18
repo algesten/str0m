@@ -12,7 +12,7 @@ use str0m::crypto::dtls::{KeyingMaterial, SrtpProfile};
 use str0m::media::{Direction, MediaKind, Mid, Simulcast, SimulcastLayer};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::rtcp::Rtcp;
-use str0m::rtp::{ExtensionValues, RawPacket, RtpHeader};
+use str0m::rtp::{ExtensionValues, RawPacket, RtpHeader, Ssrc};
 use str0m::{Event, Input, Output};
 
 mod common;
@@ -73,6 +73,57 @@ fn authenticated_padding_is_reported_before_main_ssrc_discovery() {
             }
         }
     }
+}
+
+#[test]
+fn feedback_names_an_ssrc_that_delivered_packets() {
+    const SILENT_SSRC: u32 = 1111111111;
+
+    for rtp_mode in [false, true] {
+        let (mut receiver, mut srtp, mid) = receiver(rtp_mode, SrtpProfile::AEAD_AES_128_GCM);
+        // A stream the remote declared but never sends on, like an unused simulcast layer.
+        let mut direct = receiver.direct_api();
+        direct.expect_stream_rx(SILENT_SSRC.into(), None, mid, Some("l".into()));
+
+        let padding = header(mid, true, 100, 40);
+        let packet = protect(&receiver, &mut srtp, padding, 100, &[0, 0, 0, 4]);
+        inject(&mut receiver, &packet);
+        advance(&mut receiver, FEEDBACK_WAIT);
+        assert_eq!(feedback_ssrcs(&receiver), [RTX_SSRC.into()]);
+
+        // Feedback follows the stream that delivers packets now.
+        receiver.events.clear();
+        let main = header(mid, false, 200, 41);
+        let packet = protect(&receiver, &mut srtp, main, 200, &[0x10, 1, 2, 3]);
+        inject(&mut receiver, &packet);
+        advance(&mut receiver, FEEDBACK_WAIT);
+        assert_eq!(feedback_ssrcs(&receiver), [MAIN_SSRC.into()]);
+
+        // SSRC 0 probes need feedback but must not replace the media SSRC.
+        receiver.events.clear();
+        let mut probe = header(mid, false, 300, 42);
+        probe.ssrc = 0.into();
+        probe.has_padding = true;
+        let packet = protect(&receiver, &mut srtp, probe, 300, &[0, 0, 0, 4]);
+        inject(&mut receiver, &packet);
+        advance(&mut receiver, FEEDBACK_WAIT);
+        assert_eq!(feedback(&receiver), [(42, true)]);
+        assert_eq!(feedback_ssrcs(&receiver), [MAIN_SSRC.into()]);
+    }
+}
+
+fn feedback_ssrcs(receiver: &TestRtc) -> Vec<Ssrc> {
+    let mut ssrcs: Vec<Ssrc> = receiver
+        .events
+        .iter()
+        .filter_map(|(_, event)| match event.as_raw_packet() {
+            Some(RawPacket::RtcpTx(Rtcp::Twcc(twcc))) => Some(twcc.ssrc),
+            _ => None,
+        })
+        .collect();
+    assert!(!ssrcs.is_empty(), "no TWCC feedback sent");
+    ssrcs.dedup();
+    ssrcs
 }
 
 #[test]
