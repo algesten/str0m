@@ -108,17 +108,12 @@ impl Dtls {
     }
 
     pub fn start(&mut self, now: Instant) -> Result<(), DtlsError> {
-        let active = self.is_active().expect("DTLS start requires a role");
+        assert!(self.is_inited(), "DTLS start requires a role");
         assert!(!self.started, "DTLS already started");
         self.started = true;
 
-        // Initialize the backend clock before the first flight.
-        self.handle_timeout(now)?;
-        if active {
-            // Drive handshake by sending an empty packet to trigger ClientHello.
-            let _ = self.handle_receive(&[]);
-        }
-        Ok(())
+        // Initialize the backend clock and start the first flight.
+        self.handle_timeout(now)
     }
 
     pub fn maybe_start(&mut self, active: bool, now: Instant) -> Result<(), DtlsError> {
@@ -348,15 +343,19 @@ mod tests {
 
     fn failing_rtc() -> crate::Rtc {
         let mut rtc = crate::Rtc::new(Instant::now());
-        rtc.dtls.instance = Box::new(FailingDtls);
+        rtc.dtls.instance = Box::new(FailingDtls { active: false });
         rtc
     }
 
     #[derive(Debug)]
-    struct FailingDtls;
+    struct FailingDtls {
+        active: bool,
+    }
 
     impl DtlsInstance for FailingDtls {
-        fn set_active(&mut self, _: bool) {}
+        fn set_active(&mut self, active: bool) {
+            self.active = active;
+        }
 
         fn handle_packet(&mut self, _: &[u8]) -> Result<(), DtlsImplError> {
             Err(DtlsImplError::ConnectionClosed)
@@ -367,6 +366,10 @@ mod tests {
         }
 
         fn handle_timeout(&mut self, _: Instant) -> Result<(), DtlsImplError> {
+            // Fail client startup. Let servers reach the send and close paths.
+            if self.active {
+                return Err(DtlsImplError::ConnectionClosed);
+            }
             Ok(())
         }
 
@@ -375,7 +378,7 @@ mod tests {
         }
 
         fn is_active(&self) -> bool {
-            false
+            self.active
         }
 
         fn protocol_version(&self) -> Option<ProtocolVersion> {
@@ -390,8 +393,13 @@ mod tests {
     #[test]
     fn dtls_send_error_closes_rtc() {
         let mut rtc = failing_rtc();
-        rtc.direct_api().start_dtls(false).unwrap();
         rtc.direct_api().start_sctp(true).unwrap();
+
+        // Before DTLS starts the write would block. Keep it for a retry.
+        rtc.poll_output().unwrap();
+        assert!(rtc.is_alive());
+
+        rtc.direct_api().start_dtls(false).unwrap();
         let err = rtc.poll_output().unwrap_err();
         assert!(matches!(err, crate::RtcError::Dtls(_)));
         assert!(!rtc.is_alive());

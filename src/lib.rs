@@ -957,6 +957,13 @@ enum RtcState {
     Closed,
 }
 
+impl RtcState {
+    fn dtls_error(&mut self, error: DtlsError) -> RtcError {
+        *self = Self::Closed;
+        error.into()
+    }
+}
+
 struct SendAddr {
     proto: net::Protocol,
     source: SocketAddr,
@@ -1345,6 +1352,9 @@ impl Rtc {
     /// the DTLS fingerprint from the setup not matching that of the TLS negotiation
     /// (since that would potentially indicate a MITM attack!).
     ///
+    /// A DTLS backend error immediately disconnects the instance. The operation
+    /// returns [`RtcError::Dtls`] and subsequent calls to `is_alive()` return `false`.
+    ///
     /// The instance can be manually disconnected using [`Rtc::disconnect()`].
     ///
     /// During shutdown, this remains `true` until [`Rtc::poll_output()`]
@@ -1574,7 +1584,9 @@ impl Rtc {
 
         self.dtls.set_active(active);
 
-        self.dtls.start(self.last_now)?;
+        self.dtls
+            .start(self.last_now)
+            .map_err(|e| self.state.dtls_error(e))?;
 
         Ok(())
     }
@@ -1723,7 +1735,9 @@ impl Rtc {
         }
 
         if self.state == RtcState::Alive && self.send_addr.is_some() {
-            self.dtls.maybe_start(true, self.last_now)?;
+            self.dtls
+                .maybe_start(true, self.last_now)
+                .map_err(|e| self.state.dtls_error(e))?;
         }
 
         // Handle DTLS timeout before polling output so any retransmit packets
@@ -1733,12 +1747,9 @@ impl Rtc {
             if timeout <= self.last_now {
                 self.next_dtls_timeout = None;
 
-                if let Err(error) = self.dtls.handle_timeout(self.last_now) {
-                    // A failed timer transition leaves DTLS unrecoverable. Close the
-                    // RTC so continued polling cannot expose the same due timeout again.
-                    self.disconnect();
-                    return Err(error.into());
-                }
+                self.dtls
+                    .handle_timeout(self.last_now)
+                    .map_err(|e| self.state.dtls_error(e))?;
             }
         }
 
@@ -1811,7 +1822,7 @@ impl Rtc {
                     return Ok(Some(Output::Event(Event::Closed)));
                 }
                 other => {
-                    return Err(RtcError::Dtls(DtlsError::Io(std::io::Error::other(
+                    return Err(self.state.dtls_error(DtlsError::Io(std::io::Error::other(
                         format!("Unexpected DTLS output: {other:?}"),
                     ))));
                 }
@@ -1824,24 +1835,16 @@ impl Rtc {
 
         while let Some(e) = self.sctp.poll() {
             match e {
+                // Once close_notify has started we cannot write more application data.
+                SctpEvent::Transmit { .. } if self.close_dtls_started => continue,
                 SctpEvent::Transmit { mut packets } => {
                     if let Some(v) = packets.front() {
                         if let Err(e) = self.dtls.handle_input(v) {
                             if is_would_block(&e) {
                                 self.sctp.push_back_transmit(packets);
                                 break;
-                            } else if self.state == RtcState::Closing {
-                                debug!(
-                                    "Dropping SCTP transmit while closing after DTLS error: {e}"
-                                );
-                                packets.pop_front();
-                                if !packets.is_empty() {
-                                    self.sctp.push_back_transmit(packets);
-                                }
-                                return Ok(None);
-                            } else {
-                                return Err(e.into());
                             }
+                            return Err(self.state.dtls_error(e));
                         }
 
                         packets.pop_front();
@@ -2121,7 +2124,7 @@ impl Rtc {
 
     fn start_dtls_close(&mut self) -> Result<(), RtcError> {
         if !self.close_dtls_started {
-            self.dtls.close()?;
+            self.dtls.close().map_err(|e| self.state.dtls_error(e))?;
             self.close_dtls_started = true;
         }
 
@@ -2246,17 +2249,13 @@ impl Rtc {
                 drop(readiness.wake());
             }
             Dtls(dtls_packet) => {
-                // A failed receive can still change DTLS state and timers.
                 let _wake = readiness.wake();
                 if *state == RtcState::Alive {
-                    dtls.maybe_start(false, recv_time.max(*last_now))?;
+                    dtls.maybe_start(false, recv_time.max(*last_now))
+                        .map_err(|e| state.dtls_error(e))?;
                 }
-                if let Err(error) = dtls.handle_receive(dtls_packet) {
-                    // A DTLS error leaves the session unrecoverable. Close the RTC so
-                    // it does not keep taking input for a dead session.
-                    *state = RtcState::Closed;
-                    return Err(error.into());
-                }
+                dtls.handle_receive(dtls_packet)
+                    .map_err(|e| state.dtls_error(e))?;
             }
             Rtp(rtp) => session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake()),
             Rtcp(rtcp) => session.handle_rtcp_receive(recv_time, rtcp, &mut readiness.wake()),
