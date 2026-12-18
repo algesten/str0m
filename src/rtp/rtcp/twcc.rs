@@ -246,6 +246,12 @@ pub struct TwccRecvRegister {
     /// Index into queue from where we start reporting on next build_report().
     report_from: usize,
 
+    /// Highest sequence number dropped from the front of the queue after being reported.
+    ///
+    /// A packet at or below this can't be reported again: the packets that were dropped
+    /// between it and the front of the queue would be reported as not received.
+    trimmed_to: Option<TwccSeq>,
+
     /// Interims built in this for every build_report.
     interims: VecDeque<ChunkInterim>,
 
@@ -277,6 +283,7 @@ impl TwccRecvRegister {
             keep_reported,
             queue: VecDeque::new(),
             report_from: 0,
+            trimmed_to: None,
             interims: VecDeque::new(),
             time_start: None,
             generated_reports: 0,
@@ -310,6 +317,16 @@ impl TwccRecvRegister {
 
     pub fn update_seq(&mut self, seq: TwccSeq, time: Instant) {
         self.receive_window.record_seq(seq);
+
+        // A late packet from before the trimmed history would rewind `report_from` past
+        // packets we have already forgotten, turning them into reported losses.
+        if self.trimmed_to.is_some_and(|trimmed| seq <= trimmed) {
+            trace!(
+                "Ignoring TWCC sequence number before reported history: {}",
+                *seq
+            );
+            return;
+        }
 
         match self.queue.binary_search_by_key(&seq, |r| r.seq) {
             Ok(_) => {
@@ -495,6 +512,7 @@ impl TwccRecvRegister {
         // clean up
         if self.report_from > self.keep_reported {
             let to_remove = self.report_from - self.keep_reported;
+            self.trimmed_to = self.queue.get(to_remove - 1).map(|r| r.seq);
             self.queue.drain(..to_remove);
             self.report_from -= to_remove;
         }
@@ -1641,6 +1659,147 @@ mod test {
         reg.update_seq(0.into(), now);
         reg.update_seq(u64::MAX.into(), now);
         assert!(reg.loss().is_some());
+    }
+
+    /// Receives `seqs` one millisecond apart, starting at `now`.
+    fn receive(reg: &mut TwccRecvRegister, seqs: impl IntoIterator<Item = u64>, now: &mut Instant) {
+        for seq in seqs {
+            reg.update_seq(seq.into(), *now);
+            *now += Duration::from_millis(1);
+        }
+    }
+
+    fn send_register_with(seqs: std::ops::RangeInclusive<u64>, now: Instant) -> TwccSendRegister {
+        let mut send = TwccSendRegister::new(1000);
+        for seq in seqs {
+            send.register_seq(TwccPacketId::new(seq), now, 100);
+        }
+        send
+    }
+
+    #[test]
+    fn late_packet_before_trimmed_history_does_not_report_losses() {
+        let mut now = Instant::now();
+        let mut send = send_register_with(0..=101, now);
+        let mut recv = TwccRecvRegister::new(100);
+
+        receive(&mut recv, 1..=101, &mut now);
+        // This report is lost on the wire. It also trims the already reported history.
+        let _lost = recv.build_report(1100).unwrap();
+
+        // Packet 0 is older than anything still remembered.
+        receive(&mut recv, [0], &mut now);
+        let second = recv.build_report(1100);
+
+        // The late packet is not reportable, and must not drag the trimmed packets back
+        // into a report as missing.
+        if let Some(report) = second {
+            send.apply_report(report, now).unwrap().for_each(drop);
+        }
+
+        let lost_but_received: Vec<_> = send
+            .into_iter()
+            .filter(|r| (1..=101).contains(&*r.seq()))
+            .filter(|r| r.remote_recv_time().is_none() && r.recv_report.is_some())
+            .map(|r| *r.seq())
+            .collect();
+        assert_eq!(lost_but_received, Vec::<u64>::new());
+    }
+
+    #[test]
+    fn reordered_arrival_never_reports_a_received_packet_as_missing() {
+        // Deterministic xorshift so the reordering is reproducible.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for keep in [1, 5, 100] {
+            let mut now = Instant::now();
+            let time_zero = now;
+            let mut recv = TwccRecvRegister::new(keep);
+            let mut received = std::collections::HashSet::new();
+
+            // Arrival order: ascending with packets delayed by up to 300 positions.
+            let mut order: Vec<u64> = (0..2000).collect();
+            for i in 0..order.len() {
+                let j = (i + (next() % 300) as usize).min(order.len() - 1);
+                order.swap(i, j);
+            }
+
+            for (n, seq) in order.into_iter().enumerate() {
+                let Some(ext) = recv.extend_seq(seq as u16) else {
+                    continue;
+                };
+                recv.update_seq(ext, now);
+                now += Duration::from_millis(1);
+                received.insert(*ext);
+
+                if n % 7 != 0 {
+                    continue;
+                }
+                let Some(report) = recv.build_report(1100) else {
+                    continue;
+                };
+                // Every packet we've been told about as missing must really not have been
+                // received before the report was built, unless it arrives later.
+                // Anything the register once reported as received must never be reported
+                // missing in a later report, which is what a rewind past trimmed
+                // history causes.
+                let max = recv.max_seq().unwrap();
+                for (seq, status, _) in report.into_iter(time_zero, max) {
+                    if status == PacketStatus::NotReceived
+                        && !recv.queue.iter().any(|r| r.seq == seq)
+                    {
+                        assert!(
+                            !received.contains(&*seq) || recv.trimmed_to.is_none_or(|t| seq > t),
+                            "keep={keep}: received {} reported missing",
+                            *seq
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn late_packet_within_kept_history_is_still_reported() {
+        let mut now = Instant::now();
+        let mut recv = TwccRecvRegister::new(100);
+
+        receive(&mut recv, (0..=100).filter(|s| *s != 50), &mut now);
+        let _ = recv.build_report(1100).unwrap();
+
+        // 50 is within the kept history, so it is reported (together with the received
+        // packets after it) in the next report.
+        receive(&mut recv, [50], &mut now);
+        assert!(recv.has_unreported());
+        let report = recv.build_report(1100).unwrap();
+        assert_eq!(report.base_seq, 50);
+    }
+
+    #[test]
+    fn late_packet_before_trim_boundary_is_ignored_but_counted() {
+        let mut now = Instant::now();
+        let mut recv = TwccRecvRegister::new(10);
+
+        receive(&mut recv, 10..=100, &mut now);
+        let _ = recv.build_report(1100).unwrap();
+        let front = recv.queue.front().map(|r| *r.seq).unwrap();
+        assert!(front > 10);
+
+        // Older than the oldest remembered packet, and at/below a drained one.
+        let before = recv.queue.len();
+        receive(&mut recv, [5, 11, front - 1], &mut now);
+        assert_eq!(recv.queue.len(), before);
+        assert!(!recv.has_unreported());
+        assert!(recv.build_report(1100).is_none());
+
+        // Reception is still accounted for in the loss statistics.
+        assert!(recv.loss().is_some());
     }
 
     #[test]
