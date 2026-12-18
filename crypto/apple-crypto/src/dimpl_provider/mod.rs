@@ -1,7 +1,7 @@
-//! Apple CommonCrypto cryptographic provider for dimpl.
+//! Apple CryptoKit cryptographic provider for dimpl.
 //!
 //! This module implements the dimpl crypto provider traits using
-//! Apple's Security framework and CommonCrypto for cryptographic operations.
+//! Apple's platform cryptography through the Swift bridge.
 
 #![allow(unsafe_code)]
 
@@ -13,7 +13,9 @@ mod sign;
 
 use dimpl::crypto::{CryptoProvider, SecureRandom};
 
-/// Get the Apple Security Framework based crypto provider for dimpl.
+use crate::platform_crypto;
+
+/// Get the Apple CryptoKit based crypto provider for dimpl.
 pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: cipher_suite::ALL_CIPHER_SUITES,
@@ -32,9 +34,7 @@ pub(crate) struct AppleSecureRandom;
 
 impl SecureRandom for AppleSecureRandom {
     fn fill(&self, buf: &mut [u8]) -> Result<(), dimpl::CryptoError> {
-        use security_framework::random::SecRandom;
-        let rng = SecRandom::default();
-        rng.copy_bytes(buf)
+        platform_crypto::random(buf)
             .map_err(|_| dimpl::CryptoError::OperationFailed(dimpl::CryptoOperation::FillRandom))
     }
 }

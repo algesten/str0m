@@ -1,58 +1,24 @@
-//! Signing and key loading implementations for Apple platforms using Security framework.
+//! ECDSA signing and key loading using CryptoKit, with ASN.1 parsing in Rust.
 
-use std::ffi::c_void;
-use std::str;
-
-use core_foundation::base::{CFType, TCFType};
-use core_foundation::data::CFData;
-use core_foundation::dictionary::CFMutableDictionary;
-use core_foundation::number::CFNumber;
-use core_foundation::string::CFString;
 use der::Decode;
-use dimpl::crypto::Buf;
+use dimpl::crypto::{Buf, HashAlgorithm, KeyProvider};
+use dimpl::crypto::{SignatureAlgorithm, SignatureVerifier, SigningKey as SigningKeyTrait};
 use dimpl::{CryptoError, CryptoOperation};
-use security_framework::key::{Algorithm, SecKey};
 use spki::ObjectIdentifier;
 use x509_cert::Certificate as X509Certificate;
 
-use dimpl::crypto::{HashAlgorithm, KeyProvider};
-use dimpl::crypto::{SignatureAlgorithm, SignatureVerifier, SigningKey as SigningKeyTrait};
+use crate::platform_crypto;
 
-// Security framework FFI bindings
-#[link(name = "Security", kind = "framework")]
-unsafe extern "C" {
-    static kSecAttrKeyType: core_foundation::string::CFStringRef;
-    static kSecAttrKeyTypeECSECPrimeRandom: core_foundation::string::CFStringRef;
-    static kSecAttrKeyClass: core_foundation::string::CFStringRef;
-    static kSecAttrKeyClassPrivate: core_foundation::string::CFStringRef;
-    static kSecAttrKeyClassPublic: core_foundation::string::CFStringRef;
-    static kSecAttrKeySizeInBits: core_foundation::string::CFStringRef;
-
-    fn SecKeyCreateWithData(
-        key_data: *const c_void,
-        attributes: *const c_void,
-        error: *mut *const c_void,
-    ) -> *mut c_void;
-}
-
-/// ECDSA signing key implementation using Security framework.
 struct EcdsaSigningKey {
-    key: SecKey,
-    curve: EcCurve,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum EcCurve {
-    P256,
-    P384,
+    key: platform_crypto::EcKey,
+    curve: platform_crypto::EcCurve,
 }
 
 impl std::fmt::Debug for EcdsaSigningKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.curve {
-            EcCurve::P256 => f.debug_tuple("EcdsaSigningKey::P256").finish(),
-            EcCurve::P384 => f.debug_tuple("EcdsaSigningKey::P384").finish(),
-        }
+        f.debug_struct("EcdsaSigningKey")
+            .field("curve", &self.curve)
+            .finish_non_exhaustive()
     }
 }
 
@@ -70,30 +36,18 @@ impl SigningKeyTrait for EcdsaSigningKey {
                 requested: hash_alg,
             });
         }
-
-        // Sized to the largest hash size we support.
-        let mut hash_buffer = [0; 48];
-
-        // Hash the data first (Security framework needs pre-hashed data for digest algorithms)
-        let (hash_length, algorithm) = match self.curve {
-            EcCurve::P256 => {
-                hash_buffer[..32].copy_from_slice(&crate::cryptokit::sha256(data));
-                (32, Algorithm::ECDSASignatureDigestX962SHA256)
-            }
-            EcCurve::P384 => {
-                hash_buffer.copy_from_slice(&crate::cryptokit::sha384(data));
-                (48, Algorithm::ECDSASignatureDigestX962SHA384)
-            }
+        let hash = match hash_alg {
+            HashAlgorithm::SHA256 => platform_crypto::EcHash::Sha256,
+            HashAlgorithm::SHA384 => platform_crypto::EcHash::Sha384,
+            _ => unreachable!("signing policy only permits SHA-256 or SHA-384"),
         };
-
-        // Sign using Security framework
+        let mut signature = [0; 104];
         let signature = self
             .key
-            .create_signature(algorithm, &hash_buffer[..hash_length])
+            .sign(hash, data, &mut signature)
             .map_err(|_| CryptoError::OperationFailed(CryptoOperation::Sign))?;
-
         out.clear();
-        out.extend_from_slice(&signature);
+        out.extend_from_slice(signature);
         Ok(())
     }
 
@@ -103,165 +57,87 @@ impl SigningKeyTrait for EcdsaSigningKey {
 
     fn hash_algorithm(&self) -> HashAlgorithm {
         match self.curve {
-            EcCurve::P256 => HashAlgorithm::SHA256,
-            EcCurve::P384 => HashAlgorithm::SHA384,
+            platform_crypto::EcCurve::P256 => HashAlgorithm::SHA256,
+            platform_crypto::EcCurve::P384 => HashAlgorithm::SHA384,
         }
     }
 
     fn supported_hash_algorithms(&self) -> &[HashAlgorithm] {
-        // Apple Security framework locks the hash to the curve at
-        // key-load time; only one is supported.
+        // Keep the provider's existing curve/hash signing policy.
         match self.curve {
-            EcCurve::P256 => &[HashAlgorithm::SHA256],
-            EcCurve::P384 => &[HashAlgorithm::SHA384],
+            platform_crypto::EcCurve::P256 => &[HashAlgorithm::SHA256],
+            platform_crypto::EcCurve::P384 => &[HashAlgorithm::SHA384],
         }
     }
 }
 
-/// Key provider implementation.
 #[derive(Debug)]
 pub(super) struct AppleCryptoKeyProvider;
 
 impl KeyProvider for AppleCryptoKeyProvider {
     fn load_private_key(&self, key_der: &[u8]) -> Result<Box<dyn SigningKeyTrait>, CryptoError> {
-        // Try to check if it's PEM encoded first
-        if let Ok(pem_str) = str::from_utf8(key_der) {
-            if pem_str.contains("-----BEGIN") {
-                if let Ok((_label, doc)) = pkcs8::Document::from_pem(pem_str) {
-                    return self.load_private_key(doc.as_bytes());
-                }
+        if let Ok(pem) = std::str::from_utf8(key_der) {
+            if pem.contains("-----BEGIN") {
+                let (_, doc) = pkcs8::SecretDocument::from_pem(pem)
+                    .map_err(|_| CryptoError::InvalidPrivateKey)?;
+                return self.load_private_key(doc.as_bytes());
             }
         }
 
-        // Extract raw key bytes in format Apple expects
-        let (curve, apple_key_data) =
-            extract_apple_key_data(key_der).map_err(|_| CryptoError::InvalidPrivateKey)?;
-
-        let key_size = match curve {
-            EcCurve::P256 => 256,
-            EcCurve::P384 => 384,
-        };
-
-        // Create key attributes for EC private key
-        let key_data = CFData::from_buffer(&apple_key_data);
-
-        // Build attributes dictionary using CFMutableDictionary
-        let attributes = unsafe {
-            let mut dict: CFMutableDictionary<CFString, CFType> = CFMutableDictionary::new();
-
-            let key_type_key = CFString::wrap_under_get_rule(kSecAttrKeyType);
-            let key_type_value = CFString::wrap_under_get_rule(kSecAttrKeyTypeECSECPrimeRandom);
-            dict.set(key_type_key, key_type_value.as_CFType());
-
-            let key_class_key = CFString::wrap_under_get_rule(kSecAttrKeyClass);
-            let key_class_value = CFString::wrap_under_get_rule(kSecAttrKeyClassPrivate);
-            dict.set(key_class_key, key_class_value.as_CFType());
-
-            let key_size_key = CFString::wrap_under_get_rule(kSecAttrKeySizeInBits);
-            let key_size_value = CFNumber::from(key_size);
-            dict.set(key_size_key, key_size_value.as_CFType());
-
-            dict
-        };
-
-        // Create key from data
-        let mut error: core_foundation::error::CFErrorRef = std::ptr::null_mut();
-        let key_ref = unsafe {
-            SecKeyCreateWithData(
-                key_data.as_concrete_TypeRef() as *const _,
-                attributes.as_concrete_TypeRef() as *const _,
-                &mut error as *mut _ as *mut *const c_void,
-            )
-        };
-
-        if key_ref.is_null() {
-            return Err(CryptoError::InvalidPrivateKey);
-        }
-
-        let key = unsafe { SecKey::wrap_under_create_rule(key_ref as *mut _) };
-
+        let (curve, key) = load_ec_key(key_der).map_err(|_| CryptoError::InvalidPrivateKey)?;
         Ok(Box::new(EcdsaSigningKey { key, curve }))
     }
 }
 
-/// Extract raw EC private key bytes for Apple Security framework from PKCS#8 or SEC1 format.
-/// Apple's SecKeyCreateWithData for EC private keys expects the raw key data in the format:
-/// For private keys: 04 || X || Y || D (uncompressed public point + private scalar)
-/// For P-256: 1 + 32 + 32 + 32 = 97 bytes
-/// For P-384: 1 + 48 + 48 + 48 = 145 bytes
-fn extract_apple_key_data(key_der: &[u8]) -> Result<(EcCurve, Vec<u8>), String> {
-    // Try PKCS#8 format first - extract the SEC1 ECPrivateKey from inside
-    let sec1_data = pkcs8::PrivateKeyInfoRef::from_der(key_der).map_or_else(
-        |_| key_der.to_vec(),
-        |info| info.private_key.as_bytes().to_vec(),
-    );
-
-    // Parse SEC1 ECPrivateKey structure to extract raw bytes
-    let ec_key = sec1::EcPrivateKey::try_from(sec1_data.as_slice())
-        .map_err(|e| format!("Failed to parse SEC1 ECPrivateKey: {e}"))?;
-
-    let private_key_bytes = ec_key.private_key;
-    let private_key_len = private_key_bytes.len();
-
-    // Determine curve from parameters or key length
-    let curve = if let Some(params) = &ec_key.parameters {
-        match params {
-            sec1::EcParameters::NamedCurve(oid) => {
-                let p256_oid = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
-                let p384_oid = ObjectIdentifier::new_unwrap("1.3.132.0.34");
-
-                if *oid == p256_oid {
-                    EcCurve::P256
-                } else if *oid == p384_oid {
-                    EcCurve::P384
-                } else {
-                    return Err(format!("Unsupported EC curve OID: {oid}"));
-                }
-            }
+fn load_ec_key(key_der: &[u8]) -> Result<(platform_crypto::EcCurve, platform_crypto::EcKey), ()> {
+    let pkcs8 = pkcs8::PrivateKeyInfoRef::from_der(key_der).ok();
+    let (sec1_der, outer_curve) = if let Some(info) = &pkcs8 {
+        if info.algorithm.oid != OID_EC_PUBLIC_KEY {
+            return Err(());
         }
-    } else if private_key_len == 32 {
-        EcCurve::P256
-    } else if private_key_len == 48 {
-        EcCurve::P384
+        let curve = info
+            .algorithm
+            .parameters
+            .map(|p| p.decode_as::<ObjectIdentifier>().map_err(|_| ()))
+            .transpose()?;
+        (info.private_key.as_bytes(), curve)
     } else {
-        return Err(format!(
-            "Could not determine EC curve from key length: {private_key_len}"
-        ));
+        (key_der, None)
     };
-
-    // Apple's SecKeyCreateWithData for EC private keys expects:
-    // 04 || X (coord_size bytes) || Y (coord_size bytes) || D (private key, coord_size bytes)
-    // This is the uncompressed public point followed by the private scalar
-    let public_key_bytes = ec_key
-        .public_key
-        .as_ref()
-        .ok_or_else(|| "EC private key missing public key component".to_string())?;
-
-    let coord_size = match curve {
-        EcCurve::P256 => 32,
-        EcCurve::P384 => 48,
-    };
-
-    // Public key should be uncompressed format: 04 || X || Y
-    let expected_pub_len = 1 + 2 * coord_size;
-    if public_key_bytes.len() != expected_pub_len {
-        return Err(format!(
-            "Unexpected public key length: {} (expected {})",
-            public_key_bytes.len(),
-            expected_pub_len
-        ));
+    let ec_key = sec1::EcPrivateKey::try_from(sec1_der).map_err(|_| ())?;
+    let inner_curve = ec_key.parameters.map(|p| match p {
+        sec1::EcParameters::NamedCurve(oid) => oid,
+    });
+    if let (Some(outer), Some(inner)) = (outer_curve, inner_curve) {
+        if outer != inner {
+            return Err(());
+        }
     }
 
-    // Build Apple format: 04 || X || Y || D
-    // The public key already has the 04 prefix
-    let mut apple_key_data = Vec::with_capacity(expected_pub_len + coord_size);
-    apple_key_data.extend_from_slice(public_key_bytes.as_ref()); // 04 || X || Y
-    apple_key_data.extend_from_slice(private_key_bytes); // D
-
-    Ok((curve, apple_key_data))
+    let curve = match outer_curve.or(inner_curve) {
+        Some(OID_P256) => platform_crypto::EcCurve::P256,
+        Some(OID_P384) => platform_crypto::EcCurve::P384,
+        Some(_) => return Err(()),
+        None => match ec_key.private_key.len() {
+            32 => platform_crypto::EcCurve::P256,
+            48 => platform_crypto::EcCurve::P384,
+            _ => return Err(()),
+        },
+    };
+    let key = platform_crypto::EcKey::import(curve, ec_key.private_key).map_err(|_| ())?;
+    if let Some(public) = ec_key.public_key {
+        let mut derived_public = [0; 97];
+        if public != key.public_key(&mut derived_public).map_err(|_| ())? {
+            return Err(());
+        }
+    }
+    Ok((curve, key))
 }
 
-/// Signature verifier implementation.
+const OID_EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+const OID_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+const OID_P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+
 #[derive(Debug)]
 pub(super) struct AppleCryptoSignatureVerifier;
 
@@ -277,45 +153,24 @@ impl SignatureVerifier for AppleCryptoSignatureVerifier {
         if sig_alg != SignatureAlgorithm::ECDSA {
             return Err(CryptoError::UnsupportedSignatureAlgorithm(sig_alg));
         }
-
         let cert =
             X509Certificate::from_der(cert_der).map_err(|_| CryptoError::CertificateParseFailed)?;
         let spki = cert.tbs_certificate().subject_public_key_info();
-
-        const OID_EC_PUBLIC_KEY: ObjectIdentifier =
-            ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
-
         if spki.algorithm.oid != OID_EC_PUBLIC_KEY {
             return Err(CryptoError::UnsupportedPublicKeyAlgorithm);
         }
-
-        let pubkey_bytes = spki
+        let public = spki
             .subject_public_key
             .as_bytes()
             .ok_or(CryptoError::InvalidSubjectPublicKey)?;
-
-        // Determine key size from public key length or algorithm parameters
-        let key_size = if pubkey_bytes.len() == 65 {
-            256 // P-256: 1 byte prefix + 32 bytes X + 32 bytes Y
-        } else if pubkey_bytes.len() == 97 {
-            384 // P-384: 1 byte prefix + 48 bytes X + 48 bytes Y
-        } else {
-            return Err(CryptoError::InvalidSubjectPublicKey);
+        let (curve, group) = match public.len() {
+            65 => (platform_crypto::EcCurve::P256, dimpl::NamedGroup::Secp256r1),
+            97 => (platform_crypto::EcCurve::P384, dimpl::NamedGroup::Secp384r1),
+            _ => return Err(CryptoError::InvalidSubjectPublicKey),
         };
-
-        // Sized to the largest hash size we support.
-        let mut hash_buffer = [0; 48];
-
-        // Hash the data
-        let (hash_length, algorithm) = match hash_alg {
-            HashAlgorithm::SHA256 => {
-                hash_buffer[..32].copy_from_slice(&crate::cryptokit::sha256(data));
-                (32, Algorithm::ECDSASignatureDigestX962SHA256)
-            }
-            HashAlgorithm::SHA384 => {
-                hash_buffer.copy_from_slice(&crate::cryptokit::sha384(data));
-                (48, Algorithm::ECDSASignatureDigestX962SHA384)
-            }
+        let hash = match hash_alg {
+            HashAlgorithm::SHA256 => platform_crypto::EcHash::Sha256,
+            HashAlgorithm::SHA384 => platform_crypto::EcHash::Sha384,
             _ => {
                 return Err(CryptoError::UnsupportedSignaturePair {
                     signature: sig_alg,
@@ -323,64 +178,260 @@ impl SignatureVerifier for AppleCryptoSignatureVerifier {
                 });
             }
         };
-
-        // Create public key from data
-        let key_data = CFData::from_buffer(pubkey_bytes);
-
-        // Build attributes dictionary using CFMutableDictionary
-        let attributes = unsafe {
-            let mut dict: CFMutableDictionary<CFString, CFType> = CFMutableDictionary::new();
-
-            let key_type_key = CFString::wrap_under_get_rule(kSecAttrKeyType);
-            let key_type_value = CFString::wrap_under_get_rule(kSecAttrKeyTypeECSECPrimeRandom);
-            dict.set(key_type_key, key_type_value.as_CFType());
-
-            let key_class_key = CFString::wrap_under_get_rule(kSecAttrKeyClass);
-            let key_class_value = CFString::wrap_under_get_rule(kSecAttrKeyClassPublic);
-            dict.set(key_class_key, key_class_value.as_CFType());
-
-            let key_size_key = CFString::wrap_under_get_rule(kSecAttrKeySizeInBits);
-            let key_size_value = CFNumber::from(key_size);
-            dict.set(key_size_key, key_size_value.as_CFType());
-
-            dict
-        };
-
-        // Create key from data
-        let mut error: core_foundation::error::CFErrorRef = std::ptr::null_mut();
-        let key_ref = unsafe {
-            SecKeyCreateWithData(
-                key_data.as_concrete_TypeRef() as *const _,
-                attributes.as_concrete_TypeRef() as *const _,
-                &mut error as *mut _ as *mut *const c_void,
-            )
-        };
-
-        if key_ref.is_null() {
-            return Err(CryptoError::InvalidSubjectPublicKey);
-        }
-
-        let public_key = unsafe { SecKey::wrap_under_create_rule(key_ref as *mut _) };
-
-        // Verify the signature using the high-level API
-        public_key
-            .verify_signature(algorithm, &hash_buffer[..hash_length], signature)
-            .map_err(|_| CryptoError::SignatureVerificationFailed {
-                signature: sig_alg,
-                hash: hash_alg,
-                group: if key_size == 256 {
-                    dimpl::NamedGroup::Secp256r1
-                } else {
-                    dimpl::NamedGroup::Secp384r1
+        platform_crypto::ec_verify(curve, hash, public, data, signature).map_err(
+            |error| match error {
+                platform_crypto::Error::InvalidKey => CryptoError::InvalidSubjectPublicKey,
+                _ => CryptoError::SignatureVerificationFailed {
+                    signature: sig_alg,
+                    hash: hash_alg,
+                    group,
                 },
-            })?;
-
-        Ok(())
+            },
+        )
     }
 }
 
-/// Static instance of the key provider.
 pub(super) static KEY_PROVIDER: AppleCryptoKeyProvider = AppleCryptoKeyProvider;
-
-/// Static instance of the signature verifier.
 pub(super) static SIGNATURE_VERIFIER: AppleCryptoSignatureVerifier = AppleCryptoSignatureVerifier;
+
+#[cfg(test)]
+mod tests {
+    use crate::cert;
+
+use super::*;
+    use der::Encode;
+
+    #[test]
+    fn loads_sec1_pkcs8_and_pem_for_both_curves() {
+        for (curve, oid, hash) in [
+            (platform_crypto::EcCurve::P256, OID_P256, HashAlgorithm::SHA256),
+            (platform_crypto::EcCurve::P384, OID_P384, HashAlgorithm::SHA384),
+        ] {
+            let original = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing).unwrap();
+            let mut scalar_buffer = zeroize::Zeroizing::new([0; 48]);
+            let scalar = original.private_scalar(scalar_buffer.as_mut()).unwrap();
+            let mut public_buffer = [0; 97];
+            let public = original.public_key(&mut public_buffer).unwrap();
+            for include_public in [false, true] {
+                let sec1 = zeroize::Zeroizing::new(
+                    sec1::EcPrivateKey {
+                        private_key: scalar,
+                        parameters: Some(sec1::EcParameters::NamedCurve(oid)),
+                        public_key: include_public.then_some(public),
+                    }
+                    .to_der()
+                    .unwrap(),
+                );
+                let info = pkcs8::PrivateKeyInfo::<_, _, der::asn1::BitStringRef<'_>>::new(
+                    spki::AlgorithmIdentifier {
+                        oid: OID_EC_PUBLIC_KEY,
+                        parameters: Some(oid),
+                    },
+                    der::asn1::OctetStringRef::new(&sec1).unwrap(),
+                );
+                let pkcs8 = zeroize::Zeroizing::new(info.to_der().unwrap());
+                let doc = pkcs8::SecretDocument::try_from(pkcs8.as_slice()).unwrap();
+                let pem = doc.to_pem("PRIVATE KEY", der::pem::LineEnding::LF).unwrap();
+                for encoded in [sec1.as_slice(), pkcs8.as_slice(), pem.as_bytes()] {
+                    let mut key = KEY_PROVIDER.load_private_key(encoded).unwrap();
+                    assert_eq!(key.hash_algorithm(), hash);
+                    assert_eq!(key.supported_hash_algorithms(), &[hash]);
+                    let mut signature = Buf::new();
+                    key.sign(b"message", hash, &mut signature).unwrap();
+                    platform_crypto::ec_verify(
+                        curve,
+                        match hash {
+                            HashAlgorithm::SHA256 => platform_crypto::EcHash::Sha256,
+                            HashAlgorithm::SHA384 => platform_crypto::EcHash::Sha384,
+                            _ => unreachable!(),
+                        },
+                        public,
+                        b"message",
+                        &signature,
+                    )
+                    .unwrap();
+                    let wrong_hash = if hash == HashAlgorithm::SHA256 {
+                        HashAlgorithm::SHA384
+                    } else {
+                        HashAlgorithm::SHA256
+                    };
+                    let saved = signature.to_vec();
+                    assert_eq!(
+                        key.sign(b"message", wrong_hash, &mut signature),
+                        Err(CryptoError::SigningKeyHashMismatch {
+                            key_hash: hash,
+                            requested: wrong_hash,
+                        })
+                    );
+                    assert_eq!(signature.as_ref(), saved);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_private_keys_and_inconsistent_components() {
+        assert!(matches!(
+            KEY_PROVIDER.load_private_key(b"not a private key"),
+            Err(CryptoError::InvalidPrivateKey)
+        ));
+        assert!(matches!(
+            KEY_PROVIDER.load_private_key(b"-----BEGIN PRIVATE KEY-----\ninvalid"),
+            Err(CryptoError::InvalidPrivateKey)
+        ));
+        for (curve, oid) in [(platform_crypto::EcCurve::P256, OID_P256), (platform_crypto::EcCurve::P384, OID_P384)] {
+            let key = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing).unwrap();
+            let mut scalar_buffer = zeroize::Zeroizing::new([0; 48]);
+            let scalar = key.private_scalar(scalar_buffer.as_mut()).unwrap();
+            let mut public_buffer = [0; 97];
+            let public = key.public_key(&mut public_buffer).unwrap();
+            let mut other_public_buffer = [0; 97];
+            let other_public = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing)
+                .unwrap()
+                .public_key(&mut other_public_buffer)
+                .unwrap();
+            let mut off_curve = vec![0; public.len()];
+            off_curve[0] = 4;
+            let mut wrong_prefix = public.to_vec();
+            wrong_prefix[0] = 2;
+            for invalid_public in [other_public, &off_curve, &wrong_prefix] {
+                let der = zeroize::Zeroizing::new(
+                    sec1::EcPrivateKey {
+                        private_key: scalar,
+                        parameters: Some(sec1::EcParameters::NamedCurve(oid)),
+                        public_key: Some(invalid_public),
+                    }
+                    .to_der()
+                    .unwrap(),
+                );
+                assert!(matches!(
+                    KEY_PROVIDER.load_private_key(&der),
+                    Err(CryptoError::InvalidPrivateKey)
+                ));
+            }
+            for invalid_scalar in [
+                vec![0; curve.scalar_len()],
+                vec![0xff; curve.scalar_len()],
+                vec![1; curve.scalar_len() - 1],
+            ] {
+                let der = sec1::EcPrivateKey {
+                    private_key: &invalid_scalar,
+                    parameters: Some(sec1::EcParameters::NamedCurve(oid)),
+                    public_key: Some(public),
+                }
+                .to_der()
+                .unwrap();
+                assert!(matches!(
+                    KEY_PROVIDER.load_private_key(&der),
+                    Err(CryptoError::InvalidPrivateKey)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_conflicting_or_unsupported_curve_metadata() {
+        let key = platform_crypto::EcKey::generate(platform_crypto::EcCurve::P256, platform_crypto::EcKeyPurpose::Signing).unwrap();
+        let mut scalar_buffer = zeroize::Zeroizing::new([0; 32]);
+        let scalar = key.private_scalar(scalar_buffer.as_mut()).unwrap();
+        let mut public_buffer = [0; 97];
+        let public = key.public_key(&mut public_buffer).unwrap();
+        for (outer_algorithm, outer_curve, inner_curve) in [
+            (OID_EC_PUBLIC_KEY, OID_P256, OID_P384),
+            (OID_EC_PUBLIC_KEY, OID_EC_PUBLIC_KEY, OID_P256),
+            (OID_P256, OID_P256, OID_P256),
+        ] {
+            let sec1 = zeroize::Zeroizing::new(
+                sec1::EcPrivateKey {
+                    private_key: scalar,
+                    parameters: Some(sec1::EcParameters::NamedCurve(inner_curve)),
+                    public_key: Some(public),
+                }
+                .to_der()
+                .unwrap(),
+            );
+            let info = pkcs8::PrivateKeyInfo::<_, _, der::asn1::BitStringRef<'_>>::new(
+                spki::AlgorithmIdentifier {
+                    oid: outer_algorithm,
+                    parameters: Some(outer_curve),
+                },
+                der::asn1::OctetStringRef::new(&sec1).unwrap(),
+            );
+            let encoded = zeroize::Zeroizing::new(info.to_der().unwrap());
+            assert!(matches!(
+                KEY_PROVIDER.load_private_key(&encoded),
+                Err(CryptoError::InvalidPrivateKey)
+            ));
+        }
+    }
+
+    #[test]
+    fn verification_maps_invalid_keys_and_signatures() {
+        let key = platform_crypto::EcKey::generate(platform_crypto::EcCurve::P256, platform_crypto::EcKeyPurpose::Signing).unwrap();
+        let mut public_buffer = [0; 97];
+        let public = key.public_key(&mut public_buffer).unwrap();
+        for hash in [HashAlgorithm::SHA256, HashAlgorithm::SHA384] {
+            let ec_hash = if hash == HashAlgorithm::SHA256 {
+                platform_crypto::EcHash::Sha256
+            } else {
+                platform_crypto::EcHash::Sha384
+            };
+            let mut signature_buffer = [0; 104];
+            let signature = key
+                .sign(ec_hash, b"message", &mut signature_buffer)
+                .unwrap();
+            let cert = cert::build_self_signed_certificate("test", [1; 16], public, |tbs| {
+                Ok(key
+                    .sign(platform_crypto::EcHash::Sha256, tbs, &mut [0; 72])
+                    .unwrap()
+                    .to_vec())
+            })
+            .unwrap();
+            SIGNATURE_VERIFIER
+                .verify_signature(
+                    &cert,
+                    b"message",
+                    signature,
+                    hash,
+                    SignatureAlgorithm::ECDSA,
+                )
+                .unwrap();
+            for invalid in [&[][..], &[0; 8], &signature[..signature.len() - 1]] {
+                assert_eq!(
+                    SIGNATURE_VERIFIER.verify_signature(
+                        &cert,
+                        b"message",
+                        invalid,
+                        hash,
+                        SignatureAlgorithm::ECDSA,
+                    ),
+                    Err(CryptoError::SignatureVerificationFailed {
+                        signature: SignatureAlgorithm::ECDSA,
+                        hash,
+                        group: dimpl::NamedGroup::Secp256r1,
+                    })
+                );
+            }
+            let mut off_curve = [0; 65];
+            off_curve[0] = 4;
+            let invalid_cert =
+                cert::build_self_signed_certificate("test", [1; 16], &off_curve, |tbs| {
+                    Ok(key
+                        .sign(platform_crypto::EcHash::Sha256, tbs, &mut [0; 72])
+                        .unwrap()
+                        .to_vec())
+                })
+                .unwrap();
+            assert_eq!(
+                SIGNATURE_VERIFIER.verify_signature(
+                    &invalid_cert,
+                    b"message",
+                    signature,
+                    hash,
+                    SignatureAlgorithm::ECDSA,
+                ),
+                Err(CryptoError::InvalidSubjectPublicKey)
+            );
+        }
+    }
+}

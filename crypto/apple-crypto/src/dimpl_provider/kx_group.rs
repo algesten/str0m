@@ -1,48 +1,15 @@
-//! Key exchange groups for Apple platforms using Security.framework and CryptoKit.
+//! Key exchange groups for Apple platforms using CryptoKit.
 
-use core_foundation::base::{CFType, TCFType};
-use core_foundation::data::CFData;
-use core_foundation::dictionary::CFMutableDictionary;
-use core_foundation::number::CFNumber;
-use core_foundation::string::CFString;
 use dimpl::crypto::Buf;
 use dimpl::{CryptoError, CryptoOperation};
-use security_framework::key::{GenerateKeyOptions, KeyType, SecKey};
 
 use dimpl::crypto::{ActiveKeyExchange, NamedGroup, SupportedKxGroup};
 
-use crate::cryptokit::{self, HybridKeyExchange};
+use crate::platform_crypto;
 
-// Security framework key exchange algorithm
-#[link(name = "Security", kind = "framework")]
-unsafe extern "C" {
-    static kSecKeyAlgorithmECDHKeyExchangeStandard: *const std::ffi::c_void;
-
-    fn SecKeyCopyKeyExchangeResult(
-        private_key: *const std::ffi::c_void,
-        algorithm: *const std::ffi::c_void,
-        public_key: *const std::ffi::c_void,
-        parameters: *const std::ffi::c_void,
-        error: *mut *const std::ffi::c_void,
-    ) -> *const std::ffi::c_void;
-
-    fn SecKeyCreateWithData(
-        key_data: *const std::ffi::c_void,
-        attributes: *const std::ffi::c_void,
-        error: *mut *const std::ffi::c_void,
-    ) -> *mut std::ffi::c_void;
-
-    // Key attribute constants
-    static kSecAttrKeyType: core_foundation::string::CFStringRef;
-    static kSecAttrKeyTypeECSECPrimeRandom: core_foundation::string::CFStringRef;
-    static kSecAttrKeyClass: core_foundation::string::CFStringRef;
-    static kSecAttrKeyClassPublic: core_foundation::string::CFStringRef;
-    static kSecAttrKeySizeInBits: core_foundation::string::CFStringRef;
-}
-
-/// ECDHE key exchange implementation using Security framework.
+/// platform_crypto::EcDHE key exchange implementation using CryptoKit.
 struct EcdhKeyExchange {
-    private_key: SecKey,
+    private_key: platform_crypto::EcKey,
     public_key_bytes: Buf,
     group: NamedGroup,
 }
@@ -67,36 +34,20 @@ impl std::fmt::Debug for EcdhKeyExchange {
 
 impl EcdhKeyExchange {
     fn new(group: NamedGroup, mut buf: Buf) -> Result<Self, CryptoError> {
-        let key_size = match group {
-            NamedGroup::Secp256r1 => 256,
-            NamedGroup::Secp384r1 => 384,
+        let curve = match group {
+            NamedGroup::Secp256r1 => platform_crypto::EcCurve::P256,
+            NamedGroup::Secp384r1 => platform_crypto::EcCurve::P384,
             _ => return Err(CryptoError::UnsupportedKeyExchangeGroup(group)),
         };
 
-        // Generate ephemeral EC key pair using Security framework
-        let mut options = GenerateKeyOptions::default();
-        options.set_key_type(KeyType::ec());
-        options.set_size_in_bits(key_size);
-
-        let private_key = SecKey::new(&options)
+        let private_key = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Agreement)
             .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateEphemeralKey))?;
-
-        let public_key = private_key
-            .public_key()
-            .ok_or(CryptoError::OperationFailed(
-                CryptoOperation::ComputePublicKey,
-            ))?;
-
-        // Export public key as SEC1 uncompressed point format
-        let public_key_data =
-            public_key
-                .external_representation()
-                .ok_or(CryptoError::OperationFailed(
-                    CryptoOperation::ComputePublicKey,
-                ))?;
-
+        let mut public = [0; 97];
+        let public = private_key
+            .public_key(&mut public)
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::ComputePublicKey))?;
         buf.clear();
-        buf.extend_from_slice(&public_key_data);
+        buf.extend_from_slice(public);
 
         Ok(Self {
             private_key,
@@ -112,74 +63,17 @@ impl ActiveKeyExchange for EcdhKeyExchange {
     }
 
     fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError> {
-        // Import the peer's public key
-        let peer_key_data = CFData::from_buffer(peer_pub);
-
-        let key_size = match self.group {
-            NamedGroup::Secp256r1 => 256,
-            NamedGroup::Secp384r1 => 384,
-            _ => return Err(CryptoError::UnsupportedKeyExchangeGroup(self.group)),
-        };
-
-        // Build attributes dictionary using CFMutableDictionary
-        let attributes = unsafe {
-            let mut dict: CFMutableDictionary<CFString, CFType> = CFMutableDictionary::new();
-
-            let key_type_key = CFString::wrap_under_get_rule(kSecAttrKeyType);
-            let key_type_value = CFString::wrap_under_get_rule(kSecAttrKeyTypeECSECPrimeRandom);
-            dict.set(key_type_key, key_type_value.as_CFType());
-
-            let key_class_key = CFString::wrap_under_get_rule(kSecAttrKeyClass);
-            let key_class_value = CFString::wrap_under_get_rule(kSecAttrKeyClassPublic);
-            dict.set(key_class_key, key_class_value.as_CFType());
-
-            let key_size_key = CFString::wrap_under_get_rule(kSecAttrKeySizeInBits);
-            let key_size_value = CFNumber::from(key_size);
-            dict.set(key_size_key, key_size_value.as_CFType());
-
-            dict
-        };
-
-        // Create peer public key from data
-        let mut error: core_foundation::error::CFErrorRef = std::ptr::null_mut();
-        let peer_public_key = unsafe {
-            SecKeyCreateWithData(
-                peer_key_data.as_concrete_TypeRef() as *const _,
-                attributes.as_concrete_TypeRef() as *const _,
-                &mut error as *mut _ as *mut *const std::ffi::c_void,
-            )
-        };
-
-        if peer_public_key.is_null() {
-            return Err(CryptoError::InvalidPublicKey(self.group));
-        }
-
-        let peer_public_key = unsafe { SecKey::wrap_under_create_rule(peer_public_key as *mut _) };
-
-        // Perform ECDH key exchange
-        let mut error: core_foundation::error::CFErrorRef = std::ptr::null_mut();
-
-        let shared_secret = unsafe {
-            SecKeyCopyKeyExchangeResult(
-                self.private_key.as_concrete_TypeRef() as *const _,
-                kSecKeyAlgorithmECDHKeyExchangeStandard,
-                peer_public_key.as_concrete_TypeRef() as *const _,
-                std::ptr::null(),
-                &mut error as *mut _ as *mut *const std::ffi::c_void,
-            )
-        };
-
-        if shared_secret.is_null() {
-            return Err(CryptoError::OperationFailed(
-                CryptoOperation::CompleteKeyExchange,
-            ));
-        }
-
-        let shared_secret_data =
-            unsafe { CFData::wrap_under_create_rule(shared_secret as *const _) };
+        let mut secret = zeroize::Zeroizing::new([0; 48]);
+        let secret =
+            self.private_key
+                .agree(peer_pub, secret.as_mut())
+                .map_err(|error| match error {
+                    platform_crypto::Error::InvalidKey => CryptoError::InvalidPublicKey(self.group),
+                    _ => CryptoError::OperationFailed(CryptoOperation::CompleteKeyExchange),
+                })?;
 
         out.clear();
-        out.extend_from_slice(&shared_secret_data);
+        out.extend_from_slice(secret);
 
         Ok(())
     }
@@ -226,11 +120,11 @@ impl SupportedKxGroup for X25519MlKem768 {
     }
 
     fn start_exchange(&self, mut buf: Buf) -> Result<Box<dyn ActiveKeyExchange>, CryptoError> {
-        if !HybridKeyExchange::is_available() {
+        if !platform_crypto::HybridKeyExchange::is_available() {
             return Err(CryptoError::UnsupportedKeyExchangeGroup(self.name()));
         }
-        let mut public_key = [0; cryptokit::HYBRID_CLIENT_SHARE_LEN];
-        let key = HybridKeyExchange::new(&mut public_key)
+        let mut public_key = [0; platform_crypto::HYBRID_CLIENT_SHARE_LEN];
+        let key = platform_crypto::HybridKeyExchange::new(&mut public_key)
             .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateEphemeralKey))?;
         buf.clear();
         buf.extend_from_slice(&public_key);
@@ -246,12 +140,12 @@ impl SupportedKxGroup for X25519MlKem768 {
         public_key: &mut Buf,
         shared_secret: &mut Buf,
     ) -> Result<(), CryptoError> {
-        if !HybridKeyExchange::is_available() {
+        if !platform_crypto::HybridKeyExchange::is_available() {
             return Err(CryptoError::UnsupportedKeyExchangeGroup(self.name()));
         }
-        let mut share = [0; cryptokit::HYBRID_SERVER_SHARE_LEN];
-        let mut secret = zeroize::Zeroizing::new([0; cryptokit::HYBRID_SECRET_LEN]);
-        HybridKeyExchange::encapsulate(peer_pub, &mut share, &mut secret)
+        let mut share = [0; platform_crypto::HYBRID_SERVER_SHARE_LEN];
+        let mut secret = zeroize::Zeroizing::new([0; platform_crypto::HYBRID_SECRET_LEN]);
+        platform_crypto::HybridKeyExchange::encapsulate(peer_pub, &mut share, &mut secret)
             .map_err(|_| CryptoError::InvalidPublicKey(self.name()))?;
         public_key.clear();
         public_key.extend_from_slice(&share);
@@ -262,7 +156,7 @@ impl SupportedKxGroup for X25519MlKem768 {
 }
 
 struct ActiveHybridKeyExchange {
-    key: HybridKeyExchange,
+    key: platform_crypto::HybridKeyExchange,
     public_key: Buf,
 }
 
@@ -272,7 +166,7 @@ impl ActiveKeyExchange for ActiveHybridKeyExchange {
     }
 
     fn complete(self: Box<Self>, peer_pub: &[u8], out: &mut Buf) -> Result<(), CryptoError> {
-        let mut secret = zeroize::Zeroizing::new([0; cryptokit::HYBRID_SECRET_LEN]);
+        let mut secret = zeroize::Zeroizing::new([0; platform_crypto::HYBRID_SECRET_LEN]);
         self.key
             .complete(peer_pub, &mut secret)
             .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519MLKEM768))?;
@@ -299,7 +193,7 @@ static KX_GROUP_P256: P256 = P256;
 static KX_GROUP_P384: P384 = P384;
 
 pub(super) fn kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
-    if !HybridKeyExchange::is_available() {
+    if !platform_crypto::HybridKeyExchange::is_available() {
         return CLASSICAL_KX_GROUPS;
     }
     ALL_KX_GROUPS
@@ -312,6 +206,38 @@ static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_classical_shares_preserve_outputs() {
+        for (group, length) in [(NamedGroup::Secp256r1, 65), (NamedGroup::Secp384r1, 97)] {
+            let mut off_curve = vec![0; length];
+            off_curve[0] = 4;
+            let mut wrong_prefix = EcdhKeyExchange::new(group, Buf::new())
+                .unwrap()
+                .public_key_bytes
+                .to_vec();
+            wrong_prefix[0] = 2;
+            let mut other_curve = vec![0; if length == 65 { 97 } else { 65 }];
+            other_curve[0] = 4;
+            for peer in [
+                vec![],
+                vec![0; length - 1],
+                vec![0; length + 1],
+                off_curve,
+                wrong_prefix,
+                other_curve,
+            ] {
+                let exchange = EcdhKeyExchange::new(group, Buf::new()).unwrap();
+                let mut out = Buf::new();
+                out.extend_from_slice(b"unchanged");
+                assert_eq!(
+                    Box::new(exchange).complete(&peer, &mut out),
+                    Err(CryptoError::InvalidPublicKey(group))
+                );
+                assert_eq!(out.as_ref(), b"unchanged");
+            }
+        }
+    }
 
     #[test]
     fn advertised_groups_complete_exchanges() {
@@ -339,14 +265,14 @@ mod tests {
 
     #[test]
     fn malformed_hybrid_shares_preserve_outputs() {
-        if !HybridKeyExchange::is_available() {
+        if !platform_crypto::HybridKeyExchange::is_available() {
             return;
         }
         for len in [
             0,
-            cryptokit::HYBRID_CLIENT_SHARE_LEN - 1,
-            cryptokit::HYBRID_CLIENT_SHARE_LEN,
-            cryptokit::HYBRID_CLIENT_SHARE_LEN + 1,
+            platform_crypto::HYBRID_CLIENT_SHARE_LEN - 1,
+            platform_crypto::HYBRID_CLIENT_SHARE_LEN,
+            platform_crypto::HYBRID_CLIENT_SHARE_LEN + 1,
         ] {
             let mut public = Buf::new();
             public.extend_from_slice(b"public");
@@ -362,9 +288,9 @@ mod tests {
         }
         for len in [
             0,
-            cryptokit::HYBRID_SERVER_SHARE_LEN - 1,
-            cryptokit::HYBRID_SERVER_SHARE_LEN,
-            cryptokit::HYBRID_SERVER_SHARE_LEN + 1,
+            platform_crypto::HYBRID_SERVER_SHARE_LEN - 1,
+            platform_crypto::HYBRID_SERVER_SHARE_LEN,
+            platform_crypto::HYBRID_SERVER_SHARE_LEN + 1,
         ] {
             let client = KX_GROUP_X25519_MLKEM768.start_exchange(Buf::new()).unwrap();
             let mut secret = Buf::new();

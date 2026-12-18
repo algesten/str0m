@@ -15,10 +15,6 @@ str0m-proto = { workspace = true, features = ["dtls"] }
 dimpl.workspace = true
 time.workspace = true
 
-# Apple platform bindings
-core-foundation = "0.10"
-security-framework = "3.5"
-
 # ASN.1/X.509 parsing for certificate handling
 der.workspace = true
 pkcs8.workspace = true

@@ -11,9 +11,26 @@ external Swift package dependencies. Cross-compiling for older macOS versions
 may require Swift compatibility libraries for the target architecture; the
 Command Line Tools may include only the host architecture.
 
-Hashes, HMAC and AES-GCM call CryptoKit directly through the bridge.
-CommonCrypto supplies AES-ECB for SRTP key derivation and DTLS record number
-protection; key and certificate operations use Security.framework.
+Hashes, HMAC, AES-GCM, P256/P384 ECDSA and ECDH call CryptoKit through the
+bridge. Certificate generation uses CryptoKit P256 keys and signatures, with
+X.509, PKCS#8 and SEC1 encoding/parsing in Rust. ECDSA signatures use DER and
+EC public keys use uncompressed X9.63 points. Signing keeps the P256/SHA256
+and P384/SHA384 policy; verification accepts either hash with either curve.
+Retained immutable key contexts are released by Rust RAII; exported private
+scalars and ECDH secrets use zeroizing Rust buffers.
+Generated EC keys do not require compact representation. Public keys, private
+scalars, signatures and ECDH secrets use bounded caller buffers without temporary
+Rust heap allocations; key purpose and signature hashes use typed Rust selectors.
+Private keys may be SEC1 or PKCS#8 (DER or PEM), including keys without an
+embedded public point; supplied public points must match the private scalar.
+
+CommonCrypto supplies AES-ECB through the Swift bridge for SRTP key derivation
+and DTLS record number protection because CryptoKit has no public AES-ECB API.
+All platform API calls live in Swift behind the private C ABI in
+[`platform_crypto.rs`](src/platform_crypto.rs). Secure random
+bytes use Security's `SecRandomCopyBytes` from Swift. There are no direct Rust
+`security-framework` or `core-foundation` dependencies; Apple frameworks and
+the Swift runtime remain required.
 
 On macOS 26+ and iOS 26+, builds using Swift 6.2+ prefer X25519MLKEM768 hybrid
 post-quantum key exchange for DTLS 1.3, using CryptoKit's ML-KEM-768 and X25519
