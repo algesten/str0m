@@ -112,11 +112,8 @@ pub(crate) struct Session {
     pacer: PacerImpl,
     pacer_control: PacerControl,
 
-    // temporary buffer when getting the next (unencrypted) RTP packet from Media line.
+    // Scratch space for serializing RTP and RTCP before encryption.
     poll_packet_buf: Vec<u8>,
-
-    // temporary buffer when serializing the next (unencrypted) RTCP compound packet.
-    poll_feedback_buf: Vec<u8>,
 
     // Buffers of sent datagrams handed back with `Rtc::recycle`. SRTP and
     // SRTCP protection writes into them before it allocates a new one.
@@ -229,7 +226,6 @@ impl Session {
             pacer,
             pacer_control: PacerControl::new(),
             poll_packet_buf: vec![0; DATAGRAM_MAX_PACKET_SIZE],
-            poll_feedback_buf: Vec::new(),
             recycled: Vec::new(),
             pending_packet: None,
             media_bytes_rx: 0,
@@ -1232,9 +1228,8 @@ impl Session {
         let encryptable_mtu: usize = (self.mtu() - SRTCP_OVERHEAD) & !3;
         assert!(encryptable_mtu.is_multiple_of(4));
 
-        let data = &mut self.poll_feedback_buf;
-        data.clear();
-        data.resize(encryptable_mtu, 0);
+        let data = &mut self.poll_packet_buf[..encryptable_mtu];
+        data.fill(0);
 
         let mut raw_packets = self.raw_packets.as_mut();
         let output = move |fb| {
