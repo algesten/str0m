@@ -1766,6 +1766,17 @@ mod test {
     }
 
     #[test]
+    fn zero_history_reports_packets_after_sequence_wrap() {
+        let now = Instant::now();
+        let mut recv = TwccRecvRegister::new(0);
+        recv.update_seq(recv.extend_seq(u16::MAX).unwrap(), now);
+        recv.build_report(1100).unwrap();
+
+        recv.update_seq(recv.extend_seq(0).unwrap(), now);
+        assert!(recv.has_unreported());
+    }
+
+    #[test]
     fn late_packet_within_kept_history_is_still_reported() {
         let mut now = Instant::now();
         let mut recv = TwccRecvRegister::new(100);
