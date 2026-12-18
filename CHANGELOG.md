@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Reduce per-packet overhead for RTP and RTCP #1240
   * Drain bundled OpenSSL DTLS records and bound unread input #1221
   * Skip frame-mode media scans during timeout and poll in `rtp_mode` #1232
   * Drop oversized OpenSSL DTLS datagrams so queued output can proceed #1228

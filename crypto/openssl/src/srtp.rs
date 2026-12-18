@@ -232,11 +232,12 @@ impl SupportedAeadAes128Gcm for OsslSupportedAeadAes128Gcm {
         let t = cipher::Cipher::aes_128_gcm();
         let mut ctx = CipherCtx::new().expect("a reusable cipher context");
 
+        // GCM does not pad. Calling `set_padding(false)` makes OpenSSL 3 re-apply the
+        // padding option through a provider lookup on every per-packet `encrypt_init`.
         if encrypt {
             ctx.encrypt_init(Some(t), Some(&key), None)
                 .expect("enc init");
             ctx.set_iv_length(AeadAes128Gcm::IV_LEN).expect("IV length");
-            ctx.set_padding(false);
         } else {
             ctx.decrypt_init(Some(t), Some(&key), None)
                 .expect("dec init");
@@ -259,11 +260,11 @@ impl SupportedAeadAes256Gcm for OsslSupportedAeadAes256Gcm {
         let t = cipher::Cipher::aes_256_gcm();
         let mut ctx = CipherCtx::new().expect("a reusable cipher context");
 
+        // GCM does not pad; see `OsslSupportedAeadAes128Gcm` above.
         if encrypt {
             ctx.encrypt_init(Some(t), Some(&key), None)
                 .expect("enc init");
             ctx.set_iv_length(AeadAes256Gcm::IV_LEN).expect("IV length");
-            ctx.set_padding(false);
         } else {
             ctx.decrypt_init(Some(t), Some(&key), None)
                 .expect("dec init");
@@ -316,5 +317,36 @@ impl SrtpProvider for OsslSrtpProvider {
         let rest = aes.finalize(&mut output[count..]).expect("AES finalize");
 
         assert_eq!(count + rest, 16 + 16);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aes_gcm_roundtrip_unaligned_lengths() {
+        let aad = [0x80_u8; 12];
+        let iv = [0x42_u8; 12];
+        let mut enc128 = OsslSupportedAeadAes128Gcm.create_cipher([0x11; 16], true);
+        let mut dec128 = OsslSupportedAeadAes128Gcm.create_cipher([0x11; 16], false);
+        let mut enc256 = OsslSupportedAeadAes256Gcm.create_cipher([0x22; 32], true);
+        let mut dec256 = OsslSupportedAeadAes256Gcm.create_cipher([0x22; 32], false);
+
+        for len in [0_usize, 1, 13, 15, 16, 17, 160] {
+            let plain: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(31)).collect();
+            let mut ct = vec![0_u8; len + AeadAes128Gcm::TAG_LEN];
+            let mut pt = vec![0_u8; len];
+
+            enc128.encrypt(&iv, &aad, &plain, &mut ct).unwrap();
+            let n = dec128.decrypt(&iv, &[&aad], &ct, &mut pt).unwrap();
+            assert_eq!(n, len);
+            assert_eq!(pt, plain);
+
+            enc256.encrypt(&iv, &aad, &plain, &mut ct).unwrap();
+            let n = dec256.decrypt(&iv, &[&aad], &ct, &mut pt).unwrap();
+            assert_eq!(n, len);
+            assert_eq!(pt, plain);
+        }
     }
 }

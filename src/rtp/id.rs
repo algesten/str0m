@@ -43,7 +43,7 @@ macro_rules! str_id {
             type Target = str;
 
             fn deref(&self) -> &Self::Target {
-                from_utf8(&self.0).expect("ascii id").trim()
+                trim_ascii_id(&self.0)
             }
         }
 
@@ -72,6 +72,27 @@ macro_rules! str_id {
             }
         }
     };
+}
+
+/// Trim whitespace from a fixed-size id array without UTF-8 character decoding on ASCII.
+#[inline]
+fn trim_ascii_id(bytes: &[u8]) -> &str {
+    if !bytes.is_ascii() {
+        return from_utf8(bytes).expect("ascii id").trim();
+    }
+
+    // Matches `str::trim()` on ASCII bytes (including vertical tab `0x0B`).
+    let is_space = |b: &u8| matches!(b, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ');
+    let start = bytes
+        .iter()
+        .position(|b| !is_space(b))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !is_space(b))
+        .map_or(start, |i| i + 1);
+
+    from_utf8(&bytes[start..end]).expect("ascii id")
 }
 
 macro_rules! num_id {
@@ -404,5 +425,29 @@ mod tests {
         let mut array = vec![b' '; num];
         array[..bytes.len()].copy_from_slice(bytes);
         array
+    }
+
+    #[test]
+    fn deref_matches_str_trim() {
+        for b in 0..=127_u8 {
+            let leading = [b, b'a', b'b', b' ', b' ', b' ', b' ', b' '];
+            let trailing = [b'a', b'b', b, b' ', b' ', b' ', b' ', b' '];
+            let both = [b, b'a', b, b, b' ', b' ', b' ', b' '];
+            for arr in [leading, trailing, both] {
+                let rid = Rid::from_array(arr);
+                let expected = from_utf8(&arr).unwrap().trim();
+                assert_eq!(&*rid, expected, "byte 0x{b:02x} in {arr:?}");
+            }
+        }
+
+        let all_ws = [b' ', b'\t', b'\x0B', b'\x0C', b'\r', b'\n', b' ', b' '];
+        assert_eq!(&*Rid::from_array(all_ws), "");
+
+        let full = *b"0123456789abcdef";
+        assert_eq!(&*Mid::from_array(full), "0123456789abcdef");
+
+        // Non-ASCII UTF-8 whitespace (U+00A0 NO-BREAK SPACE) falls back to `str::trim`.
+        let nbsp = [0xC2, 0xA0, b'x', b'y', 0xC2, 0xA0, b' ', b' '];
+        assert_eq!(&*Rid::from_array(nbsp), "xy");
     }
 }

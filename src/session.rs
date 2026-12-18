@@ -13,7 +13,7 @@ use crate::crypto::dtls::SrtpProfile;
 use crate::format::CodecConfig;
 use crate::format::PayloadParams;
 use crate::format::Vp9PacketizerMode;
-use crate::io::DatagramSend;
+use crate::io::{DATAGRAM_MAX_PACKET_SIZE, DatagramSend};
 use crate::media::AppSpecificFeedback;
 use crate::media::Media;
 use crate::media::{KeyframeRequestKind, MID_PROBE};
@@ -112,7 +112,7 @@ pub(crate) struct Session {
     pacer: PacerImpl,
     pacer_control: PacerControl,
 
-    // temporary buffer when getting the next (unencrypted) RTP packet from Media line.
+    // Scratch space for serializing RTP and RTCP before encryption.
     poll_packet_buf: Vec<u8>,
 
     // Buffers of sent datagrams handed back with `Rtc::recycle`. SRTP and
@@ -225,7 +225,7 @@ impl Session {
             enable_twcc_feedback: false,
             pacer,
             pacer_control: PacerControl::new(),
-            poll_packet_buf: vec![0; 2000],
+            poll_packet_buf: vec![0; DATAGRAM_MAX_PACKET_SIZE],
             recycled: Vec::new(),
             pending_packet: None,
             media_bytes_rx: 0,
@@ -1228,7 +1228,8 @@ impl Session {
         let encryptable_mtu: usize = (self.mtu() - SRTCP_OVERHEAD) & !3;
         assert!(encryptable_mtu.is_multiple_of(4));
 
-        let mut data = vec![0_u8; encryptable_mtu];
+        let data = &mut self.poll_packet_buf[..encryptable_mtu];
+        data.fill(0);
 
         let mut raw_packets = self.raw_packets.as_mut();
         let output = move |fb| {
@@ -1237,17 +1238,15 @@ impl Session {
             }
         };
 
-        let len = Rtcp::write_packet(&mut self.feedback_tx, &mut data, output);
+        let len = Rtcp::write_packet(&mut self.feedback_tx, data, output);
 
         if len == 0 {
             return None;
         }
 
-        data.truncate(len);
-
         let srtp = self.srtp_tx.as_mut()?;
         let out = self.recycled.pop().unwrap_or_default();
-        let protected = srtp.protect_rtcp(&data, out);
+        let protected = srtp.protect_rtcp(&data[..len], out);
 
         assert!(
             protected.len() < self.mtu(),
@@ -1306,12 +1305,14 @@ impl Session {
 
         self.pacer.register_send(now, payload_size.into(), midrid);
 
+        let packet = &buf[..header.header_len + payload_size];
+
         if let Some(raw_packets) = &mut self.raw_packets {
-            raw_packets.push_back(Box::new(RawPacket::RtpTx(header.clone(), buf.clone())));
+            raw_packets.push_back(Box::new(RawPacket::RtpTx(header.clone(), packet.to_vec())));
         }
 
         let out = self.recycled.pop().unwrap_or_default();
-        let protected = srtp_tx.protect_rtp(buf, &header, *seq_no, out);
+        let protected = srtp_tx.protect_rtp(packet, &header, *seq_no, out);
 
         if twcc_enabled {
             let packet_id = if let Some(cluster) = cluster_id {
