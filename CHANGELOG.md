@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Disconnect `Rtc` on any DTLS backend error #1245
   * Reduce per-packet overhead for RTP and RTCP #1240
   * Ignore late TWCC packets older than the reported history #1248
   * Drain bundled OpenSSL DTLS records and bound unread input #1221

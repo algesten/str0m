@@ -198,6 +198,10 @@ pub trait DtlsProvider: CryptoSafe {
 // ============================================================================
 
 /// DTLS instance operations (matches dimpl's Dtls API surface).
+///
+/// Every returned error is fatal. The caller must stop driving the instance.
+/// Handle transient conditions internally. For a temporarily blocked write,
+/// return `Ok(0)` from [`Self::send_application_data`].
 pub trait DtlsInstance: CryptoSafe {
     /// Set whether this instance is active (client) or passive (server).
     fn set_active(&mut self, active: bool);
@@ -210,7 +214,7 @@ pub trait DtlsInstance: CryptoSafe {
     /// The buffer must be large enough to hold the largest possible DTLS record.
     fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a>;
 
-    /// Handle a timeout event.
+    /// Handle a timeout event. The first call starts the client handshake.
     fn handle_timeout(&mut self, now: Instant) -> Result<(), DtlsImplError>;
 
     /// Send application data over DTLS.
