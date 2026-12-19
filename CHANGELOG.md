@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Accept only AEAD cipher suites for OpenSSL DTLS 1.2
   * Drain bundled OpenSSL DTLS records and bound unread input #1221
   * Skip frame-mode media scans during timeout and poll in `rtp_mode` #1232
   * Drop oversized OpenSSL DTLS datagrams so queued output can proceed #1228
