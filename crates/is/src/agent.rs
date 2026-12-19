@@ -1346,6 +1346,21 @@ impl IceAgent {
         x
     }
 
+    /// Whether the agent has checks to run but has not yet been given a clock.
+    ///
+    /// [`IceAgent::poll_timeout`] returns `None` until the first
+    /// [`IceAgent::handle_timeout`], because the agent has no notion of "now"
+    /// before that. A full ICE agent with candidate pairs must start checking
+    /// without waiting for unrelated input (an ICE-lite peer never sends checks of
+    /// its own), so the owner should call `handle_timeout` right away when this
+    /// is `true`.
+    pub fn needs_first_timeout(&self) -> bool {
+        let has_clock = self.last_now.is_some();
+        let has_remote = self.remote_credentials.is_some();
+        let has_pairs = !self.candidate_pairs.is_empty();
+        !has_clock && !self.ice_lite && has_remote && has_pairs
+    }
+
     /// Poll for the next time to call [`IceAgent::handle_timeout`].
     ///
     /// For optimal performance, you should call this every time the [`IceAgent`]s state changes.
