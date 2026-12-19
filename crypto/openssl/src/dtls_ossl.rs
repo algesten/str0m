@@ -674,6 +674,10 @@ impl DtlsInstance for OsslDtlsInstance {
     }
 
     fn handle_timeout(&mut self, now: Instant) -> Result<(), DtlsImplError> {
+        // Start the client handshake on the first clock update.
+        if self.is_active() && matches!(self.inner.tls.state, State::Init(..)) {
+            self.handle_packet(&[])?;
+        }
         if let Some(timeout) = self.inner.poll_timeout(now) {
             self.next_timeout = Some(timeout);
         }
@@ -796,8 +800,7 @@ mod tests {
     fn connected_pair() -> (OsslDtlsInstance, OsslDtlsInstance) {
         let mut client = new_instance(true);
         let mut server = new_instance(false);
-        // An empty datagram makes the active side send its ClientHello.
-        client.handle_packet(&[]).unwrap();
+        client.handle_timeout(Instant::now()).unwrap();
 
         for _ in 0..HANDSHAKE_ROUNDS {
             for packet in drain_output(&mut client).0 {

@@ -108,17 +108,12 @@ impl Dtls {
     }
 
     pub fn start(&mut self, now: Instant) -> Result<(), DtlsError> {
-        let active = self.is_active().expect("DTLS start requires a role");
+        assert!(self.is_inited(), "DTLS start requires a role");
         assert!(!self.started, "DTLS already started");
         self.started = true;
 
-        // Initialize the backend clock before the first flight.
-        self.handle_timeout(now)?;
-        if active {
-            // Drive handshake by sending an empty packet to trigger ClientHello.
-            let _ = self.handle_receive(&[]);
-        }
-        Ok(())
+        // Initialize the backend clock and start the first flight.
+        self.handle_timeout(now)
     }
 
     pub fn maybe_start(&mut self, active: bool, now: Instant) -> Result<(), DtlsError> {
@@ -236,6 +231,7 @@ impl Dtls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::dtls::DtlsImplError;
 
     fn new_dtls(now: Instant, version: DtlsVersion) -> Dtls {
         let provider = crate::crypto::test_default_provider();
@@ -335,5 +331,86 @@ mod tests {
         client.close().unwrap();
         let err = client.handle_input(data).unwrap_err();
         assert!(!is_would_block(&err));
+    }
+
+    #[test]
+    fn dtls_start_error_closes_rtc() {
+        let mut rtc = failing_rtc();
+        let err = rtc.direct_api().start_dtls(true).unwrap_err();
+        assert!(matches!(err, crate::RtcError::Dtls(_)));
+        assert!(!rtc.is_alive());
+    }
+
+    fn failing_rtc() -> crate::Rtc {
+        let mut rtc = crate::Rtc::new(Instant::now());
+        rtc.dtls.instance = Box::new(FailingDtls { active: false });
+        rtc
+    }
+
+    #[derive(Debug)]
+    struct FailingDtls {
+        active: bool,
+    }
+
+    impl DtlsInstance for FailingDtls {
+        fn set_active(&mut self, active: bool) {
+            self.active = active;
+        }
+
+        fn handle_packet(&mut self, _: &[u8]) -> Result<(), DtlsImplError> {
+            Err(DtlsImplError::ConnectionClosed)
+        }
+
+        fn poll_output<'a>(&mut self, _: &'a mut [u8]) -> DtlsOutput<'a> {
+            DtlsOutput::Timeout(not_happening())
+        }
+
+        fn handle_timeout(&mut self, _: Instant) -> Result<(), DtlsImplError> {
+            // Fail client startup. Let servers reach the send and close paths.
+            if self.active {
+                return Err(DtlsImplError::ConnectionClosed);
+            }
+            Ok(())
+        }
+
+        fn send_application_data(&mut self, _: &[u8]) -> Result<usize, DtlsImplError> {
+            Err(DtlsImplError::ConnectionClosed)
+        }
+
+        fn is_active(&self) -> bool {
+            self.active
+        }
+
+        fn protocol_version(&self) -> Option<ProtocolVersion> {
+            None
+        }
+
+        fn close(&mut self) -> Result<(), DtlsImplError> {
+            Err(DtlsImplError::ConnectionClosed)
+        }
+    }
+
+    #[test]
+    fn dtls_send_error_closes_rtc() {
+        let mut rtc = failing_rtc();
+        rtc.direct_api().start_sctp(true).unwrap();
+
+        // Before DTLS starts the write would block. Keep it for a retry.
+        rtc.poll_output().unwrap();
+        assert!(rtc.is_alive());
+
+        rtc.direct_api().start_dtls(false).unwrap();
+        let err = rtc.poll_output().unwrap_err();
+        assert!(matches!(err, crate::RtcError::Dtls(_)));
+        assert!(!rtc.is_alive());
+    }
+
+    #[test]
+    fn dtls_close_error_closes_rtc() {
+        let mut rtc = failing_rtc();
+        rtc.direct_api().start_dtls(false).unwrap();
+        let err = rtc.close().unwrap_err();
+        assert!(matches!(err, crate::RtcError::Dtls(_)));
+        assert!(!rtc.is_alive());
     }
 }
