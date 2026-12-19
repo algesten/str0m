@@ -5,37 +5,14 @@ use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use str0m::media::{Direction, MediaKind};
-use str0m::{Candidate, Input, Output, Rtc, RtcConfig};
+use str0m::{Candidate, Input, Output, Reason, Rtc, RtcConfig};
 
 mod common;
 use common::init_crypto_default;
 
-fn host(a: [u8; 4], port: u16) -> Candidate {
-    Candidate::host((Ipv4Addr::from(a), port).into(), "udp").unwrap()
-}
-
-/// Drain output until the next timeout. Returns (transmits, timeout).
-fn drain(rtc: &mut Rtc) -> (usize, Instant) {
-    let mut sent = 0;
-    loop {
-        match rtc.poll_output().unwrap() {
-            Output::Timeout(t) => return (sent, t),
-            Output::Transmit(_) => sent += 1,
-            Output::Event(_) => {}
-        }
-    }
-}
-
-fn ice_lite_offer(now: Instant, media: bool) -> str0m::change::SdpOffer {
-    let mut l = RtcConfig::new().set_ice_lite(true).build(now);
-    l.add_local_candidate(host([1, 1, 1, 1], 1000));
-    let mut ch = l.sdp_api();
-    if media {
-        ch.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
-    } else {
-        ch.add_channel("ch".into());
-    }
-    ch.apply().unwrap().0
+#[test]
+fn full_ice_answerer_sends_first_check_to_ice_lite_media_offer() {
+    assert_first_check_is_sent(true);
 }
 
 /// Run the documented loop for the answerer: drain, feed the timeout back.
@@ -48,18 +25,11 @@ fn assert_first_check_is_sent(media: bool) {
     r.add_local_candidate(host([2, 2, 2, 2], 2000));
     r.sdp_api().accept_offer(offer).unwrap();
 
-    let (mut sent, mut timeout) = drain(&mut r);
-    assert!(
-        sent > 0 || timeout < now + Duration::from_secs(1),
-        "no check sent and next timeout is {:?} away",
-        timeout - now
-    );
+    assert_eq!(drain(&mut r), (0, now));
+    assert_eq!(r.last_timeout_reason(), Reason::Ice);
 
-    // Follow the run loop: the returned timeout is fed straight back.
-    if sent == 0 {
-        r.handle_input(Input::Timeout(timeout)).unwrap();
-        (sent, timeout) = drain(&mut r);
-    }
+    r.handle_input(Input::Timeout(now)).unwrap();
+    let (sent, mut timeout) = drain(&mut r);
     assert!(sent > 0, "the first binding request was never sent");
 
     // After the first tick the regular ICE scheduler takes over: the run loop
@@ -75,9 +45,32 @@ fn assert_first_check_is_sent(media: bool) {
     assert!(timeout < now + Duration::from_secs(10));
 }
 
-#[test]
-fn full_ice_answerer_sends_first_check_to_ice_lite_media_offer() {
-    assert_first_check_is_sent(true);
+fn ice_lite_offer(now: Instant, media: bool) -> str0m::change::SdpOffer {
+    let mut l = RtcConfig::new().set_ice_lite(true).build(now);
+    l.add_local_candidate(host([1, 1, 1, 1], 1000));
+    let mut ch = l.sdp_api();
+    if media {
+        ch.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+    } else {
+        ch.add_channel("ch".into());
+    }
+    ch.apply().unwrap().0
+}
+
+fn host(a: [u8; 4], port: u16) -> Candidate {
+    Candidate::host((Ipv4Addr::from(a), port).into(), "udp").unwrap()
+}
+
+/// Drain output until the next timeout. Returns (transmits, timeout).
+fn drain(rtc: &mut Rtc) -> (usize, Instant) {
+    let mut sent = 0;
+    loop {
+        match rtc.poll_output().unwrap() {
+            Output::Timeout(t) => return (sent, t),
+            Output::Transmit(_) => sent += 1,
+            Output::Event(_) => {}
+        }
+    }
 }
 
 #[test]

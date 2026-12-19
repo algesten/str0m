@@ -1951,22 +1951,18 @@ impl Rtc {
         Ok(Some(Output::Timeout(self.poll_timeout())))
     }
 
-    // ICE has no clock until its first `handle_timeout`. When it has checks to run, ask
-    // for an immediate timeout so the regular run loop feeds it one.
-    fn ice_timeout(&mut self) -> Option<Instant> {
-        if self.ice.needs_first_timeout() {
-            return Some(self.last_now);
-        }
-        self.ice.poll_timeout()
-    }
-
     // Called only after the output pipeline has drained.
     fn poll_timeout(&mut self) -> Instant {
         if self.readiness.wants_timeout() {
+            let ice_timeout = if self.ice.needs_first_timeout() {
+                Some(self.last_now)
+            } else {
+                self.ice.poll_timeout()
+            };
             let stats_timeout = self.stats.as_mut().and_then(|s| s.poll_timeout());
             let time_and_reason = (None, Reason::NotHappening)
                 .soonest((self.next_dtls_timeout, Reason::DTLS))
-                .soonest((self.ice_timeout(), Reason::Ice))
+                .soonest((ice_timeout, Reason::Ice))
                 .soonest(self.session.poll_timeout())
                 .soonest((self.sctp.poll_timeout(), Reason::Sctp))
                 .soonest((self.chan.poll_timeout(&self.sctp), Reason::Channel))
