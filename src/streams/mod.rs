@@ -136,6 +136,9 @@ pub(crate) struct Streams {
     /// All outgoing encoded streams.
     streams_tx: HashMap<Ssrc, StreamTx>,
 
+    /// Outgoing streams mutably accessed since the last pacer update.
+    dirty_tx: Vec<Ssrc>,
+
     /// Non-media padding source. Its sequence counter survives media changes.
     probe_tx: StreamTx,
     probe_media: Option<(Mid, Pt)>,
@@ -178,6 +181,7 @@ impl Streams {
             rx_lookup: Default::default(),
             last_rx_lookup_cleanup: already_happened(),
             streams_tx: Default::default(),
+            dirty_tx: Vec::new(),
             probe_tx: StreamTx::new_probe(mtu_warn),
             probe_media: None,
             default_ssrc_tx: 0.into(), // this will be changed
@@ -333,13 +337,20 @@ impl Streams {
         rtx: Option<Ssrc>,
         midrid: MidRid,
     ) -> &mut StreamTx {
-        self.streams_tx
+        let stream = self
+            .streams_tx
             .entry(ssrc)
-            .or_insert_with(|| StreamTx::new(ssrc, rtx, midrid, self.enable_stats, self.mtu_warn))
+            .or_insert_with(|| StreamTx::new(ssrc, rtx, midrid, self.enable_stats, self.mtu_warn));
+        mark_tx_dirty(&mut self.dirty_tx, ssrc, stream);
+        stream
     }
 
     pub fn remove_stream_tx(&mut self, ssrc: Ssrc) -> bool {
-        self.streams_tx.remove(&ssrc).is_some()
+        let existed = self.streams_tx.remove(&ssrc).is_some();
+        if existed {
+            self.dirty_tx.push(ssrc);
+        }
+        existed
     }
 
     pub(crate) fn local_sender_ssrcs(&self) -> Vec<Ssrc> {
@@ -350,8 +361,9 @@ impl Streams {
     }
 
     pub(crate) fn reset_send_buffers(&mut self) {
-        for stream in self.streams_tx.values_mut() {
+        for (&ssrc, stream) in &mut self.streams_tx {
             stream.reset_buffers();
+            mark_tx_dirty(&mut self.dirty_tx, ssrc, stream);
         }
     }
 
@@ -360,6 +372,13 @@ impl Streams {
     }
 
     pub fn stream_tx(&mut self, ssrc: &Ssrc) -> Option<&mut StreamTx> {
+        let stream = self.streams_tx.get_mut(ssrc)?;
+        mark_tx_dirty(&mut self.dirty_tx, *ssrc, stream);
+        Some(stream)
+    }
+
+    /// Borrow a transmit stream for packet polling without re-marking it dirty.
+    pub(crate) fn stream_tx_for_poll(&mut self, ssrc: &Ssrc) -> Option<&mut StreamTx> {
         self.streams_tx.get_mut(ssrc)
     }
 
@@ -411,7 +430,11 @@ impl Streams {
     }
 
     pub(crate) fn send_stream(&self) -> Option<Instant> {
-        if self.streams_tx.values().any(|s| s.need_timeout()) {
+        let any_need_timeout = self
+            .dirty_tx
+            .iter()
+            .any(|ssrc| self.streams_tx.get(ssrc).is_some_and(|s| s.need_timeout()));
+        if any_need_timeout {
             Some(already_happened())
         } else {
             None
@@ -467,13 +490,22 @@ impl Streams {
             }
         }
 
-        for stream in self.streams_tx.values_mut() {
-            let mid = stream.mid();
+        if !self.mids_to_report.is_empty() {
+            for stream in self.streams_tx.values_mut() {
+                let mid = stream.mid();
 
-            // All StreamTx belonging to the same Mid are reported together.
-            if self.mids_to_report.contains(&mid) {
-                stream.create_sr_and_update(now, feedback);
+                // All StreamTx belonging to the same Mid are reported together.
+                if self.mids_to_report.contains(&mid) {
+                    stream.create_sr_and_update(now, feedback);
+                }
             }
+        }
+
+        for &ssrc in &self.dirty_tx {
+            let Some(stream) = self.streams_tx.get_mut(&ssrc) else {
+                continue;
+            };
+            let mid = stream.mid();
 
             // Finding the first (main) PT that also has RTX for the Media is expensive,
             // this closure is run only when needed.
@@ -639,6 +671,7 @@ impl Streams {
         now: Instant,
         mut can_probe: impl FnMut(Mid, Pt) -> bool,
     ) -> impl Iterator<Item = QueueState> {
+        self.dirty_tx.clear();
         // Snapshot each stream once, preferring media/RTX padding over the
         // fallback. No extra stream or retransmission-queue scan is needed.
         let mut media_padding = false;
@@ -650,6 +683,7 @@ impl Streams {
         let mut streams = self.streams_tx.values_mut();
         std::iter::from_fn(move || {
             if let Some(stream) = streams.next() {
+                stream.clear_dirty();
                 let mut queue = stream.queue_state(now);
                 if probe_queue.is_some() && queue.use_for_padding {
                     // Only negotiated feedback sources can provide probe padding.
@@ -667,7 +701,38 @@ impl Streams {
         })
     }
 
+    pub(crate) fn update_dirty_tx_states(
+        &mut self,
+        now: Instant,
+        extra_ssrc: Option<Ssrc>,
+        mut on_state: impl FnMut(Ssrc, MidRid, u32),
+    ) {
+        if let Some(ssrc) = extra_ssrc {
+            snapshot_tx(&mut self.streams_tx, ssrc, now, &mut on_state);
+        }
+        for ssrc in self.dirty_tx.drain(..) {
+            if extra_ssrc == Some(ssrc) {
+                continue;
+            }
+            snapshot_tx(&mut self.streams_tx, ssrc, now, &mut on_state);
+        }
+    }
+
     pub(crate) fn stream_tx_by_midrid(&mut self, midrid: MidRid) -> Option<&mut StreamTx> {
+        if midrid == MidRid(MID_PROBE, None) {
+            self.probe_media?;
+            return Some(&mut self.probe_tx);
+        }
+        let (&ssrc, stream) = self
+            .streams_tx
+            .iter_mut()
+            .find(|(_, s)| s.is_midrid(midrid))?;
+        mark_tx_dirty(&mut self.dirty_tx, ssrc, stream);
+        Some(stream)
+    }
+
+    /// Borrow a transmit stream by `MidRid` for packet polling without re-marking it dirty.
+    pub(crate) fn stream_tx_by_midrid_for_poll(&mut self, midrid: MidRid) -> Option<&mut StreamTx> {
         if midrid == MidRid(MID_PROBE, None) {
             self.probe_media?;
             return Some(&mut self.probe_tx);
@@ -680,14 +745,15 @@ impl Streams {
     }
 
     pub(crate) fn remove_streams_by_mid(&mut self, mid: Mid) {
-        self.streams_tx.retain(|_, s| s.mid() != mid);
+        self.streams_tx.retain(|&ssrc, s| {
+            let keep = s.mid() != mid;
+            if !keep {
+                self.dirty_tx.push(ssrc);
+            }
+            keep
+        });
         self.streams_rx.retain(|_, s| s.mid() != mid);
         self.rx_lookup.retain(|_, v| v.mid != mid);
-    }
-
-    /// An iterator over all the tx streams for a given mid.
-    pub(crate) fn streams_tx_by_mid(&mut self, mid: Mid) -> impl Iterator<Item = &mut StreamTx> {
-        self.streams_tx.values_mut().filter(move |s| s.mid() == mid)
     }
 
     /// An iterator over all the rx streams for a given mid.
@@ -696,8 +762,11 @@ impl Streams {
     }
 
     pub(crate) fn reset_buffers_tx(&mut self, mid: Mid) {
-        for s in self.streams_tx_by_mid(mid) {
-            s.reset_buffers();
+        for (&ssrc, stream) in &mut self.streams_tx {
+            if stream.mid() == mid {
+                stream.reset_buffers();
+                mark_tx_dirty(&mut self.dirty_tx, ssrc, stream);
+            }
         }
     }
 
@@ -768,6 +837,27 @@ impl Streams {
     fn rx_lookup_at(&self) -> Instant {
         self.last_rx_lookup_cleanup + RX_LOOKUP_CLEANUP_INTERVAL
     }
+}
+
+fn mark_tx_dirty(dirty_tx: &mut Vec<Ssrc>, ssrc: Ssrc, stream: &mut StreamTx) {
+    if stream.mark_dirty() {
+        dirty_tx.push(ssrc);
+    }
+}
+
+fn snapshot_tx(
+    streams_tx: &mut HashMap<Ssrc, StreamTx>,
+    ssrc: Ssrc,
+    now: Instant,
+    on_state: &mut impl FnMut(Ssrc, MidRid, u32),
+) {
+    let Some(stream) = streams_tx.get_mut(&ssrc) else {
+        on_state(ssrc, MidRid("".into(), None), 0);
+        return;
+    };
+    stream.clear_dirty();
+    let state = stream.queue_state(now);
+    on_state(ssrc, state.midrid, state.snapshot.packet_count);
 }
 
 impl fmt::Debug for RtpPacket {
