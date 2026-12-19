@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Accept only AEAD cipher suites for OpenSSL DTLS 1.2 #1250
   * Document how to check incoming packet sources with `Rtc::accepts()` #1241
   * Start ICE checks without other input when the peer is ICE-lite #1249
   * Disconnect `Rtc` on any DTLS backend error #1245
