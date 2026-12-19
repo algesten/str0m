@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Start ICE checks without other input when the peer is ICE-lite #1249
   * Disconnect `Rtc` on any DTLS backend error #1245
   * Reduce per-packet overhead for RTP and RTCP #1240
   * Ignore late TWCC packets older than the reported history #1248
