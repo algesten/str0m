@@ -460,6 +460,19 @@ pub struct Vp8Packetizer {
     picture_id: u16,
 }
 
+impl Vp8Packetizer {
+    /// Packetizer that writes a PictureID (RFC 7741 section 4.2) into every packet.
+    ///
+    /// The PictureID starts at 0, increases by one per frame and wraps at 15 bits.
+    /// It is 7 bits wide while below 128 and 15 bits wide afterwards.
+    pub fn with_picture_id() -> Self {
+        Self {
+            enable_picture_id: true,
+            picture_id: 0,
+        }
+    }
+}
+
 impl Packetizer for Vp8Packetizer {
     /// Payload fragments a VP8 packet across one or more byte arrays
     fn packetize(&mut self, mtu: usize, payload: &[u8]) -> Result<Vec<Vec<u8>>, PacketError> {
@@ -989,6 +1002,30 @@ mod test {
                 assert_eq!(expected[i], actual, "{name}: Generated packet[{i}] differs");
             }
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_vp8_with_picture_id() -> Result<(), PacketError> {
+        let mut pck = Vp8Packetizer::with_picture_id();
+        let payload = &[0x90, 0x90];
+
+        // 7-bit PictureID, counting up per frame.
+        for id in 0..3u8 {
+            let packets = pck.packetize(1200, payload)?;
+            assert_eq!(packets, vec![vec![0x90, 0x80, id, 0x90, 0x90]]);
+        }
+
+        // 15-bit PictureID once the value no longer fits 7 bits.
+        let mut pck = Vp8Packetizer::with_picture_id();
+        for _ in 0..127 {
+            pck.packetize(1200, payload)?;
+        }
+        let last_short = pck.packetize(1200, payload)?;
+        let first_long = pck.packetize(1200, payload)?;
+        assert_eq!(last_short, vec![vec![0x90, 0x80, 0x7f, 0x90, 0x90]]);
+        assert_eq!(first_long, vec![vec![0x90, 0x80, 0x80, 0x80, 0x90, 0x90]]);
 
         Ok(())
     }

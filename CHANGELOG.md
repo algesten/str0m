@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Send a PictureID in VP8 packets and add `Vp8Packetizer::with_picture_id`
   * Start ICE checks without other input when the peer is ICE-lite #1249
   * Disconnect `Rtc` on any DTLS backend error #1245
   * Reduce per-packet overhead for RTP and RTCP #1240
