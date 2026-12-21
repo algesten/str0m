@@ -1346,6 +1346,17 @@ impl IceAgent {
         x
     }
 
+    /// Whether the caller should schedule the first timeout immediately.
+    ///
+    /// Until then, [`Self::poll_timeout`] has no clock and an ICE-lite peer
+    /// will never send a check to wake us up.
+    pub fn needs_first_timeout(&self) -> bool {
+        let has_clock = self.last_now.is_some();
+        let has_remote = self.remote_credentials.is_some();
+        let has_pairs = !self.candidate_pairs.is_empty();
+        !has_clock && !self.ice_lite && has_remote && has_pairs
+    }
+
     /// Poll for the next time to call [`IceAgent::handle_timeout`].
     ///
     /// For optimal performance, you should call this every time the [`IceAgent`]s state changes.

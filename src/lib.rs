@@ -960,6 +960,13 @@ enum RtcState {
     Closed,
 }
 
+impl RtcState {
+    fn dtls_error(&mut self, error: DtlsError) -> RtcError {
+        *self = Self::Closed;
+        error.into()
+    }
+}
+
 struct SendAddr {
     proto: net::Protocol,
     source: SocketAddr,
@@ -1349,6 +1356,9 @@ impl Rtc {
     /// the DTLS fingerprint from the setup not matching that of the TLS negotiation
     /// (since that would potentially indicate a MITM attack!).
     ///
+    /// A DTLS backend error immediately disconnects the instance. The operation
+    /// returns [`RtcError::Dtls`] and subsequent calls to `is_alive()` return `false`.
+    ///
     /// The instance can be manually disconnected using [`Rtc::disconnect()`].
     ///
     /// During shutdown, this remains `true` until [`Rtc::poll_output()`]
@@ -1578,7 +1588,9 @@ impl Rtc {
 
         self.dtls.set_active(active);
 
-        self.dtls.start(self.last_now)?;
+        self.dtls
+            .start(self.last_now)
+            .map_err(|e| self.state.dtls_error(e))?;
 
         Ok(())
     }
@@ -1727,7 +1739,9 @@ impl Rtc {
         }
 
         if self.state == RtcState::Alive && self.send_addr.is_some() {
-            self.dtls.maybe_start(true, self.last_now)?;
+            self.dtls
+                .maybe_start(true, self.last_now)
+                .map_err(|e| self.state.dtls_error(e))?;
         }
 
         // Handle DTLS timeout before polling output so any retransmit packets
@@ -1737,12 +1751,9 @@ impl Rtc {
             if timeout <= self.last_now {
                 self.next_dtls_timeout = None;
 
-                if let Err(error) = self.dtls.handle_timeout(self.last_now) {
-                    // A failed timer transition leaves DTLS unrecoverable. Close the
-                    // RTC so continued polling cannot expose the same due timeout again.
-                    self.disconnect();
-                    return Err(error.into());
-                }
+                self.dtls
+                    .handle_timeout(self.last_now)
+                    .map_err(|e| self.state.dtls_error(e))?;
             }
         }
 
@@ -1817,7 +1828,7 @@ impl Rtc {
                     return Ok(Some(Output::Event(Event::Closed)));
                 }
                 other => {
-                    return Err(RtcError::Dtls(DtlsError::Io(std::io::Error::other(
+                    return Err(self.state.dtls_error(DtlsError::Io(std::io::Error::other(
                         format!("Unexpected DTLS output: {other:?}"),
                     ))));
                 }
@@ -1830,24 +1841,16 @@ impl Rtc {
 
         while let Some(e) = self.sctp.poll() {
             match e {
+                // Once close_notify has started we cannot write more application data.
+                SctpEvent::Transmit { .. } if self.close_dtls_started => continue,
                 SctpEvent::Transmit { mut packets } => {
                     if let Some(v) = packets.front() {
                         if let Err(e) = self.dtls.handle_input(v) {
                             if is_would_block(&e) {
                                 self.sctp.push_back_transmit(packets);
                                 break;
-                            } else if self.state == RtcState::Closing {
-                                debug!(
-                                    "Dropping SCTP transmit while closing after DTLS error: {e}"
-                                );
-                                packets.pop_front();
-                                if !packets.is_empty() {
-                                    self.sctp.push_back_transmit(packets);
-                                }
-                                return Ok(None);
-                            } else {
-                                return Err(e.into());
                             }
+                            return Err(self.state.dtls_error(e));
                         }
 
                         packets.pop_front();
@@ -1957,10 +1960,15 @@ impl Rtc {
     // Called only after the output pipeline has drained.
     fn poll_timeout(&mut self) -> Instant {
         if self.readiness.wants_timeout() {
+            let ice_timeout = if self.ice.needs_first_timeout() {
+                Some(self.last_now)
+            } else {
+                self.ice.poll_timeout()
+            };
             let stats_timeout = self.stats.as_mut().and_then(|s| s.poll_timeout());
             let time_and_reason = (None, Reason::NotHappening)
                 .soonest((self.next_dtls_timeout, Reason::DTLS))
-                .soonest((self.ice.poll_timeout(), Reason::Ice))
+                .soonest((ice_timeout, Reason::Ice))
                 .soonest(self.session.poll_timeout())
                 .soonest((self.sctp.poll_timeout(), Reason::Sctp))
                 .soonest((self.chan.poll_timeout(&self.sctp), Reason::Channel))
@@ -2127,7 +2135,7 @@ impl Rtc {
 
     fn start_dtls_close(&mut self) -> Result<(), RtcError> {
         if !self.close_dtls_started {
-            self.dtls.close()?;
+            self.dtls.close().map_err(|e| self.state.dtls_error(e))?;
             self.close_dtls_started = true;
         }
 
@@ -2279,12 +2287,15 @@ impl Rtc {
             return Ok(());
         }
 
-        // A failed receive can still change DTLS state and timers.
         let _wake = self.readiness.wake();
         if self.state == RtcState::Alive {
-            self.dtls.maybe_start(false, recv_time.max(self.last_now))?;
+            self.dtls
+                .maybe_start(false, recv_time.max(self.last_now))
+                .map_err(|e| self.state.dtls_error(e))?;
         }
-        self.dtls.handle_receive(&packet)?;
+        self.dtls
+            .handle_receive(&packet)
+            .map_err(|e| self.state.dtls_error(e))?;
 
         Ok(())
     }
@@ -2466,18 +2477,10 @@ mod test {
         assert!(n < 560);
     }
 
-    /// DTLS can change its timeout even when processing a packet returns an error.
+    /// A DTLS error on a received datagram closes the RTC.
     #[test]
-    #[cfg(any(
-        feature = "aws-lc-rs",
-        feature = "rust-crypto",
-        feature = "openssl-dimpl",
-        feature = "wincrypto",
-        feature = "apple-crypto",
-    ))]
-    fn rejected_client_hello_still_exposes_new_handshake_deadline() {
+    fn rejected_client_hello_closes_rtc() {
         use std::net::Ipv4Addr;
-        use std::time::Duration;
 
         use crate::config::DtlsVersion;
         use crate::net::{Protocol, Receive};
@@ -2489,8 +2492,8 @@ mod test {
             .build(now);
         rtc.direct_api().start_dtls(false).unwrap();
 
-        // Until it connects, DTLS is only read from a source ICE has validated. Nominate
-        // the sender by hand, so that no ICE timer competes with the DTLS deadline under test.
+        // Until it connects, DTLS is only read from a source ICE has validated, so
+        // nominate the sender by hand.
         let source: SocketAddr = (Ipv4Addr::LOCALHOST, 1234).into();
         let destination: SocketAddr = (Ipv4Addr::LOCALHOST, 5678).into();
         rtc.send_addr = Some(SendAddr {
@@ -2499,13 +2502,7 @@ mod test {
             destination: source,
         });
 
-        match rtc.poll_output().unwrap() {
-            Output::Timeout(deadline) => assert!(deadline > now + Duration::from_secs(60)),
-            output => panic!("expected an idle timeout, got {output:?}"),
-        }
-
-        // A structurally valid ClientHello starts dimpl's handshake deadline before
-        // its unsupported DTLS 1.0 client version is rejected by body validation.
+        // A ClientHello offering only DTLS 1.0, which every backend rejects.
         let mut body = vec![0xfe, 0xff];
         body.extend_from_slice(&[0; 32]); // random
         body.extend_from_slice(&[0, 0]); // empty session ID and cookie
@@ -2519,27 +2516,27 @@ mod test {
         packet.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
         packet.extend_from_slice(&handshake);
 
-        let input = Input::Receive(
-            now,
-            Receive {
+        let receive = |rtc: &mut Rtc| {
+            let datagram = Receive {
                 proto: Protocol::Udp,
                 source,
                 destination,
                 contents: packet.as_slice().try_into().unwrap(),
-            },
-        );
-        let error = rtc.handle_input(input).unwrap_err();
-        assert!(matches!(error, RtcError::Dtls(_)));
-        assert!(error.to_string().contains("unsupported DTLS version"));
+            };
+            rtc.handle_input(Input::Receive(now, datagram))
+        };
 
+        let error = receive(&mut rtc).unwrap_err();
+        assert!(matches!(error, RtcError::Dtls(_)), "got {error:?}");
+        assert!(!rtc.is_alive(), "a DTLS receive error must close the RTC");
+
+        // The closed RTC ignores later DTLS datagrams instead of failing on each one.
+        receive(&mut rtc).unwrap();
         match rtc.poll_output().unwrap() {
-            Output::Timeout(deadline) => assert!(
-                deadline <= now + Duration::from_secs(60),
-                "the changed DTLS deadline must replace the previously cached idle timeout"
-            ),
-            output => panic!("expected the DTLS handshake timeout, got {output:?}"),
+            Output::Timeout(_) => {}
+            output => panic!("closed RTC produced output: {output:?}"),
         }
-        assert_eq!(rtc.last_timeout_reason(), Reason::DTLS);
+        assert_eq!(rtc.last_timeout_reason(), Reason::NotHappening);
     }
 }
 

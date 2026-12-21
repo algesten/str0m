@@ -71,7 +71,13 @@ impl SendQueue {
         // Must be timestamped
         assert!(packet.timestamp != not_happening());
 
-        let queue_time = now - packet.timestamp;
+        // Packets are usually sent at the instant `handle_timeout` stamped them; comparing
+        // avoids a checked `Instant` subtraction in the common case.
+        let queue_time = if now == packet.timestamp {
+            Duration::ZERO
+        } else {
+            now - packet.timestamp
+        };
         self.total.decrease(now, packet.payload.len(), queue_time);
         self.last_emitted = Some(now);
 
@@ -164,6 +170,9 @@ impl TotalQueue {
     fn move_time_forward(&mut self, now: Instant) {
         if let Some(last) = self.last {
             assert!(self.unsent_count > 0);
+            if now == last {
+                return;
+            }
             let from_last = now - last;
             self.queue_time += from_last * (self.unsent_count as u32);
             self.last = Some(now);

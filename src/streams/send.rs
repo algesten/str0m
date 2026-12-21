@@ -719,6 +719,9 @@ impl StreamTx {
             *twcc += 1;
         }
 
+        // Keep the scratch buffer at full capacity across packets instead of truncating and
+        // zero-filling the unused tail on every egress packet. Every byte up to
+        // `header.header_len + payload_size` is written below.
         buf.resize(DATAGRAM_MAX_PACKET_SIZE, 0);
 
         let header_len = header.write_to(buf, exts);
@@ -767,8 +770,6 @@ impl StreamTx {
                 len
             }
         };
-
-        buf.truncate(header_len + body_len);
 
         #[cfg(feature = "_internal_dont_use_log_stats")]
         {
@@ -1692,9 +1693,9 @@ mod test {
         assert_eq!(second.header.sequence_number, 0);
         assert_eq!(second.header.ext_vals.transport_cc, Some(0));
         assert_eq!(second.payload_size, SRTP_BLOCK_SIZE);
-        assert_eq!(buf.len(), second.header.header_len + second.payload_size);
+        let packet = &buf[..second.header.header_len + second.payload_size];
         assert!(
-            RtpHeader::unpad_payload(&buf[second.header.header_len..])
+            RtpHeader::unpad_payload(&packet[second.header.header_len..])
                 .unwrap()
                 .is_empty()
         );
@@ -1853,5 +1854,69 @@ mod test {
             [true, true],
             "reset must retire the previous packet's resend history"
         );
+    }
+
+    #[test]
+    fn poll_packet_overwrites_dirty_buffer_bytes() {
+        let now = Instant::now();
+        let codecs = CodecConfig::new_with_defaults();
+        let pt = codecs
+            .params()
+            .iter()
+            .find(|p| p.resend().is_some())
+            .expect("a default codec with RTX")
+            .pt();
+        let exts = ExtensionMap::standard();
+
+        let poll_all = |mut buf: Vec<u8>| -> Vec<Vec<u8>> {
+            let mut streams =
+                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+            let stream = streams.declare_stream_tx(
+                42.into(),
+                Some(44.into()),
+                MidRid("v".into(), Some("h".into())),
+            );
+            stream.seq_no_rtx = 100.into();
+            stream.set_rtx_cache(100, Duration::from_secs(3), None);
+
+            let mut out = Vec::new();
+            let mut twcc = 7;
+
+            // Regular packet (with MID/RID extensions requiring header padding)
+            stream.write_rtp(RtpWrite::new(pt, 1.into(), 9000, now, vec![0x55; 17]).nackable(true));
+            stream.send_queue.handle_timeout(now);
+            let reg = stream
+                .poll_packet(now, &exts, Some(&mut twcc), codecs.params(), &mut buf)
+                .expect("regular packet");
+            assert_eq!(buf.len(), DATAGRAM_MAX_PACKET_SIZE);
+            out.push(buf[..reg.header.header_len + reg.payload_size].to_vec());
+
+            // RTX resend packet
+            let resent_at = now + Duration::from_millis(10);
+            stream.handle_nack([NackEntry { pid: 1, blp: 0 }].into_iter(), resent_at);
+            let rtx = stream
+                .poll_packet(resent_at, &exts, Some(&mut twcc), codecs.params(), &mut buf)
+                .expect("resend packet");
+            assert_eq!(buf.len(), DATAGRAM_MAX_PACKET_SIZE);
+            out.push(buf[..rtx.header.header_len + rtx.payload_size].to_vec());
+
+            // Blank padding packet (clear resend cache so padding uses NextPacketKind::Blank)
+            stream.rtx_cache.clear();
+            stream.generate_padding(64);
+            let pad = stream
+                .poll_packet(resent_at, &exts, Some(&mut twcc), codecs.params(), &mut buf)
+                .expect("padding packet");
+            assert!(pad.is_padding);
+            assert_eq!(buf.len(), DATAGRAM_MAX_PACKET_SIZE);
+            let pad_pkt = buf[..pad.header.header_len + pad.payload_size].to_vec();
+            assert!(RtpHeader::parse(&pad_pkt, &exts).unwrap().has_padding);
+            out.push(pad_pkt);
+
+            out
+        };
+
+        let clean = poll_all(vec![0_u8; DATAGRAM_MAX_PACKET_SIZE]);
+        let dirty = poll_all(vec![0xAA_u8; DATAGRAM_MAX_PACKET_SIZE]);
+        assert_eq!(dirty, clean);
     }
 }
