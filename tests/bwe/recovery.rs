@@ -188,3 +188,74 @@ fn aimd_recovery_reaches_original_estimate() -> Result<(), RtcError> {
 
     Ok(())
 }
+
+#[test]
+fn estimate_recovers_after_stepping_down_a_layer() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    let good = NetemConfig::new()
+        .latency(Duration::from_millis(20))
+        .link(Bitrate::mbps(5), DataSize::kbytes(100))
+        .seed(42);
+
+    let plan = vec![
+        Step::Conditions {
+            description: "Good network",
+            config: good,
+        },
+        Step::Media {
+            description: "Send at 1.5 Mbps",
+            desired_bitrate: Bitrate::mbps(5),
+            media_send_rate: Bitrate::kbps(1500),
+        },
+        Step::Run {
+            description: "Establish baseline estimate",
+            duration: Duration::from_secs(5),
+        },
+        Step::Check {
+            description: "Baseline estimate above the send rate",
+            at_least: Bitrate::mbps(2),
+        },
+        // A deep queue delays the overload instead of dropping packets.
+        Step::Conditions {
+            description: "Downlink drops to 600 kbps",
+            config: NetemConfig::new()
+                .latency(Duration::from_millis(20))
+                .link(Bitrate::kbps(600), DataSize::kbytes(1000))
+                .seed(42),
+        },
+        Step::Run {
+            description: "Overuse starts lowering the estimate",
+            duration: Duration::from_millis(250),
+        },
+        // An SFU switches the subscriber to a lower layer when the estimate falls.
+        Step::Media {
+            description: "Step down to a 225 kbps layer",
+            desired_bitrate: Bitrate::mbps(5),
+            media_send_rate: Bitrate::kbps(225),
+        },
+        Step::Run {
+            description: "Stay on the lower layer while constrained",
+            duration: Duration::from_secs(3),
+        },
+        Step::Conditions {
+            description: "Downlink restored",
+            config: good,
+        },
+        Step::Run {
+            description: "Allow recovery",
+            duration: Duration::from_secs(10),
+        },
+        Step::Check {
+            description: "Estimate recovers",
+            at_least: Bitrate::mbps(2),
+        },
+    ];
+
+    let (mut l, mut r) = connect_with_bwe(Bitrate::mbps(2), Bitrate::mbps(5));
+    let mut ctx = BweTestContext::new(&mut l, &mut r);
+    ctx.run_plan(&mut l, &mut r, &plan)?;
+
+    Ok(())
+}
