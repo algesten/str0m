@@ -661,13 +661,13 @@ impl Media {
     }
 
     pub(crate) fn set_remote_pts(&mut self, pts: Vec<Pt>) {
-        // Have we already set PTs?
-        if !self.remote_pts.is_empty() {
+        if self.remote_pts == pts {
             return;
         }
 
-        // TODO: We should verify the remote peer doesn't suddenly change the PT
-        // order or removes/adds PTs that weren't there from the start.
+        // A later SDP narrows, extends or reorders the PTs the remote peer wants (RFC 8829 5.3).
+        // Answers are generated from these, and must not contain a codec the remote peer left
+        // out (RFC 3264 6.1).
         debug!("Mid ({}) remote PT order is: {:?}", self.mid, pts);
         self.remote_pts = pts;
     }

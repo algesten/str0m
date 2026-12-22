@@ -1381,6 +1381,7 @@ fn update_media(
         .filter_map(|p| config.sdp_match_remote(p, m.direction()))
         .collect();
     let already_negotiated = !media.remote_pts().is_empty();
+    let pts = negotiated_pts(media, config, pts);
     media.set_remote_pts(pts);
 
     let mut remote_extmap = ExtensionMap::empty();
@@ -1452,6 +1453,33 @@ fn update_media(
         let suppress_nack = repair_ssrc.is_none();
         streams.expect_stream_rx(i.ssrc, repair_ssrc, midrid, suppress_nack);
     }
+}
+
+/// The PTs the remote peer wants for this m-line, in its order of preference.
+///
+/// Once negotiated, the PTs and codec parameters in the session are locked. A PT the remote
+/// peer remaps afterwards cannot be used, so it is ignored. If that leaves nothing, the
+/// previous PTs are kept.
+fn negotiated_pts(media: &Media, config: &CodecConfig, pts: Vec<Pt>) -> Vec<Pt> {
+    if media.remote_pts().is_empty() || pts.is_empty() {
+        return pts;
+    }
+
+    let usable: Vec<Pt> = pts
+        .iter()
+        .copied()
+        .filter(|pt| config.params().iter().any(|p| p.pt() == *pt))
+        .collect();
+
+    if usable.len() < pts.len() {
+        warn!("Ignore remote PT change for mid {}", media.mid());
+    }
+
+    if usable.is_empty() {
+        return media.remote_pts().to_vec();
+    }
+
+    usable
 }
 
 trait AsSdpMediaLine {
