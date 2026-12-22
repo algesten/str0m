@@ -403,7 +403,7 @@ impl SendSideBandwidthEstimator {
         // Clean up expired probe cluster state
         self.probe_estimator.handle_timeout(now);
 
-        // Feed the current estimate into subcontrollers, if it changed.
+        // Feed the current estimate and limiting cause into the subcontrollers.
         self.propagate_estimate();
 
         // If we can't probe, clear any pending/active probes
@@ -422,14 +422,16 @@ impl SendSideBandwidthEstimator {
         let Some(estimate) = self.last_estimate() else {
             return;
         };
+
+        // The cause can change while the estimate holds still, e.g. when overuse ends.
+        let cause = self.bandwidth_limited_cause();
+        self.probe_control.set_estimated_bitrate(estimate, cause);
+
         // Did it change?
         if self.last_updated_estimate == Some(estimate) {
             return;
         }
 
-        let cause = self.bandwidth_limited_cause();
-
-        self.probe_control.set_estimated_bitrate(estimate, cause);
         self.alr_detector.set_estimated_bitrate(estimate);
 
         // Don't update until this changes.
