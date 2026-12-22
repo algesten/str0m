@@ -733,4 +733,139 @@ mod tests {
             "Expected some packets to get through, only got {received}"
         );
     }
+
+    /// Sends 1000 byte packets at the given milliseconds and returns when each arrived.
+    fn arrivals(netem: &mut Netem<Vec<u8>>, start: Instant, sent_at_ms: &[u64]) -> Vec<Duration> {
+        let mut arrivals = Vec::new();
+        for ms in sent_at_ms {
+            let now = start + Duration::from_millis(*ms);
+            arrivals.extend(deliver_until(netem, start, now));
+            netem.handle_input(Input::Packet(now, vec![0; 1000]));
+        }
+        let end = start + Duration::from_secs(60);
+        arrivals.extend(deliver_until(netem, start, end));
+        arrivals
+    }
+
+    /// Delivers every packet due by `end` and returns when each arrived, relative to `start`.
+    fn deliver_until(netem: &mut Netem<Vec<u8>>, start: Instant, end: Instant) -> Vec<Duration> {
+        let mut arrivals = Vec::new();
+        while netem.poll_timeout() <= end {
+            let now = netem.poll_timeout();
+            netem.handle_input(Input::Timeout(now));
+            while let Some(Output::Packet(_)) = netem.poll_output() {
+                arrivals.push(now - start);
+            }
+        }
+        netem.handle_input(Input::Timeout(end));
+        arrivals
+    }
+
+    fn millis(ms: &[u64]) -> Vec<Duration> {
+        ms.iter().copied().map(Duration::from_millis).collect()
+    }
+
+    #[test]
+    fn packets_in_flight_do_not_fill_the_link_buffer() {
+        // 1 Mbps over a 2 Mbps link: nothing ever waits, so nothing may be dropped. At any time
+        // 38 packets are in flight, more than the 10 that the buffer holds.
+        let config = NetemConfig::new()
+            .latency(Duration::from_millis(300))
+            .link(Bitrate::mbps(2), DataSize::bytes(10_000));
+        let mut netem = Netem::new(config);
+
+        let sent_at: Vec<u64> = (0..250).map(|i| i * 8).collect();
+        let arrivals = arrivals(&mut netem, instant(), &sent_at);
+
+        assert_eq!(arrivals.len(), 250, "packets were dropped on an idle link");
+        let expected: Vec<u64> = sent_at.iter().map(|ms| ms + 300).collect();
+        assert_eq!(arrivals, millis(&expected));
+    }
+
+    #[test]
+    fn a_full_link_buffer_drops_packets_regardless_of_latency() {
+        // A burst of 10 packets: one goes onto the link, 3 fit in the buffer, 6 are dropped.
+        for latency in [0, 300] {
+            let config = NetemConfig::new()
+                .latency(Duration::from_millis(latency))
+                .link(Bitrate::mbps(1), DataSize::bytes(3000));
+            let mut netem = Netem::new(config);
+
+            let arrivals = arrivals(&mut netem, instant(), &[0; 10]);
+
+            assert_eq!(arrivals, millis(&[0, 8, 16, 24].map(|ms| ms + latency)));
+        }
+    }
+
+    #[test]
+    fn a_rate_change_applies_to_waiting_packets() {
+        // At 80 kbps a packet takes 100 ms. After 150 ms, the second packet is half way through and
+        // the third and fourth wait.
+        let buffer = DataSize::bytes(10_000);
+        let cases = [
+            (Bitrate::kbps(160), [0, 100, 175, 225]),
+            (Bitrate::kbps(40), [0, 100, 250, 450]),
+            (Bitrate::kbps(80), [0, 100, 200, 300]),
+        ];
+        for (rate, expected) in cases {
+            let start = instant();
+            let latency = NetemConfig::new().latency(Duration::from_millis(20));
+            let mut netem = Netem::new(latency.link(Bitrate::kbps(80), buffer));
+            for _ in 0..4 {
+                netem.handle_input(Input::Packet(start, vec![0; 1000]));
+            }
+            let mut arrivals = deliver_until(&mut netem, start, start + Duration::from_millis(150));
+
+            netem.set_config(latency.link(rate, buffer));
+            arrivals.extend(deliver_until(
+                &mut netem,
+                start,
+                start + Duration::from_secs(60),
+            ));
+
+            assert_eq!(arrivals, millis(&expected.map(|ms| ms + 20)), "at {rate}");
+        }
+    }
+
+    #[test]
+    fn a_slow_packet_does_not_block_the_link_after_the_rate_recovers() {
+        // The packet has sent 1000 of its 8000 bits when the link goes from 10 kbps to 10 Mbps. The
+        // other 7000 take 0.7 ms, not 700 ms.
+        let start = instant();
+        let buffer = DataSize::bytes(10_000);
+        let mut netem = Netem::new(NetemConfig::new().link(Bitrate::kbps(10), buffer));
+        netem.handle_input(Input::Packet(start, vec![0; 1000]));
+
+        let recovered = start + Duration::from_millis(100);
+        let mut arrivals = deliver_until(&mut netem, start, recovered);
+        netem.set_config(NetemConfig::new().link(Bitrate::mbps(10), buffer));
+        netem.handle_input(Input::Packet(recovered, vec![0; 1000]));
+        arrivals.extend(deliver_until(
+            &mut netem,
+            start,
+            start + Duration::from_secs(60),
+        ));
+
+        assert_eq!(arrivals, [Duration::ZERO, Duration::from_micros(100_700)]);
+    }
+
+    #[test]
+    fn removing_the_link_releases_waiting_packets() {
+        let start = instant();
+        let link = NetemConfig::new().link(Bitrate::kbps(10), DataSize::bytes(10_000));
+        let mut netem = Netem::new(link);
+        for _ in 0..3 {
+            netem.handle_input(Input::Packet(start, vec![0; 1000]));
+        }
+        let mut arrivals = deliver_until(&mut netem, start, start + Duration::from_millis(100));
+
+        netem.set_config(NetemConfig::new());
+        arrivals.extend(deliver_until(
+            &mut netem,
+            start,
+            start + Duration::from_secs(60),
+        ));
+
+        assert_eq!(arrivals, millis(&[0, 100, 100]));
+    }
 }
