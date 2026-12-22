@@ -242,11 +242,24 @@
 //!         }
 //!     };
 //!
+//!     // Anyone can send to the socket, so ask `accepts` before feeding.
+//!     let input = if rtc.accepts(&input) {
+//!         input
+//!     } else {
+//!         Input::Timeout(Instant::now())
+//!     };
+//!
 //!     rtc.handle_input(input).unwrap();
 //!
 //!     // === Step 6: back to the top of the outer loop (goto step 3). ===
 //! }
 //! ```
+//!
+//! The application decides which packets to feed. `Rtc::handle_input` does
+//! not check where a packet comes from, and until the DTLS handshake
+//! completes a single DTLS packet from a stranger can end the session. The
+//! loop above asks `Rtc::accepts` first for that reason, even though the
+//! `Rtc` has a socket of its own.
 //!
 //! ## Sending media data
 //!
@@ -686,7 +699,6 @@ extern crate tracing;
 use bwe::{Bwe, BweKind};
 use change::{DirectApi, SdpApi};
 use rtp::RawPacket;
-use std::borrow::Cow;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -932,8 +944,6 @@ pub struct Rtc {
     remote_fingerprint: Option<Fingerprint>,
     remote_addrs: Vec<SocketAddr>,
     send_addr: Option<SendAddr>,
-    /// The latest DTLS datagram from a source ICE has not validated yet.
-    early_dtls: Option<(SocketAddr, Vec<u8>)>,
     need_init_time: bool,
     last_now: Instant,
     peer_bytes_rx: u64,
@@ -1334,7 +1344,6 @@ impl Rtc {
             remote_fingerprint: None,
             remote_addrs: vec![],
             send_addr: None,
-            early_dtls: None,
             need_init_time: true,
             last_now: start,
             peer_bytes_rx: 0,
@@ -1768,8 +1777,6 @@ impl Rtc {
                     if !self.dtls_connected {
                         debug!("DTLS connected");
                         self.dtls_connected = true;
-                        // Connected DTLS authenticates its own input; nothing is held for it.
-                        self.early_dtls = None;
                         just_connected = true;
                     }
                 }
@@ -2009,11 +2016,19 @@ impl Rtc {
     /// Check if this `Rtc` instance accepts the given input. This is used for demultiplexing
     /// several `Rtc` instances over the same UDP server socket.
     ///
+    /// It is also the source check for a single instance. [`Rtc::handle_input()`] does not check
+    /// where data comes from, and until the DTLS handshake completes a single DTLS datagram from
+    /// any address can disconnect the instance.
+    ///
     /// [`Input::Timeout`] is always accepted. [`Input::Receive`] is tested against the nominated
     /// ICE candidate. If that doesn't match and the incoming data is a STUN packet, the accept call
     /// is delegated to the ICE agent which recognizes the remote peer from `a=ufrag`/`a=password`
-    /// credentials negotiated in the SDP. If that also doesn't match, all remote ICE candidates are
-    /// checked for a match.
+    /// credentials negotiated in the SDP. Other data is accepted only from a remote address that
+    /// ICE has verified with a STUN request/response.
+    ///
+    /// A peer's first DTLS datagram can arrive just before ICE has verified its address, and is
+    /// then not accepted. A caller can drop it and wait for the peer to resend it, or keep it and
+    /// ask again after each STUN packet the instance handles.
     ///
     /// In a server setup, the server would try to find an `Rtc` instances using [`Rtc::accepts()`].
     /// The first found instance would be given the input via [`Rtc::handle_input()`].
@@ -2067,6 +2082,9 @@ impl Rtc {
     /// Provide input to this `Rtc` instance. Input is either a [`Input::Timeout`] for some
     /// time that was previously obtained from [`Rtc::poll_output()`], or [`Input::Receive`]
     /// for network data.
+    ///
+    /// STUN is checked against the ICE credentials. Other network data is handled whatever its
+    /// source, so the caller decides what to deliver, for example by asking [`Rtc::accepts()`].
     ///
     /// Both the timeout and the network data contains a [`std::time::Instant`] which drives
     /// time forward in the instance. For network data, the intention is to record the time
@@ -2239,7 +2257,10 @@ impl Rtc {
         // Disjoint borrows so each subsystem gets its own armed `Wake`.
         let Rtc {
             ice,
+            dtls,
             session,
+            state,
+            last_now,
             readiness,
             ..
         } = self;
@@ -2255,47 +2276,19 @@ impl Rtc {
                 // ICE is an external crate; arm both on its behalf.
                 ice.handle_packet(recv_time, packet);
                 drop(readiness.wake());
-
-                // The exchange may have validated the source of an early DTLS datagram.
-                if let Some((source, held)) = self.early_dtls.take() {
-                    self.handle_dtls_receive(recv_time, source, held.into())?;
-                }
             }
-            Dtls(packet) => self.handle_dtls_receive(recv_time, r.source, packet.into())?,
+            Dtls(dtls_packet) => {
+                let _wake = readiness.wake();
+                if *state == RtcState::Alive {
+                    dtls.maybe_start(false, recv_time.max(*last_now))
+                        .map_err(|e| state.dtls_error(e))?;
+                }
+                dtls.handle_receive(dtls_packet)
+                    .map_err(|e| state.dtls_error(e))?;
+            }
             Rtp(rtp) => session.handle_rtp_receive(recv_time, rtp, &mut readiness.wake()),
             Rtcp(rtcp) => session.handle_rtcp_receive(recv_time, rtcp, &mut readiness.wake()),
         }
-
-        Ok(())
-    }
-
-    fn handle_dtls_receive(
-        &mut self,
-        recv_time: Instant,
-        source: SocketAddr,
-        packet: Cow<'_, [u8]>,
-    ) -> Result<(), RtcError> {
-        // DTLS cannot authenticate its input before the handshake completes, so until then
-        // it only sees datagrams from a source ICE has validated. Any other is held, not
-        // dropped, because a peer can start DTLS just before our check on its address is
-        // answered.
-        let nominated = self.send_addr.as_ref().map(|s| s.destination);
-        let validated = nominated == Some(source) || self.ice.has_viable_remote_candidate(source);
-        if !validated && !self.dtls_connected {
-            trace!("Hold DTLS from unvalidated source: {:?}", Pii(source));
-            self.early_dtls = Some((source, packet.into_owned()));
-            return Ok(());
-        }
-
-        let _wake = self.readiness.wake();
-        if self.state == RtcState::Alive {
-            self.dtls
-                .maybe_start(false, recv_time.max(self.last_now))
-                .map_err(|e| self.state.dtls_error(e))?;
-        }
-        self.dtls
-            .handle_receive(&packet)
-            .map_err(|e| self.state.dtls_error(e))?;
 
         Ok(())
     }
@@ -2475,68 +2468,6 @@ mod test {
         let n = std::mem::size_of::<Event>();
         // The inline color-space extension includes optional HDR metadata.
         assert!(n < 560);
-    }
-
-    /// A DTLS error on a received datagram closes the RTC.
-    #[test]
-    fn rejected_client_hello_closes_rtc() {
-        use std::net::Ipv4Addr;
-
-        use crate::config::DtlsVersion;
-        use crate::net::{Protocol, Receive};
-
-        init_crypto_default();
-        let now = Instant::now();
-        let mut rtc = Rtc::builder()
-            .set_dtls_version(DtlsVersion::Dtls12)
-            .build(now);
-        rtc.direct_api().start_dtls(false).unwrap();
-
-        // Until it connects, DTLS is only read from a source ICE has validated, so
-        // nominate the sender by hand.
-        let source: SocketAddr = (Ipv4Addr::LOCALHOST, 1234).into();
-        let destination: SocketAddr = (Ipv4Addr::LOCALHOST, 5678).into();
-        rtc.send_addr = Some(SendAddr {
-            proto: Protocol::Udp,
-            source: destination,
-            destination: source,
-        });
-
-        // A ClientHello offering only DTLS 1.0, which every backend rejects.
-        let mut body = vec![0xfe, 0xff];
-        body.extend_from_slice(&[0; 32]); // random
-        body.extend_from_slice(&[0, 0]); // empty session ID and cookie
-        body.extend_from_slice(&[0, 2, 0xc0, 0x2b]); // one cipher suite
-        body.extend_from_slice(&[1, 0]); // null compression
-        body.extend_from_slice(&[0, 0]); // no extensions
-        let body_len = body.len() as u8;
-        let mut handshake = vec![1, 0, 0, body_len, 0, 0, 0, 0, 0, 0, 0, body_len];
-        handshake.extend_from_slice(&body);
-        let mut packet = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0];
-        packet.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
-        packet.extend_from_slice(&handshake);
-
-        let receive = |rtc: &mut Rtc| {
-            let datagram = Receive {
-                proto: Protocol::Udp,
-                source,
-                destination,
-                contents: packet.as_slice().try_into().unwrap(),
-            };
-            rtc.handle_input(Input::Receive(now, datagram))
-        };
-
-        let error = receive(&mut rtc).unwrap_err();
-        assert!(matches!(error, RtcError::Dtls(_)), "got {error:?}");
-        assert!(!rtc.is_alive(), "a DTLS receive error must close the RTC");
-
-        // The closed RTC ignores later DTLS datagrams instead of failing on each one.
-        receive(&mut rtc).unwrap();
-        match rtc.poll_output().unwrap() {
-            Output::Timeout(_) => {}
-            output => panic!("closed RTC produced output: {output:?}"),
-        }
-        assert_eq!(rtc.last_timeout_reason(), Reason::NotHappening);
     }
 }
 

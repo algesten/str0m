@@ -227,11 +227,24 @@ loop {
         }
     };
 
+    // Anyone can send to the socket, so ask `accepts` before feeding.
+    let input = if rtc.accepts(&input) {
+        input
+    } else {
+        Input::Timeout(Instant::now())
+    };
+
     rtc.handle_input(input).unwrap();
 
     // === Step 6: back to the top of the outer loop (goto step 3). ===
 }
 ```
+
+The application decides which packets to feed. `Rtc::handle_input` does
+not check where a packet comes from, and until the DTLS handshake
+completes a single DTLS packet from a stranger can end the session. The
+loop above asks `Rtc::accepts` first for that reason, even though the
+`Rtc` has a socket of its own.
 
 ### Sending media data
 

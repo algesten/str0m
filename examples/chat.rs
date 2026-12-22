@@ -150,7 +150,7 @@ fn run(socket: UdpSocket, rx: Receiver<Rtc>) -> Result<(), RtcError> {
 
         if let Some(input) = read_socket_input(&socket, &mut buf) {
             // The rtc.accepts() call is how we demultiplex the incoming packet to know which
-            // Rtc instance the traffic belongs to.
+            // Rtc instance the traffic belongs to. It also rejects packets from unknown addresses.
             if let Some(client) = clients.iter_mut().find(|c| c.accepts(&input)) {
                 // We found the client that accepts the input.
                 client.handle_input(input);
