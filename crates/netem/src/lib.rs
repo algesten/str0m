@@ -53,8 +53,7 @@ mod loss;
 pub use config::{Bitrate, DataSize, GilbertElliot, Link};
 pub use config::{LossModel, NetemConfig, Probability, RandomLoss};
 
-use std::cmp::{Ordering, Reverse};
-use std::collections::BinaryHeap;
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use fastrand::Rng;
@@ -67,15 +66,15 @@ pub struct Netem<T> {
     rng: Rng,
     loss_state: LossState,
 
-    /// Priority queue of packets, ordered by send time (earliest first).
-    /// Using Reverse to make BinaryHeap a min-heap.
-    queue: BinaryHeap<Reverse<QueuedPacket<T>>>,
+    /// Packets in delivery order: first those that the link has started to transmit, then those
+    /// that wait for it.
+    queue: VecDeque<QueuedPacket<T>>,
 
     /// Last delay value for correlation.
     last_delay: Duration,
 
-    /// Virtual time when the last packet would finish transmitting (for rate limiting).
-    rate_virtual_time: Option<Instant>,
+    /// When the link finishes the last packet it started to transmit (for rate limiting).
+    link_free_at: Option<Instant>,
 
     /// Counter for reordering (every N packets, one gets reordered).
     reorder_counter: u32,
@@ -83,17 +82,11 @@ pub struct Netem<T> {
     /// Current time from the last input.
     current_time: Option<Instant>,
 
-    /// Number of packets for the current time.
-    packet_count: u64,
-
     /// Whether we've already returned a timeout for the next packet.
     timeout_pending: bool,
 
-    /// Send time of the last queued packet (for reordering).
-    last_send_at: Option<Instant>,
-
-    /// Total bytes currently queued (for buffer overflow detection).
-    queued_bytes: usize,
+    /// Whether there is a previous packet to reorder before.
+    can_reorder: bool,
 }
 
 impl<T: Clone + WithLen> Netem<T> {
@@ -107,15 +100,13 @@ impl<T: Clone + WithLen> Netem<T> {
             config,
             rng,
             loss_state,
-            queue: BinaryHeap::new(),
+            queue: VecDeque::new(),
             last_delay: Duration::ZERO,
-            rate_virtual_time: None,
+            link_free_at: None,
             reorder_counter: 0,
             current_time: None,
-            packet_count: 0,
             timeout_pending: false,
-            last_send_at: None,
-            queued_bytes: 0,
+            can_reorder: false,
         }
     }
 
@@ -141,6 +132,28 @@ impl<T: Clone + WithLen> Netem<T> {
             }
         }
         self.current_time = Some(now);
+        self.start_transmissions();
+    }
+
+    /// Lets the link transmit every packet whose turn has come.
+    fn start_transmissions(&mut self) {
+        let Some(now) = self.current_time else {
+            return;
+        };
+        let started = self.queue.partition_point(|p| p.send_at.is_some());
+        for packet in self.queue.iter_mut().skip(started) {
+            let start_at = packet.start_at(self.link_free_at);
+            if start_at > now {
+                return;
+            }
+            packet.send_at = Some(start_at + packet.latency);
+
+            // A reordered packet shares the slot of the packet it overtook
+            if let (Some(link), false) = (self.config.link, packet.reordered) {
+                let tx_time = DataSize::from(packet.data.len()) / link.rate;
+                self.link_free_at = Some(start_at + tx_time);
+            }
+        }
     }
 
     /// Poll for the next output event.
@@ -150,18 +163,15 @@ impl<T: Clone + WithLen> Netem<T> {
         let now = self.current_time?;
 
         // Check if the next packet is ready to send
-        if let Some(Reverse(packet)) = self.queue.peek() {
-            if packet.send_at <= now {
-                let Reverse(packet) = self.queue.pop().unwrap();
-                // Decrement queued bytes when packet is dequeued
-                self.queued_bytes = self.queued_bytes.saturating_sub(packet.data.len());
-                return Some(Output::Packet(packet.data));
+        if let Some(send_at) = self.next_send_at() {
+            if send_at <= now {
+                return self.queue.pop_front().map(|p| Output::Packet(p.data));
             }
 
             // Need to wait for the packet
             if !self.timeout_pending {
                 self.timeout_pending = true;
-                return Some(Output::Timeout(packet.send_at));
+                return Some(Output::Timeout(send_at));
             }
         }
 
@@ -173,10 +183,13 @@ impl<T: Clone + WithLen> Netem<T> {
     /// This can be used to decide which of multiple Netem instances
     /// should be polled next.
     pub fn poll_timeout(&self) -> Instant {
-        self.queue
-            .peek()
-            .map(|Reverse(p)| p.send_at)
-            .unwrap_or_else(not_happening)
+        self.next_send_at().unwrap_or_else(not_happening)
+    }
+
+    fn next_send_at(&self) -> Option<Instant> {
+        let packet = self.queue.front()?;
+        let expected = packet.start_at(self.link_free_at) + packet.latency;
+        Some(packet.send_at.unwrap_or(expected))
     }
 
     /// Process an incoming packet.
@@ -206,30 +219,20 @@ impl<T: Clone + WithLen> Netem<T> {
         // Calculate delay with jitter
         let delay = self.calculate_delay();
 
-        // Calculate base send time
-        let mut send_at = now + delay;
-
-        // Handle link rate limiting and buffer overflow
-        let transmission_time = if let Some(link) = self.config.link {
-            let packet_size = DataSize::from(data.len());
-            let tx_time = packet_size / link.rate;
-
-            // Apply rate limiting: packet can't be sent until previous finishes
-            if let Some(virtual_time) = self.rate_virtual_time {
-                if virtual_time > send_at {
-                    send_at = virtual_time;
-                }
-            }
-
-            // Check buffer overflow (tail drop) using actual queued bytes
-            if self.queued_bytes + data.len() > link.buffer.as_bytes_usize() {
-                // Buffer overflow - drop packet
+        // Handle buffer overflow (tail drop)
+        if let Some(link) = self.config.link {
+            if self.waiting_bytes(now) + data.len() > link.buffer.as_bytes_usize() {
                 return;
             }
+        }
 
-            Some(tx_time)
-        } else {
-            None
+        let packet = QueuedPacket {
+            // Jitter delays the packet before the link, latency after it
+            link_ready_at: now + delay - self.config.latency,
+            latency: self.config.latency,
+            send_at: None,
+            reordered: false,
+            data,
         };
 
         // Determine if this packet should be reordered
@@ -238,7 +241,7 @@ impl<T: Clone + WithLen> Netem<T> {
             if self.reorder_counter >= gap {
                 self.reorder_counter = 0;
                 // Can only reorder if we have a previous packet to reorder before
-                self.last_send_at.is_some() && self.packet_count > 0
+                self.can_reorder
             } else {
                 false
             }
@@ -246,43 +249,46 @@ impl<T: Clone + WithLen> Netem<T> {
             false
         };
 
-        let gap = self.config.reorder_gap.unwrap_or(1) as u64;
-        let packet_index;
-
         if should_reorder {
-            // Reordered packet: use previous packet's send_at and a lower index
-            send_at = self.last_send_at.unwrap();
-            // Index slots before the previous packet: count * gap - 1
-            // Previous packet had index = count * gap
-            packet_index = self.packet_count * gap - 1;
-            // Don't update rate_virtual_time or last_send_at
+            self.enqueue_before_last(now, packet);
         } else {
-            // Normal packet: use calculated send_at with gaps for index
-            packet_index = (self.packet_count + 1) * gap;
-
-            // Update rate_virtual_time for next packet
-            if let Some(tx_time) = transmission_time {
-                self.rate_virtual_time = Some(send_at + tx_time);
-            }
-
-            // Track this packet's send_at for potential future reordering
-            self.last_send_at = Some(send_at);
+            self.queue.push_back(packet);
+            self.can_reorder = true;
         }
-
-        self.packet_count += 1;
-
-        // Track queued bytes for buffer overflow detection
-        self.queued_bytes += data.len();
-
-        let packet = QueuedPacket {
-            send_at,
-            data,
-            packet_index,
-        };
-        self.queue.push(Reverse(packet));
+        self.start_transmissions();
 
         // Reset timeout pending since queue changed
         self.timeout_pending = false;
+    }
+
+    /// Bytes in the link buffer: packets that have reached the link and wait for it. Packets in
+    /// propagation have left the buffer.
+    fn waiting_bytes(&self, now: Instant) -> usize {
+        self.queue
+            .iter()
+            .rev()
+            .take_while(|p| p.send_at.is_none())
+            .filter(|p| p.link_ready_at <= now)
+            .map(|p| p.data.len())
+            .sum()
+    }
+
+    /// Queues a packet to be sent at the same time as the last one, but ahead of it.
+    fn enqueue_before_last(&mut self, now: Instant, packet: QueuedPacket<T>) {
+        let Some(last) = self.queue.back() else {
+            // The packet to overtake is already sent, so this one follows at once
+            let send_at = Some(now);
+            self.queue.push_back(QueuedPacket { send_at, ..packet });
+            return;
+        };
+        let packet = QueuedPacket {
+            link_ready_at: last.link_ready_at,
+            latency: last.latency,
+            send_at: last.send_at,
+            reordered: true,
+            data: packet.data,
+        };
+        self.queue.insert(self.queue.len() - 1, packet);
     }
 
     /// Calculate delay with jitter and correlation.
@@ -335,17 +341,43 @@ impl<T: Clone + WithLen> Netem<T> {
 
     /// Update the configuration without dropping queued packets.
     ///
-    /// Resets loss state and correlation tracking, but preserves timing state
-    /// (rate limiting, reorder counter, pending timeouts) to avoid disrupting
-    /// packets already in the queue.
+    /// A new link rate applies from the time of the last input, also to packets that wait for the
+    /// link. Pass [`Input::Timeout`] first if time has passed since, and poll again afterwards,
+    /// since delivery times may have changed. Packets keep the latency and jitter they were
+    /// queued with.
+    ///
+    /// Restarts the random sequence from [`NetemConfig::seed`] and resets loss state and
+    /// correlation tracking. When a trace is replayed as a series of configurations, use a
+    /// different seed for each, or every step drops packets in the same pattern.
     pub fn set_config(&mut self, config: NetemConfig) {
+        self.change_link_rate(config.link.map(|link| link.rate));
         self.rng = Rng::with_seed(config.seed);
         self.loss_state = LossState::new(&config.loss);
         self.last_delay = Duration::ZERO;
-        self.last_send_at = None;
-        // Don't reset: rate_virtual_time, reorder_counter, timeout_pending, current_time
+        self.can_reorder = false;
+        // Don't reset: reorder_counter, current_time
         // These affect packets already queued
         self.config = config;
+        self.start_transmissions();
+        self.timeout_pending = false;
+    }
+
+    /// Transmits the rest of the packet that is on the link at the new rate.
+    fn change_link_rate(&mut self, new_rate: Option<Bitrate>) {
+        let (Some(now), Some(old), Some(free_at)) =
+            (self.current_time, self.config.link, self.link_free_at)
+        else {
+            return;
+        };
+        if free_at <= now || new_rate == Some(old.rate) {
+            return;
+        }
+        // Without a link, or with a rate of zero, there is no rate limit.
+        let factor = match new_rate {
+            Some(rate) if !rate.is_zero() => old.rate.as_f64() / rate.as_f64(),
+            _ => 0.0,
+        };
+        self.link_free_at = Some(now + (free_at - now).mul_f64(factor));
     }
 }
 
@@ -387,40 +419,32 @@ pub enum Output<T> {
 /// A queued packet waiting to be sent.
 #[derive(Debug)]
 struct QueuedPacket<T> {
-    /// When this packet should be sent.
-    send_at: Instant,
+    /// When the packet reaches the link.
+    link_ready_at: Instant,
+
+    /// Propagation delay after the link.
+    latency: Duration,
+
+    /// When this packet should be sent. Unknown until the link starts to transmit it, since the
+    /// link rate may change before.
+    send_at: Option<Instant>,
+
+    /// Whether this packet overtook the one after it.
+    reordered: bool,
 
     /// The packet data.
     data: T,
+}
 
-    /// Ever increasing counter to break ties when send_at is the same.
-    packet_index: u64,
+impl<T> QueuedPacket<T> {
+    /// When a link that is busy until `link_free_at` starts to transmit this packet.
+    fn start_at(&self, link_free_at: Option<Instant>) -> Instant {
+        link_free_at.map_or(self.link_ready_at, |at| at.max(self.link_ready_at))
+    }
 }
 
 fn not_happening() -> Instant {
     Instant::now() + Duration::from_secs(3600 * 24 * 365 * 10)
-}
-
-impl<T> PartialEq for QueuedPacket<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.send_at == other.send_at && self.packet_index == other.packet_index
-    }
-}
-
-impl<T> Eq for QueuedPacket<T> {}
-
-impl<T> PartialOrd for QueuedPacket<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T> Ord for QueuedPacket<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.packet_index
-            .cmp(&other.packet_index)
-            .then(self.send_at.cmp(&other.send_at))
-    }
 }
 
 #[cfg(test)]
