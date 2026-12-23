@@ -1,6 +1,8 @@
 # Unreleased
 
-  * Send a PictureID in VP8 packets and add `Vp8Packetizer::with_picture_id`
+  * Send a 15-bit PictureID in VP8 packets by default #1251
+  * Accept only AEAD cipher suites for OpenSSL DTLS 1.2 #1250
+  * Document how to check incoming packet sources with `Rtc::accepts()` #1241
   * Start ICE checks without other input when the peer is ICE-lite #1249
   * Disconnect `Rtc` on any DTLS backend error #1245
   * Reduce per-packet overhead for RTP and RTCP #1240

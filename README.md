@@ -227,11 +227,24 @@ loop {
         }
     };
 
+    // Anyone can send to the socket, so ask `accepts` before feeding.
+    let input = if rtc.accepts(&input) {
+        input
+    } else {
+        Input::Timeout(Instant::now())
+    };
+
     rtc.handle_input(input).unwrap();
 
     // === Step 6: back to the top of the outer loop (goto step 3). ===
 }
 ```
+
+The application decides which packets to deliver. Even a dedicated UDP
+socket can receive packets from other addresses. `Rtc::handle_input`
+does not check the source address of DTLS, RTP or RTCP packets. An
+unexpected DTLS message can interrupt the handshake, so the loop above
+checks `Rtc::accepts` first.
 
 ### Sending media data
 

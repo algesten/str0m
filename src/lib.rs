@@ -242,11 +242,24 @@
 //!         }
 //!     };
 //!
+//!     // Anyone can send to the socket, so ask `accepts` before feeding.
+//!     let input = if rtc.accepts(&input) {
+//!         input
+//!     } else {
+//!         Input::Timeout(Instant::now())
+//!     };
+//!
 //!     rtc.handle_input(input).unwrap();
 //!
 //!     // === Step 6: back to the top of the outer loop (goto step 3). ===
 //! }
 //! ```
+//!
+//! The application decides which packets to deliver. Even a dedicated UDP
+//! socket can receive packets from other addresses. `Rtc::handle_input`
+//! does not check the source address of DTLS, RTP or RTCP packets. An
+//! unexpected DTLS message can interrupt the handshake, so the loop above
+//! checks `Rtc::accepts` first.
 //!
 //! ## Sending media data
 //!
@@ -2003,11 +2016,19 @@ impl Rtc {
     /// Check if this `Rtc` instance accepts the given input. This is used for demultiplexing
     /// several `Rtc` instances over the same UDP server socket.
     ///
+    /// Even with a dedicated socket, use this method to check the source address before
+    /// passing DTLS, RTP or RTCP packets to [`Rtc::handle_input()`], unless the application
+    /// already checks the source itself.
+    ///
     /// [`Input::Timeout`] is always accepted. [`Input::Receive`] is tested against the nominated
     /// ICE candidate. If that doesn't match and the incoming data is a STUN packet, the accept call
     /// is delegated to the ICE agent which recognizes the remote peer from `a=ufrag`/`a=password`
-    /// credentials negotiated in the SDP. If that also doesn't match, all remote ICE candidates are
-    /// checked for a match.
+    /// credentials negotiated in the SDP. Other data is accepted only from a remote address that
+    /// ICE has verified with a STUN request/response.
+    ///
+    /// If the first DTLS datagram arrives before ICE verifies the peer's address, this method
+    /// returns `false`. Dropping that datagram relies on the peer retransmitting it. If the peer
+    /// might not retransmit, keep the datagram and check it again after processing STUN input.
     ///
     /// In a server setup, the server would try to find an `Rtc` instances using [`Rtc::accepts()`].
     /// The first found instance would be given the input via [`Rtc::handle_input()`].
@@ -2061,6 +2082,9 @@ impl Rtc {
     /// Provide input to this `Rtc` instance. Input is either a [`Input::Timeout`] for some
     /// time that was previously obtained from [`Rtc::poll_output()`], or [`Input::Receive`]
     /// for network data.
+    ///
+    /// STUN is checked against the ICE credentials. Other network data is handled whatever its
+    /// source, so the caller decides what to deliver, for example by asking [`Rtc::accepts()`].
     ///
     /// Both the timeout and the network data contains a [`std::time::Instant`] which drives
     /// time forward in the instance. For network data, the intention is to record the time
