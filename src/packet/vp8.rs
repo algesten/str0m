@@ -454,10 +454,19 @@ pub fn detect_vp8_keyframe(payload: &[u8]) -> bool {
 ///
 /// This struct is not currently versioned according to semver rules.
 /// Breaking changes may be made in minor or patch releases.
-#[derive(Default, Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct Vp8Packetizer {
     enable_picture_id: bool,
     picture_id: u16,
+}
+
+impl Default for Vp8Packetizer {
+    fn default() -> Self {
+        Self {
+            enable_picture_id: true,
+            picture_id: str0m_proto::NonCryptographicRng::u16() & PICTURE_ID_MAX,
+        }
+    }
 }
 
 impl Packetizer for Vp8Packetizer {
@@ -944,7 +953,7 @@ mod test {
         let tests: Vec<(&str, Vp8Packetizer, usize, Vec<&[u8]>, Vec<Vec<&[u8]>>)> = vec![
             (
                 "WithoutPictureID",
-                Vp8Packetizer::default(),
+                WITHOUT_PICTURE_ID,
                 2,
                 vec![&[0x90, 0x90, 0x90], &[0x91, 0x91]],
                 vec![
@@ -993,9 +1002,14 @@ mod test {
         Ok(())
     }
 
+    const WITHOUT_PICTURE_ID: Vp8Packetizer = Vp8Packetizer {
+        enable_picture_id: false,
+        picture_id: 0,
+    };
+
     #[test]
     fn test_vp8_payload_eror() -> Result<(), PacketError> {
-        let mut pck = Vp8Packetizer::default();
+        let mut pck = WITHOUT_PICTURE_ID;
         let empty = &[];
         let payload = &[0x90, 0x90, 0x90];
 
@@ -1014,6 +1028,23 @@ mod test {
             payload.len(),
             "Generated payload should be the same size as original payload size"
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn default_packetizer_sends_one_picture_id_per_frame() -> Result<(), PacketError> {
+        let mut pck = Vp8Packetizer::default();
+        let first = pck.picture_id;
+
+        for id in [first, (first + 1) & PICTURE_ID_MAX] {
+            let packets = pck.packetize(6, &[0x90; 4])?;
+            assert_eq!(packets.len(), 2);
+            for packet in packets {
+                let descriptor = Vp8Descriptor::parse(&packet).expect("valid VP8 descriptor");
+                assert_eq!(descriptor.picture_id(), Some(id));
+            }
+        }
 
         Ok(())
     }
