@@ -469,6 +469,16 @@ fn on_wire_descriptor(bytes: &[u8]) -> Option<DependencyDescriptor> {
 
 #[test]
 fn dependency_descriptor_is_only_sent_when_negotiated() -> Result<(), RtcError> {
+    // H264 avoids randomized VP8 PictureID widths changing the packet sizes.
+    let send_frame = |supports_dd, descriptor| {
+        send_video_frame(
+            supports_dd,
+            Codec::H264,
+            descriptor,
+            5000,
+            DATAGRAM_MTU_TARGET,
+        )
+    };
     // A peer that doesn't support DD doesn't negotiate it. A descriptor set anyway, as by an SFU
     // forwarding a publisher's descriptors, is not sent, takes no room, and is not checked.
     let packet_sizes = |packets: &[(RtpHeader, Vec<u8>)]| {
@@ -477,10 +487,10 @@ fn dependency_descriptor_is_only_sent_when_negotiated() -> Result<(), RtcError> 
             .map(|(_, bytes)| bytes.len())
             .collect::<Vec<_>>()
     };
-    let without_dd = send_frame_to(false, None, 5000)?;
+    let without_dd = send_frame(false, None)?;
     let malformed = DependencyDescriptor::from_bytes([0xc0, 0, 42, 0x80]).unwrap();
     for descriptor in [descriptor(), malformed] {
-        let SentFrame { frames, packets } = send_frame_to(false, Some(descriptor), 5000)?;
+        let SentFrame { frames, packets } = send_frame(false, Some(descriptor))?;
         assert_eq!(frames.len(), 1);
         assert!(
             frames[0]
@@ -498,7 +508,7 @@ fn dependency_descriptor_is_only_sent_when_negotiated() -> Result<(), RtcError> 
     }
 
     // Negotiated, every packet carries it.
-    let SentFrame { packets, .. } = send_frame_to(true, Some(descriptor()), 5000)?;
+    let SentFrame { packets, .. } = send_frame(true, Some(descriptor()))?;
     assert!(packets.len() > 1);
     assert!(
         packets
