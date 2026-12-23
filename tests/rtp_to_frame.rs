@@ -528,6 +528,30 @@ fn video_vp9_dropped_spatial_layer_without_marker() -> Result<(), RtcError> {
     Ok(())
 }
 
+/// A VP9 picture without a marker is a complete successor to a lost one, so it gets a deadline.
+#[test]
+fn video_vp9_loss_before_picture_without_marker() -> Result<(), RtcError> {
+    let timeout = Duration::from_millis(300);
+    let mut t = VideoTest::with_codec(Rtc::builder(), false, Codec::Vp9)?;
+    // I/P/L/F/B/E, PictureID, SID=0 (TID=0), P_DIFF=1; flexible mode.
+    let delta = |picture: u8| vec![0xfc, picture, 0, 1 << 1, 0x84];
+    t.write(1337.into(), 47_000, 3000, &[0xbc, 1, 0, 0x80], true)?;
+    // Picture 2 (sequence 47001) is permanently missing. S1 is dropped from picture 3.
+    t.write(1337.into(), 47_002, 9000, &delta(3), false)?;
+    let deadline = t.now + timeout;
+    t.advance_to(t.now + Duration::from_millis(33))?;
+    // Picture 4 starts, but does not complete.
+    t.write(1337.into(), 47_003, 12_000, &delta(4), false)?;
+    t.advance_to(deadline - Duration::from_nanos(1))?;
+    assert_eq!(t.received_frames(), [(47_000, 47_000, true)]);
+    t.advance_to(deadline)?;
+    assert_eq!(
+        t.received_frames(),
+        [(47_000, 47_000, true), (47_002, 47_002, false)]
+    );
+    Ok(())
+}
+
 /// Test H264 FU-A reassembly waits for completion and uses the first fragment's receipt time.
 #[test]
 fn video_reorder_timeout_h264_fragments() -> Result<(), RtcError> {
