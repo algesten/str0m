@@ -508,9 +508,10 @@ mod tests {
         // Send 100 bytes
         netem.handle_input(Input::Packet(now, vec![0; 100]));
 
-        // Queue 50 more bytes before the first packet finishes.
+        // Send another 50 bytes immediately after
         netem.handle_input(Input::Packet(now, vec![0; 50]));
 
+        // First packet takes 100ms (100 bytes at 1000 bytes/sec)
         let first = now + Duration::from_millis(100);
         assert_eq!(netem.poll_timeout(), first);
         netem.handle_input(Input::Timeout(first));
@@ -521,6 +522,7 @@ mod tests {
         let output = netem.poll_output();
         match output {
             Some(Output::Timeout(t)) => {
+                // Should be delayed by another 50ms (50 bytes at 1000 bytes/sec)
                 assert_eq!(t - first, Duration::from_millis(50));
             }
             _ => panic!("Expected timeout, got {:?}", output),
@@ -581,7 +583,7 @@ mod tests {
         netem.handle_input(Input::Packet(now, vec![0; 100]));
         netem.handle_input(Input::Packet(now, vec![0; 100])); // Reordered
 
-        // The first packet takes 100 ms to transmit.
+        // First packet takes 100ms to transmit (no latency configured)
         let first = now + Duration::from_millis(100);
         assert_eq!(netem.poll_timeout(), first);
         netem.handle_input(Input::Timeout(first));
@@ -694,7 +696,7 @@ mod tests {
             netem.handle_input(Input::Packet(now, vec![i; 100]));
         }
 
-        // The first packet takes 10 ms to transmit.
+        // First packet takes 10ms to transmit (no queue yet)
         let at = now + Duration::from_millis(10);
         assert_eq!(netem.poll_timeout(), at);
         netem.handle_input(Input::Timeout(at));
@@ -726,8 +728,10 @@ mod tests {
 
         // Should have lost some packets due to buffer overflow
         // With 500 byte buffer and 100 byte packets:
-        // - 5 packets fit, including the first packet
+        // - First packet occupies 100 bytes until it finishes transmitting
+        // - 4 more packets can be buffered (500 bytes total)
         // - Remaining 15 packets should be dropped
+        // Expect 6 packets total including the dummy 0-byte packet
         assert!(
             received < 20,
             "Expected buffer overflow to cause loss, but received all {received}"
