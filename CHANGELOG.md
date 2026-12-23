@@ -1,6 +1,6 @@
 # Unreleased
 
-  * Send a 15-bit PictureID in VP8 packets by default #1251
+  * Send a PictureID in VP8 packets by default #1251
   * Accept only AEAD cipher suites for OpenSSL DTLS 1.2 #1250
   * Document how to check incoming packet sources with `Rtc::accepts()` #1241
   * Start ICE checks without other input when the peer is ICE-lite #1249
