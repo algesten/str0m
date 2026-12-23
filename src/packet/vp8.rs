@@ -953,10 +953,7 @@ mod test {
         let tests: Vec<(&str, Vp8Packetizer, usize, Vec<&[u8]>, Vec<Vec<&[u8]>>)> = vec![
             (
                 "WithoutPictureID",
-                Vp8Packetizer {
-                    enable_picture_id: false,
-                    picture_id: 0,
-                },
+                WITHOUT_PICTURE_ID,
                 2,
                 vec![&[0x90, 0x90, 0x90], &[0x91, 0x91]],
                 vec![
@@ -980,8 +977,8 @@ mod test {
             (
                 "WithPictureID_2bytes",
                 Vp8Packetizer {
+                    enable_picture_id: true,
                     picture_id: 0x120,
-                    ..Default::default()
                 },
                 6,
                 vec![&[0x90, 0x90, 0x90], &[0x91, 0x91]],
@@ -1005,9 +1002,14 @@ mod test {
         Ok(())
     }
 
+    const WITHOUT_PICTURE_ID: Vp8Packetizer = Vp8Packetizer {
+        enable_picture_id: false,
+        picture_id: 0,
+    };
+
     #[test]
     fn test_vp8_payload_eror() -> Result<(), PacketError> {
-        let mut pck = Vp8Packetizer::default();
+        let mut pck = WITHOUT_PICTURE_ID;
         let empty = &[];
         let payload = &[0x90, 0x90, 0x90];
 
@@ -1020,13 +1022,29 @@ mod test {
         assert_eq!(result.len(), 0, "Generated payload should be empty");
 
         // Positive MTU, small payload
-        let mtu = if pck.picture_id < 128 { 4 } else { 5 };
-        let result = pck.packetize(mtu, payload)?;
+        let result = pck.packetize(2, payload)?;
         assert_eq!(
             result.len(),
             payload.len(),
             "Generated payload should be the same size as original payload size"
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn default_packetizer_sends_one_picture_id_per_frame() -> Result<(), PacketError> {
+        let mut pck = Vp8Packetizer::default();
+        let first = pck.picture_id;
+
+        for id in [first, (first + 1) & PICTURE_ID_MAX] {
+            let packets = pck.packetize(6, &[0x90; 4])?;
+            assert_eq!(packets.len(), 2);
+            for packet in packets {
+                let descriptor = Vp8Descriptor::parse(&packet).expect("valid VP8 descriptor");
+                assert_eq!(descriptor.picture_id(), Some(id));
+            }
+        }
 
         Ok(())
     }
