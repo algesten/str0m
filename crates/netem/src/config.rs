@@ -247,9 +247,6 @@ impl NetemConfig {
     /// than the link can transmit, they queue up. When the queue (buffer) is full,
     /// packets are dropped (tail drop), simulating congestion-induced loss.
     ///
-    /// Only packets that wait for the link occupy the buffer. Packets in propagation,
-    /// delayed by [`latency`](Self::latency), do not.
-    ///
     /// # Example
     ///
     /// ```
@@ -277,9 +274,6 @@ impl NetemConfig {
     /// Using the same seed produces identical packet loss/delay patterns,
     /// which is essential for reproducible tests. Different seeds produce
     /// different (but deterministic) random sequences.
-    ///
-    /// [`Netem::set_config`](crate::Netem::set_config) restarts the sequence, so
-    /// reusing a seed there repeats the same pattern.
     ///
     /// - Use a fixed seed (e.g., `42`) for reproducible tests
     /// - Use `std::time::SystemTime::now().duration_since(UNIX_EPOCH).as_nanos() as u64`
@@ -347,19 +341,20 @@ pub enum LossModel {
 /// decision is independent (Bernoulli process), producing unrealistic "spread out"
 /// loss patterns.
 ///
-/// Use [`GilbertElliot`] for bursty loss. [`correlation`](RandomLoss::correlation) also clusters
-/// losses, but it changes the loss rate.
+/// Use [`correlation`](RandomLoss::correlation) to make losses more bursty, or
+/// prefer [`GilbertElliot`] for more realistic bursty loss with finer control.
 ///
 /// # Example
 ///
 /// ```
-/// use str0m_netem::{GilbertElliot, RandomLoss, Probability};
+/// use str0m_netem::{RandomLoss, Probability};
 ///
 /// // 5% loss, independent
 /// let simple = RandomLoss::new(Probability::new(0.05));
 ///
 /// // 5% loss, bursty (losses cluster together)
-/// let bursty = GilbertElliot::new().good_duration(38.0).bad_duration(2.0);
+/// let bursty = RandomLoss::new(Probability::new(0.05))
+///     .correlation(Probability::new(0.5));
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct RandomLoss {
@@ -383,20 +378,14 @@ impl RandomLoss {
 
     /// Set correlation between consecutive loss decisions.
     ///
-    /// Controls how much each decision depends on the one before, from `0.0` (independent) to
-    /// `1.0` (always the same).
+    /// Controls how "bursty" random loss is:
     ///
-    /// **This lowers loss rates below 50%, small ones to almost nothing.** As in Linux netem, each
-    /// random draw is averaged with the previous one before it is compared with the loss
-    /// probability, and averages are rarely close to zero:
+    /// - `0.0`: Each loss decision is independent (Bernoulli process)
+    /// - `0.5`: If a packet was lost, next packet is more likely to be lost too
+    /// - `0.9`: Very bursty - losses come in clusters
     ///
-    /// | Probability | Correlation | Actual loss |
-    /// |---|---|---|
-    /// | 10% | 0.25 | 1.8% |
-    /// | 5% | 0.25 | 0.2% |
-    /// | 5% | 0.5 | 0.001% |
-    ///
-    /// To get bursts at a known loss rate, use [`GilbertElliot`] instead.
+    /// For realistic bursty loss, consider using [`GilbertElliot`] instead,
+    /// which provides more control over burst characteristics.
     pub fn correlation(mut self, correlation: Probability) -> Self {
         self.correlation = correlation.0;
         self
