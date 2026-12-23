@@ -1,11 +1,13 @@
 use std::error::Error;
 use std::fmt;
 
+use str0m_proto::NonCryptographicRng;
+
 use crate::rtp_::{extend_u7, extend_u8, extend_u15};
 
 use super::{BitRead, CodecExtra, Depacketizer, PacketError, Packetizer};
 
-pub const VP8_HEADER_SIZE: usize = 1;
+const VP8_HEADER_SIZE: usize = 4; // Mandatory byte, extension flags and 15-bit PictureID
 
 const PICTURE_ID_SHORT_MAX: u16 = 0x7f; // 7-bit PictureID, excluding the M bit
 const PICTURE_ID_MAX: u16 = 0x7fff; // 15-bit PictureID, excluding the M bit
@@ -448,117 +450,47 @@ pub fn detect_vp8_keyframe(payload: &[u8]) -> bool {
     payload[idx] & 0x01 == 0
 }
 
-/// Packetizes VP8 RTP packets.
+/// Packetizes VP8 RTP packets with a 15-bit PictureID.
+///
+/// The ID starts at a random value and advances once per frame. All fragments
+/// of the same frame carry the same ID.
 ///
 /// ## Unversioned API surface
 ///
 /// This struct is not currently versioned according to semver rules.
 /// Breaking changes may be made in minor or patch releases.
-#[derive(Default, Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct Vp8Packetizer {
-    enable_picture_id: bool,
     picture_id: u16,
 }
 
-impl Vp8Packetizer {
-    /// Packetizer that writes a PictureID (RFC 7741 section 4.2) into every packet.
-    ///
-    /// The PictureID starts at 0, increases by one per frame and wraps at 15 bits.
-    /// It is 7 bits wide while below 128 and 15 bits wide afterwards.
-    pub fn with_picture_id() -> Self {
+impl Default for Vp8Packetizer {
+    fn default() -> Self {
         Self {
-            enable_picture_id: true,
-            picture_id: 0,
+            picture_id: NonCryptographicRng::u16() & PICTURE_ID_MAX,
         }
     }
 }
 
 impl Packetizer for Vp8Packetizer {
-    /// Payload fragments a VP8 packet across one or more byte arrays
     fn packetize(&mut self, mtu: usize, payload: &[u8]) -> Result<Vec<Vec<u8>>, PacketError> {
-        if payload.is_empty() || mtu == 0 {
+        if payload.is_empty() || mtu <= VP8_HEADER_SIZE {
             return Ok(vec![]);
         }
 
-        /*
-         * https://tools.ietf.org/html/rfc7741#section-4.2
-         *
-         *       0 1 2 3 4 5 6 7
-         *      +-+-+-+-+-+-+-+-+
-         *      |X|R|N|S|R| PID | (REQUIRED)
-         *      +-+-+-+-+-+-+-+-+
-         * X:   |I|L|T|K| RSV   | (OPTIONAL)
-         *      +-+-+-+-+-+-+-+-+
-         * I:   |M| PictureID   | (OPTIONAL)
-         *      +-+-+-+-+-+-+-+-+
-         * L:   |   tl0picidx   | (OPTIONAL)
-         *      +-+-+-+-+-+-+-+-+
-         * T/K: |tid|Y| KEYIDX  | (OPTIONAL)
-         *      +-+-+-+-+-+-+-+-+
-         *  S: Start of VP8 partition.  SHOULD be set to 1 when the first payload
-         *     octet of the RTP packet is the beginning of a new VP8 partition,
-         *     and MUST NOT be 1 otherwise.  The S bit MUST be set to 1 for the
-         *     first packet of each encoded frame.
-         */
-        let using_header_size = if self.enable_picture_id {
-            if self.picture_id == 0 || self.picture_id < 128 {
-                VP8_HEADER_SIZE + 2
-            } else {
-                VP8_HEADER_SIZE + 3
-            }
-        } else {
-            VP8_HEADER_SIZE
-        };
-
-        let max_fragment_size = mtu as isize - using_header_size as isize;
-        let mut payload_data_remaining = payload.len() as isize;
-        let mut payload_data_index: usize = 0;
-        let mut payloads = vec![];
-
-        // Make sure the fragment/payload size is correct
-        if std::cmp::min(max_fragment_size, payload_data_remaining) <= 0 {
-            return Ok(payloads);
-        }
-
-        let mut first = true;
-        while payload_data_remaining > 0 {
-            let current_fragment_size =
-                std::cmp::min(max_fragment_size, payload_data_remaining) as usize;
-            let mut out = Vec::with_capacity(using_header_size + current_fragment_size);
-            let mut buf = [0u8; 4];
-            if first {
-                buf[0] = 0x10;
-                first = false;
-            }
-
-            if self.enable_picture_id {
-                if using_header_size == VP8_HEADER_SIZE + 2 {
-                    buf[0] |= 0x80;
-                    buf[1] |= 0x80;
-                    buf[2] |= (self.picture_id & u16::from(PICTURE_ID_SHORT_MASK)) as u8;
-                } else if using_header_size == VP8_HEADER_SIZE + 3 {
-                    buf[0] |= 0x80;
-                    buf[1] |= 0x80;
-                    buf[2] |=
-                        0x80 | ((self.picture_id >> 8) & u16::from(PICTURE_ID_SHORT_MASK)) as u8;
-                    buf[3] |= (self.picture_id & 0xFF) as u8;
-                }
-            }
-
-            out.extend_from_slice(&buf[..using_header_size]);
-
-            out.extend_from_slice(
-                &payload[payload_data_index..payload_data_index + current_fragment_size],
-            );
+        // RFC 7741 §4.2: X and I select PictureID, M selects its 15-bit form.
+        let [high, low] = self.picture_id.to_be_bytes();
+        let mut header = [0x90, 0x80, 0x80 | high, low];
+        let mut payloads = Vec::new();
+        for fragment in payload.chunks(mtu - VP8_HEADER_SIZE) {
+            let mut out = Vec::with_capacity(VP8_HEADER_SIZE + fragment.len());
+            out.extend_from_slice(&header);
+            out.extend_from_slice(fragment);
             payloads.push(out);
-
-            payload_data_remaining -= current_fragment_size as isize;
-            payload_data_index += current_fragment_size;
+            header[0] = 0x80; // Only the first fragment sets S.
         }
 
-        self.picture_id += 1;
-        self.picture_id &= PICTURE_ID_MAX;
-
+        self.picture_id = (self.picture_id + 1) & PICTURE_ID_MAX;
         Ok(payloads)
     }
 
@@ -954,104 +886,47 @@ mod test {
 
     #[test]
     fn test_vp8_payload() -> Result<(), PacketError> {
-        let tests: Vec<(&str, Vp8Packetizer, usize, Vec<&[u8]>, Vec<Vec<&[u8]>>)> = vec![
-            (
-                "WithoutPictureID",
-                Vp8Packetizer::default(),
-                2,
-                vec![&[0x90, 0x90, 0x90], &[0x91, 0x91]],
-                vec![
-                    vec![&[0x10, 0x90], &[0x00, 0x90], &[0x00, 0x90]],
-                    vec![&[0x10, 0x91], &[0x00, 0x91]],
-                ],
-            ),
-            (
-                "WithPictureID_1byte",
-                Vp8Packetizer {
-                    enable_picture_id: true,
-                    picture_id: 0x20,
-                },
-                5,
-                vec![&[0x90, 0x90, 0x90], &[0x91, 0x91]],
-                vec![
-                    vec![&[0x90, 0x80, 0x20, 0x90, 0x90], &[0x80, 0x80, 0x20, 0x90]],
-                    vec![&[0x90, 0x80, 0x21, 0x91, 0x91]],
-                ],
-            ),
-            (
-                "WithPictureID_2bytes",
-                Vp8Packetizer {
-                    enable_picture_id: true,
-                    picture_id: 0x120,
-                },
-                6,
-                vec![&[0x90, 0x90, 0x90], &[0x91, 0x91]],
-                vec![
-                    vec![
-                        &[0x90, 0x80, 0x81, 0x20, 0x90, 0x90],
-                        &[0x80, 0x80, 0x81, 0x20, 0x90],
-                    ],
-                    vec![&[0x90, 0x80, 0x81, 0x21, 0x91, 0x91]],
-                ],
-            ),
-        ];
-
-        for (name, mut pck, mtu, payloads, expected) in tests {
-            for (i, payload) in payloads.iter().enumerate() {
-                let actual = pck.packetize(mtu, payload)?;
-                assert_eq!(expected[i], actual, "{name}: Generated packet[{i}] differs");
-            }
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_vp8_with_picture_id() -> Result<(), PacketError> {
-        let mut pck = Vp8Packetizer::with_picture_id();
-        let payload = &[0x90, 0x90];
-
-        // 7-bit PictureID, counting up per frame.
-        for id in 0..3u8 {
-            let packets = pck.packetize(1200, payload)?;
-            assert_eq!(packets, vec![vec![0x90, 0x80, id, 0x90, 0x90]]);
-        }
-
-        // 15-bit PictureID once the value no longer fits 7 bits.
-        let mut pck = Vp8Packetizer::with_picture_id();
-        for _ in 0..127 {
-            pck.packetize(1200, payload)?;
-        }
-        let last_short = pck.packetize(1200, payload)?;
-        let first_long = pck.packetize(1200, payload)?;
-        assert_eq!(last_short, vec![vec![0x90, 0x80, 0x7f, 0x90, 0x90]]);
-        assert_eq!(first_long, vec![vec![0x90, 0x80, 0x80, 0x80, 0x90, 0x90]]);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_vp8_payload_eror() -> Result<(), PacketError> {
-        let mut pck = Vp8Packetizer::default();
-        let empty = &[];
-        let payload = &[0x90, 0x90, 0x90];
-
-        // Positive MTU, empty payload
-        let result = pck.packetize(1, empty)?;
-        assert!(result.is_empty(), "Generated payload should be empty");
-
-        // Positive MTU, small payload
-        let result = pck.packetize(1, payload)?;
-        assert_eq!(result.len(), 0, "Generated payload should be empty");
-
-        // Positive MTU, small payload
-        let result = pck.packetize(2, payload)?;
+        let mut pck = Vp8Packetizer { picture_id: 0x120 };
+        let packets = pck.packetize(6, &[0x90, 0x90, 0x90])?;
         assert_eq!(
-            result.len(),
-            payload.len(),
-            "Generated payload should be the same size as original payload size"
+            packets,
+            [
+                vec![0x90, 0x80, 0x81, 0x20, 0x90, 0x90],
+                vec![0x80, 0x80, 0x81, 0x20, 0x90],
+            ]
         );
+        let next = pck.packetize(6, &[0x91, 0x91])?;
+        assert_eq!(next, [vec![0x90, 0x80, 0x81, 0x21, 0x91, 0x91]]);
+        Ok(())
+    }
 
+    #[test]
+    fn picture_id_wraps_without_changing_width() -> Result<(), PacketError> {
+        let mut pck = Vp8Packetizer {
+            picture_id: PICTURE_ID_MAX,
+        };
+        let last = pck.packetize(5, &[0x90])?;
+        let first = pck.packetize(5, &[0x90])?;
+        assert_eq!(last, [vec![0x90, 0x80, 0xff, 0xff, 0x90]]);
+        assert_eq!(first, [vec![0x90, 0x80, 0x80, 0x00, 0x90]]);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_payload_or_small_mtu_preserves_picture_id() -> Result<(), PacketError> {
+        let mut pck = Vp8Packetizer::default();
+        let initial = pck.picture_id;
+        assert!(pck.packetize(1200, &[])?.is_empty());
+        for mtu in 0..=VP8_HEADER_SIZE {
+            assert!(pck.packetize(mtu, &[0x90])?.is_empty());
+        }
+        let packets = pck.packetize(VP8_HEADER_SIZE + 1, &[0x90, 0x91])?;
+        assert_eq!(packets.len(), 2);
+        for packet in packets {
+            assert_eq!(packet.len(), 5);
+            let descriptor = Vp8Descriptor::parse(&packet).expect("valid VP8 descriptor");
+            assert_eq!(descriptor.picture_id(), Some(initial));
+        }
         Ok(())
     }
 
