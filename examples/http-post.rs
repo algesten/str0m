@@ -147,6 +147,11 @@ fn run(mut rtc: Rtc, socket: UdpSocket) -> Result<(), RtcError> {
             },
         };
 
+        // Anyone can send to the socket, and handle_input() does not check the source.
+        if !rtc.accepts(&input) {
+            continue;
+        }
+
         rtc.handle_input(input)?;
     }
 }
