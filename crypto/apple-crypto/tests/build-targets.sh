@@ -32,7 +32,7 @@ if [[ "$cross_arch" == "x86_64" ]]; then
   mac_min_version="$(xcrun otool -l "$cross_archive" | awk '
     $1 == "cmd" && $2 == "LC_BUILD_VERSION" { in_build = 1; next }
     in_build && $1 == "minos" { print $2; in_build = 0 }
-  ')"
+  ' | sort -u)"
   if [[ "$mac_min_version" != "10.15" ]]; then
     echo "Intel Swift bridge has minimum '$mac_min_version', expected 10.15" >&2
     exit 1
@@ -52,7 +52,7 @@ for ios_target in aarch64-apple-ios aarch64-apple-ios-sim; do
   ios_min_version="$(xcrun otool -l "$ios_archive" | awk '
     $1 == "cmd" && $2 == "LC_BUILD_VERSION" { in_build = 1; next }
     in_build && $1 == "minos" { print $2; in_build = 0 }
-  ')"
+  ' | sort -u)"
   if [[ "$ios_min_version" != "$ios_expected_version" ]]; then
     echo "$ios_target Swift bridge has minimum '$ios_min_version', expected $ios_expected_version" >&2
     exit 1
@@ -60,7 +60,7 @@ for ios_target in aarch64-apple-ios aarch64-apple-ios-sim; do
   ios_platform="$(xcrun otool -l "$ios_archive" | awk '
     $1 == "cmd" && $2 == "LC_BUILD_VERSION" { in_build = 1; next }
     in_build && $1 == "platform" { print toupper($2); in_build = 0 }
-  ')"
+  ' | sort -u)"
   case "$ios_target:$ios_platform" in
     aarch64-apple-ios:2|aarch64-apple-ios:IOS) ;;
     aarch64-apple-ios-sim:7|aarch64-apple-ios-sim:IOSSIMULATOR|aarch64-apple-ios-sim:IOS_SIMULATOR) ;;
@@ -85,7 +85,7 @@ check_newer_deployment_target() {
     actual="$(xcrun otool -l "$archive" | awk '
       $1 == "cmd" && $2 == "LC_BUILD_VERSION" { in_build = 1; next }
       in_build && $1 == "minos" { print $2; in_build = 0 }
-    ')"
+    ' | sort -u)"
     if [[ "$actual" != "$expected" ]]; then
       echo "$target Swift bridge has minimum '$actual', expected $expected" >&2
       return 1
