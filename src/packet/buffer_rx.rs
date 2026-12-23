@@ -755,6 +755,13 @@ impl DepacketizingBuffer {
                 start = None;
             }
         }
+
+        // A segment without a tail ends where the next frame follows without a gap,
+        // so a layer end is also the frame end.
+        for &(_, stop, _) in &self.segments {
+            let last = &mut self.queue[stop];
+            last.tail |= self.depack.is_layer_tail(&last.data);
+        }
     }
 
     fn is_following_last(&self, start: usize) -> bool {

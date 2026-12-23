@@ -543,6 +543,11 @@ impl Depacketizer for Vp9Depacketizer {
     fn is_partition_tail(&self, marker: bool, _payload: &[u8]) -> bool {
         marker
     }
+
+    fn is_layer_tail(&self, payload: &[u8]) -> bool {
+        // E: "End of Frame" (RFC 9628 section 4.2). Each spatial layer is its own frame.
+        payload.first().is_some_and(|b| b & 0x04 != 0)
+    }
 }
 
 impl Vp9Depacketizer {

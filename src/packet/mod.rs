@@ -199,6 +199,16 @@ pub trait Depacketizer: fmt::Debug {
     ///
     /// Returns false if the result could not be determined.
     fn is_partition_tail(&self, marker: bool, packet: &[u8]) -> bool;
+
+    /// Checks if the packet is at the end of a layer.
+    ///
+    /// A sender can drop the layers above it, so this is also the end of the partition
+    /// if the next packet starts a new frame.
+    ///
+    /// Returns false if the result could not be determined.
+    fn is_layer_tail(&self, _packet: &[u8]) -> bool {
+        false
+    }
 }
 
 pub use error::PacketError;
@@ -595,6 +605,25 @@ impl Depacketizer for CodecDepacketizer {
             AmrWb(v) => v.is_partition_tail(marker, packet),
             Null(v) => v.is_partition_tail(marker, packet),
             Boxed(v) => v.is_partition_tail(marker, packet),
+        }
+    }
+
+    fn is_layer_tail(&self, packet: &[u8]) -> bool {
+        use CodecDepacketizer::*;
+        match self {
+            H264(v) => v.is_layer_tail(packet),
+            H265(v) => v.is_layer_tail(packet),
+            H266(v) => v.is_layer_tail(packet),
+            Opus(v) => v.is_layer_tail(packet),
+            ComfortNoise(v) => v.is_layer_tail(packet),
+            Tele(v) => v.is_layer_tail(packet),
+            G711(v) => v.is_layer_tail(packet),
+            Vp8(v) => v.is_layer_tail(packet),
+            Vp9(v) => v.is_layer_tail(packet),
+            Av1(v) => v.is_layer_tail(packet),
+            AmrWb(v) => v.is_layer_tail(packet),
+            Null(v) => v.is_layer_tail(packet),
+            Boxed(v) => v.is_layer_tail(packet),
         }
     }
 }
