@@ -15,8 +15,11 @@ use crate::platform_crypto;
 // Certificate Generation
 
 fn generate_certificate_impl() -> Result<DtlsCert, CryptoError> {
-    let private_key = platform_crypto::EcKey::generate(platform_crypto::EcCurve::P256, platform_crypto::EcKeyPurpose::Signing)
-        .map_err(|e| CryptoError::Other(format!("Failed to generate key pair: {e:?}")))?;
+    let private_key = platform_crypto::EcKey::generate(
+        platform_crypto::EcCurve::P256,
+        platform_crypto::EcKeyPurpose::Signing,
+    )
+    .map_err(|e| CryptoError::Other(format!("Failed to generate key pair: {e:?}")))?;
     let mut public_key = [0; 65];
     let public_key = private_key
         .public_key(&mut public_key)

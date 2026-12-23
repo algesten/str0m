@@ -198,16 +198,26 @@ pub(super) static SIGNATURE_VERIFIER: AppleCryptoSignatureVerifier = AppleCrypto
 mod tests {
     use crate::cert;
 
-use super::*;
+    use super::*;
     use der::Encode;
 
     #[test]
     fn loads_sec1_pkcs8_and_pem_for_both_curves() {
         for (curve, oid, hash) in [
-            (platform_crypto::EcCurve::P256, OID_P256, HashAlgorithm::SHA256),
-            (platform_crypto::EcCurve::P384, OID_P384, HashAlgorithm::SHA384),
+            (
+                platform_crypto::EcCurve::P256,
+                OID_P256,
+                HashAlgorithm::SHA256,
+            ),
+            (
+                platform_crypto::EcCurve::P384,
+                OID_P384,
+                HashAlgorithm::SHA384,
+            ),
         ] {
-            let original = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing).unwrap();
+            let original =
+                platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing)
+                    .unwrap();
             let mut scalar_buffer = zeroize::Zeroizing::new([0; 48]);
             let scalar = original.private_scalar(scalar_buffer.as_mut()).unwrap();
             let mut public_buffer = [0; 97];
@@ -279,17 +289,23 @@ use super::*;
             KEY_PROVIDER.load_private_key(b"-----BEGIN PRIVATE KEY-----\ninvalid"),
             Err(CryptoError::InvalidPrivateKey)
         ));
-        for (curve, oid) in [(platform_crypto::EcCurve::P256, OID_P256), (platform_crypto::EcCurve::P384, OID_P384)] {
-            let key = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing).unwrap();
+        for (curve, oid) in [
+            (platform_crypto::EcCurve::P256, OID_P256),
+            (platform_crypto::EcCurve::P384, OID_P384),
+        ] {
+            let key =
+                platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing)
+                    .unwrap();
             let mut scalar_buffer = zeroize::Zeroizing::new([0; 48]);
             let scalar = key.private_scalar(scalar_buffer.as_mut()).unwrap();
             let mut public_buffer = [0; 97];
             let public = key.public_key(&mut public_buffer).unwrap();
             let mut other_public_buffer = [0; 97];
-            let other_public = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing)
-                .unwrap()
-                .public_key(&mut other_public_buffer)
-                .unwrap();
+            let other_public =
+                platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Signing)
+                    .unwrap()
+                    .public_key(&mut other_public_buffer)
+                    .unwrap();
             let mut off_curve = vec![0; public.len()];
             off_curve[0] = 4;
             let mut wrong_prefix = public.to_vec();
@@ -331,7 +347,11 @@ use super::*;
 
     #[test]
     fn rejects_conflicting_or_unsupported_curve_metadata() {
-        let key = platform_crypto::EcKey::generate(platform_crypto::EcCurve::P256, platform_crypto::EcKeyPurpose::Signing).unwrap();
+        let key = platform_crypto::EcKey::generate(
+            platform_crypto::EcCurve::P256,
+            platform_crypto::EcKeyPurpose::Signing,
+        )
+        .unwrap();
         let mut scalar_buffer = zeroize::Zeroizing::new([0; 32]);
         let scalar = key.private_scalar(scalar_buffer.as_mut()).unwrap();
         let mut public_buffer = [0; 97];
@@ -367,7 +387,11 @@ use super::*;
 
     #[test]
     fn verification_maps_invalid_keys_and_signatures() {
-        let key = platform_crypto::EcKey::generate(platform_crypto::EcCurve::P256, platform_crypto::EcKeyPurpose::Signing).unwrap();
+        let key = platform_crypto::EcKey::generate(
+            platform_crypto::EcCurve::P256,
+            platform_crypto::EcKeyPurpose::Signing,
+        )
+        .unwrap();
         let mut public_buffer = [0; 97];
         let public = key.public_key(&mut public_buffer).unwrap();
         for hash in [HashAlgorithm::SHA256, HashAlgorithm::SHA384] {

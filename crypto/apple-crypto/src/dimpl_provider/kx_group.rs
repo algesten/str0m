@@ -40,8 +40,9 @@ impl EcdhKeyExchange {
             _ => return Err(CryptoError::UnsupportedKeyExchangeGroup(group)),
         };
 
-        let private_key = platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Agreement)
-            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateEphemeralKey))?;
+        let private_key =
+            platform_crypto::EcKey::generate(curve, platform_crypto::EcKeyPurpose::Agreement)
+                .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateEphemeralKey))?;
         let mut public = [0; 97];
         let public = private_key
             .public_key(&mut public)

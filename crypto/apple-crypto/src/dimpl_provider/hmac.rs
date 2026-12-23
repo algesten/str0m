@@ -21,12 +21,8 @@ impl HmacProvider for AppleHmacProvider {
         out: &mut [u8],
     ) -> Result<usize, CryptoError> {
         match hash {
-            dimpl::HashAlgorithm::SHA256 => {
-                platform_crypto::hmac_into::<32>(key, &[data], out)
-            }
-            dimpl::HashAlgorithm::SHA384 => {
-                platform_crypto::hmac_into::<48>(key, &[data], out)
-            }
+            dimpl::HashAlgorithm::SHA256 => platform_crypto::hmac_into::<32>(key, &[data], out),
+            dimpl::HashAlgorithm::SHA384 => platform_crypto::hmac_into::<48>(key, &[data], out),
             _ => return Err(CryptoError::UnsupportedHmacHash(hash)),
         }
         .map_err(|_| CryptoError::OperationFailed(CryptoOperation::ComputeHmac))
