@@ -8,10 +8,10 @@ use std::sync::LazyLock;
 use dimpl::crypto::{ActiveKeyExchange, Buf, NamedGroup, SupportedKxGroup};
 use dimpl::{CryptoError, CryptoOperation};
 use windows::Win32::Foundation::NTSTATUS;
-use windows::Win32::Security::Cryptography::{
-    BCRYPT_ALG_HANDLE, BCRYPT_HANDLE, BCRYPT_KEY_HANDLE, BCryptExportKey, BCryptFinalizeKeyPair,
-    BCryptGenerateKeyPair, BCryptImportKeyPair, BCryptSetProperty,
-};
+use windows::Win32::Security::Cryptography::{BCRYPT_ALG_HANDLE, BCRYPT_HANDLE};
+use windows::Win32::Security::Cryptography::{BCRYPT_KEY_HANDLE, BCryptExportKey};
+use windows::Win32::Security::Cryptography::{BCryptFinalizeKeyPair, BCryptGenerateKeyPair};
+use windows::Win32::Security::Cryptography::{BCryptImportKeyPair, BCryptSetProperty};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::core::{Owned, s, w};
 use zeroize::Zeroizing;
