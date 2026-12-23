@@ -522,8 +522,9 @@ dependencies = [
 
 [[package]]
 name = "dimpl"
-version = "0.9.0"
-source = "git+https://github.com/algesten/dimpl?rev=2123bfa6de582d7612471633aff530ffc1f17c51#2123bfa6de582d7612471633aff530ffc1f17c51"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1027ee936bc3cef3c853e7f3301b9bde90cfa243786758866d2271fbb647c8c"
 dependencies = [
  "aes",
  "aes-gcm",
