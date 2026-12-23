@@ -1,4 +1,4 @@
-//! Asking `Rtc::accepts()` before `Rtc::handle_input()` keeps data from an unknown address
+//! Asking `Rtc::accepts()` before `Rtc::handle_input()` keeps DTLS from an unknown address
 //! away from the `Rtc`.
 //!
 //! Needs a DTLS that resends its first flight. The bundled OpenSSL DTLS does not.

@@ -149,8 +149,8 @@ fn run(socket: UdpSocket, rx: Receiver<Rtc>) -> Result<(), RtcError> {
             .expect("setting socket read timeout");
 
         if let Some(input) = read_socket_input(&socket, &mut buf) {
-            // The rtc.accepts() call is how we demultiplex the incoming packet to know which
-            // Rtc instance the traffic belongs to. It also rejects packets from unknown addresses.
+            // Find the Rtc for this packet. A valid STUN request can come from a new
+            // address. Non-STUN traffic must come from an address ICE has verified.
             if let Some(client) = clients.iter_mut().find(|c| c.accepts(&input)) {
                 // We found the client that accepts the input.
                 client.handle_input(input);

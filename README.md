@@ -240,11 +240,11 @@ loop {
 }
 ```
 
-The application decides which packets to feed. `Rtc::handle_input` does
-not check where a packet comes from, and until the DTLS handshake
-completes a single DTLS packet from a stranger can end the session. The
-loop above asks `Rtc::accepts` first for that reason, even though the
-`Rtc` has a socket of its own.
+The application decides which packets to deliver. Even a dedicated UDP
+socket can receive packets from other addresses. `Rtc::handle_input`
+does not check the source address of DTLS, RTP or RTCP packets. An
+unexpected DTLS message can interrupt the handshake, so the loop above
+checks `Rtc::accepts` first.
 
 ### Sending media data
 

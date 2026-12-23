@@ -255,11 +255,11 @@
 //! }
 //! ```
 //!
-//! The application decides which packets to feed. `Rtc::handle_input` does
-//! not check where a packet comes from, and until the DTLS handshake
-//! completes a single DTLS packet from a stranger can end the session. The
-//! loop above asks `Rtc::accepts` first for that reason, even though the
-//! `Rtc` has a socket of its own.
+//! The application decides which packets to deliver. Even a dedicated UDP
+//! socket can receive packets from other addresses. `Rtc::handle_input`
+//! does not check the source address of DTLS, RTP or RTCP packets. An
+//! unexpected DTLS message can interrupt the handshake, so the loop above
+//! checks `Rtc::accepts` first.
 //!
 //! ## Sending media data
 //!
@@ -2016,9 +2016,9 @@ impl Rtc {
     /// Check if this `Rtc` instance accepts the given input. This is used for demultiplexing
     /// several `Rtc` instances over the same UDP server socket.
     ///
-    /// It is also the source check for a single instance. [`Rtc::handle_input()`] does not check
-    /// where data comes from, and until the DTLS handshake completes a single DTLS datagram from
-    /// any address can disconnect the instance.
+    /// Even with a dedicated socket, use this method to check the source address before
+    /// passing DTLS, RTP or RTCP packets to [`Rtc::handle_input()`], unless the application
+    /// already checks the source itself.
     ///
     /// [`Input::Timeout`] is always accepted. [`Input::Receive`] is tested against the nominated
     /// ICE candidate. If that doesn't match and the incoming data is a STUN packet, the accept call
@@ -2026,9 +2026,9 @@ impl Rtc {
     /// credentials negotiated in the SDP. Other data is accepted only from a remote address that
     /// ICE has verified with a STUN request/response.
     ///
-    /// A peer's first DTLS datagram can arrive just before ICE has verified its address, and is
-    /// then not accepted. A caller can drop it and wait for the peer to resend it, or keep it and
-    /// ask again after each STUN packet the instance handles.
+    /// If the first DTLS datagram arrives before ICE verifies the peer's address, this method
+    /// returns `false`. Dropping that datagram relies on the peer retransmitting it. If the peer
+    /// might not retransmit, keep the datagram and check it again after processing STUN input.
     ///
     /// In a server setup, the server would try to find an `Rtc` instances using [`Rtc::accepts()`].
     /// The first found instance would be given the input via [`Rtc::handle_input()`].
