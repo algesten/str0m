@@ -82,6 +82,11 @@ impl FromStr for TcpType {
     }
 }
 
+#[allow(unknown_lints)]
+#[allow(
+    clippy::try_from_instead_of_from_str,
+    reason = "ICE candidate constructors accept impl TryInto<Protocol>, including &str"
+)]
 impl TryFrom<&str> for Protocol {
     type Error = ();
 
