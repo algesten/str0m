@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Send retransmissions ahead of paced media #1276
   * Limit periodic ALR probes to 6× the bandwidth estimate #1268
   * Let the bandwidth estimate rise above earlier ALR probe results #1268
   * Emit whole VP9 pictures without a marker when the next picture starts #1256
