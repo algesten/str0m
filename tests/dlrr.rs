@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
+use str0m::change::SdpOffer;
 use str0m::media::{Direction, MediaKind};
 use str0m::rtp::RawPacket;
 use str0m::rtp::rtcp::{ReportBlock, Rtcp};
@@ -146,6 +147,67 @@ pub fn dlrr_response_to_rrtr() -> Result<(), RtcError> {
         r_received_dlrr,
         "R should have received the DLRR with matching last_rr_time"
     );
+
+    Ok(())
+}
+
+/// Verify that `a=rtcp-xr:rcvr-rtt=sender` is written only for media we send, since
+/// DLRR responses go out with Sender Reports (RFC 3611 §5.2).
+#[test]
+pub fn rcvr_rtt_offered_only_when_sending() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    for direction in [
+        Direction::SendOnly,
+        Direction::RecvOnly,
+        Direction::SendRecv,
+        Direction::Inactive,
+    ] {
+        let now = Instant::now();
+        let mut l = Rtc::new(now);
+        let mut r = Rtc::new(now);
+
+        let mut change = l.sdp_api();
+        change.add_media(MediaKind::Video, direction, None, None, None);
+        change.add_channel("data".into());
+        let (offer, _) = change.apply().unwrap();
+        let offer = offer.to_sdp_string();
+        let parsed = SdpOffer::from_sdp_string(&offer)?;
+        assert_eq!(parsed.to_sdp_string(), offer);
+        let answer = r.sdp_api().accept_offer(parsed)?.to_sdp_string();
+
+        let l_sends = usize::from(direction.is_sending());
+        let r_sends = usize::from(direction.is_receiving());
+        assert_eq!(offer.matches(RCVR_RTT).count(), l_sends, "{offer}");
+        assert_eq!(answer.matches(RCVR_RTT).count(), r_sends, "{answer}");
+    }
+
+    Ok(())
+}
+
+const RCVR_RTT: &str = "a=rtcp-xr:rcvr-rtt=sender\r\n";
+
+/// Verify that a rejected m-line does not offer DLRR responses.
+#[test]
+pub fn rcvr_rtt_not_offered_for_rejected_media() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    let now = Instant::now();
+    let mut l = Rtc::builder().clear_codecs().enable_vp8(true).build(now);
+    let mut r = Rtc::builder()
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(now);
+
+    let mut change = l.sdp_api();
+    change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
+    let (offer, _) = change.apply().unwrap();
+    let answer = r.sdp_api().accept_offer(offer)?.to_sdp_string();
+
+    assert!(answer.contains("m=video 0 "), "{answer}");
+    assert!(!answer.contains(RCVR_RTT), "{answer}");
 
     Ok(())
 }
