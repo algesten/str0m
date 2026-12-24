@@ -125,9 +125,14 @@ fn load_ec_key(key_der: &[u8]) -> Result<(platform_crypto::EcCurve, platform_cry
         },
     };
     let key = platform_crypto::EcKey::import(curve, ec_key.private_key).map_err(|_| ())?;
-    if let Some(public) = ec_key.public_key {
+    // PKCS#8 v2 and the nested SEC1 key can each carry a public point.
+    let outer_public = pkcs8.and_then(|info| info.public_key);
+    if ec_key.public_key.is_some() || outer_public.is_some() {
         let mut derived_public = [0; 97];
-        if public != key.public_key(&mut derived_public).map_err(|_| ())? {
+        let derived = key.public_key(&mut derived_public).map_err(|_| ())?;
+        let inner_mismatch = ec_key.public_key.is_some_and(|point| point != derived);
+        let outer_mismatch = outer_public.is_some_and(|point| point.as_bytes() != Some(derived));
+        if inner_mismatch || outer_mismatch {
             return Err(());
         }
     }
