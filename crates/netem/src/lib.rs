@@ -262,7 +262,8 @@ impl<T: Clone + WithLen> Netem<T> {
 
             // Update rate_virtual_time for next packet
             if let Some(tx_time) = transmission_time {
-                self.rate_virtual_time = Some(send_at + tx_time);
+                send_at += tx_time;
+                self.rate_virtual_time = Some(send_at);
             }
 
             // Track this packet's send_at for potential future reordering
@@ -507,21 +508,22 @@ mod tests {
         // Send 100 bytes
         netem.handle_input(Input::Packet(now, vec![0; 100]));
 
-        // First packet should be immediate
+        // Send another 50 bytes immediately after
+        netem.handle_input(Input::Packet(now, vec![0; 50]));
+
+        // First packet takes 100ms (100 bytes at 1000 bytes/sec)
+        let first = now + Duration::from_millis(100);
+        assert_eq!(netem.poll_timeout(), first);
+        netem.handle_input(Input::Timeout(first));
         let output = netem.poll_output();
         assert!(matches!(output, Some(Output::Packet(_))));
-
-        // Send another 100 bytes immediately after
-        netem.handle_input(Input::Packet(now, vec![0; 100]));
 
         // Second packet should require a timeout (rate limited)
         let output = netem.poll_output();
         match output {
             Some(Output::Timeout(t)) => {
-                // Should be delayed by ~100ms (100 bytes at 1000 bytes/sec)
-                let delay = t - now;
-                assert!(delay >= Duration::from_millis(90));
-                assert!(delay <= Duration::from_millis(110));
+                // Should be delayed by another 50ms (50 bytes at 1000 bytes/sec)
+                assert_eq!(t - first, Duration::from_millis(50));
             }
             _ => panic!("Expected timeout, got {:?}", output),
         }
@@ -567,7 +569,7 @@ mod tests {
 
     #[test]
     fn test_reordering_with_rate_limiting() {
-        // 8 kbps = 1024 bytes/sec, large buffer to avoid drops
+        // 8 kbps = 1000 bytes/sec, large buffer to avoid drops
         let config = NetemConfig::new()
             .link(Bitrate::kbps(8), DataSize::kbytes(10))
             .reorder_gap(3) // Every 3rd packet is reordered
@@ -581,7 +583,10 @@ mod tests {
         netem.handle_input(Input::Packet(now, vec![0; 100]));
         netem.handle_input(Input::Packet(now, vec![0; 100])); // Reordered
 
-        // First packet should be immediate (no latency configured)
+        // First packet takes 100ms to transmit (no latency configured)
+        let first = now + Duration::from_millis(100);
+        assert_eq!(netem.poll_timeout(), first);
+        netem.handle_input(Input::Timeout(first));
         let output = netem.poll_output();
         assert!(matches!(output, Some(Output::Packet(_))));
 
@@ -591,7 +596,7 @@ mod tests {
         match output {
             Some(Output::Timeout(t)) => {
                 // Should be delayed by ~100ms (100 bytes at 1000 bytes/sec)
-                let delay = t - now;
+                let delay = t - first;
                 assert!(
                     delay >= Duration::from_millis(90),
                     "Reordered packet should respect rate limiting, got delay {:?}",
@@ -691,7 +696,10 @@ mod tests {
             netem.handle_input(Input::Packet(now, vec![i; 100]));
         }
 
-        // First packet should be immediate (no queue yet)
+        // First packet takes 10ms to transmit (no queue yet)
+        let at = now + Duration::from_millis(10);
+        assert_eq!(netem.poll_timeout(), at);
+        netem.handle_input(Input::Timeout(at));
         let first = netem.poll_output();
         assert!(matches!(first, Some(Output::Packet(_))));
 
@@ -700,7 +708,7 @@ mod tests {
         match second {
             Some(Output::Timeout(t)) => {
                 // Delay should be positive (congestion causing queue buildup)
-                assert!(t > now, "Expected queuing delay");
+                assert!(t > at, "Expected queuing delay");
             }
             _ => panic!("Expected timeout due to rate limiting"),
         }
@@ -720,10 +728,10 @@ mod tests {
 
         // Should have lost some packets due to buffer overflow
         // With 500 byte buffer and 100 byte packets:
-        // - First packet sent immediately (no queue)
-        // - 5 more packets can be buffered (500 bytes)
-        // - Remaining 14 packets should be dropped
-        // Expected: ~6 packets total (plus the dummy 0-byte packet)
+        // - First packet occupies 100 bytes until it finishes transmitting
+        // - 4 more packets can be buffered (500 bytes total)
+        // - Remaining 15 packets should be dropped
+        // Expect 6 packets total including the dummy 0-byte packet
         assert!(
             received < 20,
             "Expected buffer overflow to cause loss, but received all {received}"
