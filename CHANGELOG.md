@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Generate each media or ICE identifier with one random fill #1258
   * Send a PictureID in VP8 packets by default #1251
   * Accept only AEAD cipher suites for OpenSSL DTLS 1.2 #1250
   * Document how to check incoming packet sources with `Rtc::accepts()` #1241
