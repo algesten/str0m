@@ -1,107 +1,98 @@
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::time::Instant;
 
-use super::Pacer;
-use super::PaddingRequest;
-use super::QueueState;
 use crate::Reason;
 use crate::pacer::PacerReason;
-use crate::rtp_::{Bitrate, DataSize, MidRid, TwccClusterId};
+use crate::rtp_::{MidRid, Ssrc};
+use crate::util::already_happened;
 
 /// A null pacer that doesn't pace.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct NullPacer {
-    last_sends: HashMap<MidRid, Instant>,
-    /// Snapshots from the last `handle_timeout`. `poll_queue` counts off
-    /// each packet it hands out.
-    queue_states: Vec<QueueState>,
-    /// Set when `poll_queue` hands out a queue that `register_send` never confirms:
-    /// the stream had nothing to send after all, so the snapshot is stale.
-    unsent_since: Option<Instant>,
+    /// Active streams with their remaining packet counts, polled round-robin.
+    ring: VecDeque<(Ssrc, MidRid, u32)>,
+    /// Time of the last timeout update, used if a poll sends nothing.
+    last_now: Instant,
+    /// Set when `poll_queue` hands out a stream that `register_send` never confirms:
+    /// the stream had nothing to send after all, so its count must be refreshed.
+    unsent: Option<(Instant, Ssrc)>,
 }
 
-impl Pacer for NullPacer {
-    fn set_pacing_rate(&mut self, _padding_bitrate: Bitrate) {
-        // We don't care
+impl Default for NullPacer {
+    fn default() -> Self {
+        Self {
+            ring: VecDeque::new(),
+            last_now: already_happened(),
+            unsent: None,
+        }
     }
+}
 
-    fn set_padding_rate(&mut self, _padding_bitrate: Bitrate) {
-        // We don't care
-    }
-    fn poll_timeout(&self) -> (Option<Instant>, Reason) {
+impl NullPacer {
+    pub fn poll_timeout(&self) -> (Option<Instant>, Reason) {
         // Only a poll that sent nothing needs a fresh snapshot: other queued packets go
         // out on the next poll. New media requests a timeout, and receiving a NACK
         // refreshes the snapshot through Rtc::handle_input before polling resumes.
-        (self.unsent_since, Reason::Pacer(PacerReason::Handle))
+        let at = self.unsent.map(|(at, _)| at);
+        (at, Reason::Pacer(PacerReason::Handle))
     }
 
-    fn handle_timeout(
-        &mut self,
-        _now: Instant,
-        iter: impl Iterator<Item = QueueState>,
-    ) -> Option<PaddingRequest> {
-        self.unsent_since = None;
-        self.queue_states.clear();
-        self.queue_states.extend(iter);
-
-        None
+    /// Start a timeout refresh and return any SSRC whose prior poll went unsent.
+    pub fn begin_timeout(&mut self, now: Instant) -> Option<Ssrc> {
+        self.last_now = now;
+        self.unsent.take().map(|(_, ssrc)| ssrc)
     }
 
-    fn poll_queue(&mut self) -> Option<(MidRid, Option<TwccClusterId>)> {
-        // Pick a queue using round robin, prioritize the least recently sent on queue.
-        let queue = self
-            .queue_states
-            .iter_mut()
-            .filter(|q| q.snapshot.packet_count > 0)
-            .min_by_key(|q| self.last_sends.get(&q.midrid))?;
-
-        queue.snapshot.packet_count -= 1;
-        self.unsent_since = Some(queue.snapshot.created_at);
-
-        Some((queue.midrid, None))
+    /// Update the active packet count for a single stream.
+    pub fn update_queue(&mut self, ssrc: Ssrc, midrid: MidRid, packet_count: u32) {
+        if let Some(pos) = self.ring.iter().position(|(s, _, _)| *s == ssrc) {
+            if packet_count == 0 {
+                self.ring.remove(pos);
+            } else {
+                self.ring[pos] = (ssrc, midrid, packet_count);
+            }
+            return;
+        }
+        if packet_count > 0 {
+            self.ring.push_back((ssrc, midrid, packet_count));
+        }
     }
 
-    fn register_send(&mut self, now: Instant, _packet_size: DataSize, from: MidRid) {
-        self.unsent_since = None;
-        let e = self.last_sends.entry(from).or_insert(now);
-        *e = now;
+    pub fn poll_queue(&mut self) -> Option<(Ssrc, MidRid)> {
+        let (ssrc, midrid, count) = self.ring.pop_front()?;
+        if count > 1 {
+            self.ring.push_back((ssrc, midrid, count - 1));
+        }
+        self.unsent = Some((self.last_now, ssrc));
+        Some((ssrc, midrid))
+    }
+
+    pub fn register_send(&mut self) {
+        self.unsent = None;
     }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::pacer::QueueSnapshot;
-
-    fn queue(mid: &str, packet_count: u32, now: Instant) -> QueueState {
-        QueueState {
-            midrid: MidRid(mid.into(), None),
-            unpaced: true,
-            use_for_padding: false,
-            snapshot: QueueSnapshot {
-                created_at: now,
-                packet_count,
-                ..Default::default()
-            },
-        }
-    }
 
     #[test]
     fn drains_every_queue_without_another_timeout() {
         let now = Instant::now();
         let mut pacer = NullPacer::default();
-        let queues = [queue("a", 2, now), queue("b", 1, now), queue("c", 0, now)];
-        pacer.handle_timeout(now, queues.into_iter());
+        pacer.begin_timeout(now);
+        pacer.update_queue(1.into(), MidRid("a".into(), None), 2);
+        pacer.update_queue(2.into(), MidRid("b".into(), None), 1);
+        pacer.update_queue(3.into(), MidRid("c".into(), None), 0);
 
         let mut sent = vec![];
         for _ in 0..3 {
-            let (midrid, _) = pacer.poll_queue().expect("queued packet");
-            pacer.register_send(now, DataSize::bytes(100), midrid);
+            let (_, midrid) = pacer.poll_queue().expect("queued packet");
+            pacer.register_send();
             assert_eq!(pacer.poll_timeout().0, None, "no timeout between sends");
             sent.push(midrid.mid().to_string());
         }
-        sent.sort();
-        assert_eq!(sent, ["a", "a", "b"]);
+        assert_eq!(sent, ["a", "b", "a"]);
         assert_eq!(pacer.poll_queue(), None);
         assert_eq!(pacer.poll_timeout().0, None, "no timeout after draining");
     }
@@ -110,32 +101,43 @@ mod test {
     fn unsent_poll_asks_for_a_fresh_snapshot() {
         let now = Instant::now();
         let mut pacer = NullPacer::default();
-        pacer.handle_timeout(now, [queue("a", 1, now), queue("b", 1, now)].into_iter());
+        pacer.begin_timeout(now);
+        pacer.update_queue(1.into(), MidRid("a".into(), None), 1);
+        pacer.update_queue(2.into(), MidRid("b".into(), None), 1);
 
-        assert!(pacer.poll_queue().is_some());
+        assert_eq!(
+            pacer.poll_queue(),
+            Some((1.into(), MidRid("a".into(), None)))
+        );
         assert_eq!(pacer.poll_timeout().0, Some(now), "stream sent nothing");
 
-        pacer.handle_timeout(now, [queue("b", 1, now)].into_iter());
+        // Next timeout surfaces stream 1 as stale; refreshing it to 0 leaves stream 2 ready.
+        assert_eq!(pacer.begin_timeout(now), Some(1.into()));
+        pacer.update_queue(1.into(), MidRid("a".into(), None), 0);
         assert_eq!(pacer.poll_timeout().0, None);
-        let (midrid, _) = pacer.poll_queue().expect("remaining packet");
-        assert_eq!(midrid, MidRid("b".into(), None));
-        pacer.register_send(now, DataSize::bytes(100), midrid);
+        assert_eq!(
+            pacer.poll_queue(),
+            Some((2.into(), MidRid("b".into(), None)))
+        );
+        pacer.register_send();
         assert_eq!(pacer.poll_queue(), None);
         assert_eq!(pacer.poll_timeout().0, None);
     }
 
     #[test]
-    fn round_robin_by_least_recently_sent() {
+    fn emptying_stream_removes_it_from_ring() {
         let now = Instant::now();
         let mut pacer = NullPacer::default();
-        pacer.register_send(now, DataSize::bytes(100), MidRid("a".into(), None));
-        let later = now + std::time::Duration::from_millis(1);
-        pacer.register_send(later, DataSize::bytes(100), MidRid("b".into(), None));
-        pacer.handle_timeout(
-            later,
-            [queue("a", 1, later), queue("b", 1, later)].into_iter(),
-        );
+        pacer.begin_timeout(now);
+        pacer.update_queue(1.into(), MidRid("a".into(), None), 2);
+        pacer.update_queue(2.into(), MidRid("b".into(), None), 1);
+        pacer.update_queue(1.into(), MidRid("a".into(), None), 0);
 
-        assert_eq!(pacer.poll_queue(), Some((MidRid("a".into(), None), None)));
+        assert_eq!(
+            pacer.poll_queue(),
+            Some((2.into(), MidRid("b".into(), None)))
+        );
+        pacer.register_send();
+        assert_eq!(pacer.poll_queue(), None);
     }
 }
