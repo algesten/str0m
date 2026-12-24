@@ -1,8 +1,6 @@
-//! DTLS implementation using dimpl with Apple CommonCrypto backend.
+//! DTLS implementation using dimpl with Apple CryptoKit backend.
 
 use dimpl::{Config, Dtls, DtlsCertificate};
-use security_framework::access_control::SecAccessControl;
-use security_framework::key::{GenerateKeyOptions, KeyType, SecKey};
 use std::sync::Arc;
 use std::time::Instant;
 use str0m_proto::crypto::CryptoError;
@@ -10,65 +8,52 @@ use str0m_proto::crypto::DtlsVersion;
 use str0m_proto::crypto::dtls::ProtocolVersion;
 use str0m_proto::crypto::dtls::{DtlsCert, DtlsImplError, DtlsInstance, DtlsOutput, DtlsProvider};
 
+use crate::cert;
+use crate::dimpl_provider;
+use crate::platform_crypto;
+
 // Certificate Generation
 
 fn generate_certificate_impl() -> Result<DtlsCert, CryptoError> {
-    // Generate EC P-256 key pair using Security framework
-    let mut options = GenerateKeyOptions::default();
-    options.set_key_type(KeyType::ec());
-    options.set_size_in_bits(256);
-    let access_control = SecAccessControl::create_with_flags(0)
-        .map_err(|e| CryptoError::Other(format!("Failed to create access control: {e}")))?;
-    options.set_access_control(access_control);
-
-    let private_key = SecKey::new(&options)
-        .map_err(|e| CryptoError::Other(format!("Failed to generate key pair: {e}")))?;
-
-    // Get the public key
+    let private_key = platform_crypto::EcKey::generate(
+        platform_crypto::EcCurve::P256,
+        platform_crypto::EcKeyPurpose::Signing,
+    )
+    .map_err(|e| CryptoError::Other(format!("Failed to generate key pair: {e:?}")))?;
+    let mut public_key = [0; 65];
     let public_key = private_key
-        .public_key()
-        .ok_or_else(|| CryptoError::Other("Failed to get public key".to_string()))?;
-
-    // Export the private key using the safe wrapper.
-    // For EC P-256, Apple exports: 04 || X (32 bytes) || Y (32 bytes) || D (32 bytes) = 97 bytes
-    let private_key_data = private_key
-        .external_representation()
-        .ok_or_else(|| CryptoError::Other("Failed to export private key".into()))?;
-
-    // Export the public key using the safe wrapper.
-    // For EC P-256, Apple exports: 04 || X (32 bytes) || Y (32 bytes) = 65 bytes
-    let public_key_data = public_key
-        .external_representation()
-        .ok_or_else(|| CryptoError::Other("Failed to export public key".into()))?;
+        .public_key(&mut public_key)
+        .map_err(|e| CryptoError::Other(format!("Failed to export public key: {e:?}")))?;
 
     let mut serial = [0u8; 16];
-    security_framework::random::SecRandom::default()
-        .copy_bytes(&mut serial)
+    platform_crypto::random(&mut serial)
         .map_err(|_| CryptoError::Other("Failed to generate random serial".into()))?;
     serial[0] &= 0x7F; // Ensure positive
 
-    let certificate = crate::cert::build_self_signed_certificate(
+    let mut signature = [0; 72];
+    let signature = &mut signature;
+    let signing_key = &private_key;
+    let certificate = cert::build_self_signed_certificate(
         "WebRTC",
         serial,
-        public_key_data.bytes(),
-        |tbs_certificate| {
-            // Sign using ECDSA with SHA-256 directly with the generated key
-            private_key
-                .create_signature(
-                    security_framework::key::Algorithm::ECDSASignatureMessageX962SHA256,
-                    tbs_certificate,
-                )
-                .map_err(|e| CryptoError::Other(format!("Failed to sign: {e}")))
+        public_key,
+        move |tbs_certificate| {
+            signing_key
+                .sign(platform_crypto::EcHash::Sha256, tbs_certificate, signature)
+                .map_err(|e| CryptoError::Other(format!("Failed to sign: {e:?}")))
         },
     )?;
 
-    // Apple exports private key as: 04 || X (32 bytes) || Y (32 bytes) || D (32 bytes) = 97 bytes for P-256
-    // Apple exports public key as: 04 || X (32 bytes) || Y (32 bytes) = 65 bytes for P-256
-    // We need just the D (private scalar) for SEC1 format
-    let private_scalar = &private_key_data.bytes()[65..].try_into().map_err(|err| {
-        CryptoError::Other(format!("Unexpected Apple private key contents: {err:?}"))
+    let mut private_scalar = zeroize::Zeroizing::new([0; 32]);
+    let private_scalar = private_key
+        .private_scalar(private_scalar.as_mut())
+        .map_err(|e| CryptoError::Other(format!("Failed to export private scalar: {e:?}")))?;
+    let private_scalar = private_scalar.try_into().map_err(|err| {
+        CryptoError::Other(format!(
+            "Unexpected CryptoKit private key contents: {err:?}"
+        ))
     })?;
-    let private_key_der = crate::cert::build_pkcs8(private_scalar, public_key_data.bytes())?;
+    let private_key_der = cert::build_pkcs8(private_scalar, public_key)?;
 
     Ok(DtlsCert {
         certificate,
@@ -97,7 +82,7 @@ impl DtlsProvider for AppleCryptoDtlsProvider {
             private_key: cert.private_key.clone(),
         };
 
-        // Create a dimpl Config with Apple CommonCrypto crypto provider
+        // Create a dimpl Config with Apple CryptoKit crypto provider
         // ICE verifies return routability before DTLS, making server cookies redundant.
         let mut builder = Config::builder().use_server_cookie(false);
         if let Some(mtu) = mtu {
@@ -109,7 +94,7 @@ impl DtlsProvider for AppleCryptoDtlsProvider {
         }
 
         let config = builder
-            .with_crypto_provider(crate::dimpl_provider::default_provider())
+            .with_crypto_provider(dimpl_provider::default_provider())
             .build()
             .map_err(|e| CryptoError::Other(format!("dimpl config creation failed: {e}")))?;
 
@@ -185,9 +170,49 @@ impl DtlsInstance for AppleCryptoDtlsInstance {
 
 #[cfg(test)]
 mod tests {
+    use crate::dimpl_provider;
+
     #[test]
     fn generate_self_signed_certificate() {
+        use der::{Decode, Reader};
+        use dimpl::crypto::{Buf, HashAlgorithm, SignatureAlgorithm};
+
         let cert = super::generate_certificate_impl().unwrap();
         assert_eq!(150, cert.private_key.len());
+        let parsed = x509_cert::Certificate::from_der(&cert.certificate).unwrap();
+        // Verify the original signed encoding, not X.509's normalized times.
+        let sequence = der::asn1::AnyRef::from_der(&cert.certificate).unwrap();
+        let tbs = der::SliceReader::new(sequence.value())
+            .unwrap()
+            .tlv_bytes()
+            .unwrap();
+        let provider = dimpl_provider::default_provider();
+        provider
+            .signature_verification
+            .verify_signature(
+                &cert.certificate,
+                tbs,
+                parsed.signature().as_bytes().unwrap(),
+                HashAlgorithm::SHA256,
+                SignatureAlgorithm::ECDSA,
+            )
+            .unwrap();
+        let mut key = provider
+            .key_provider
+            .load_private_key(&cert.private_key)
+            .unwrap();
+        let mut signature = Buf::new();
+        key.sign(b"roundtrip", HashAlgorithm::SHA256, &mut signature)
+            .unwrap();
+        provider
+            .signature_verification
+            .verify_signature(
+                &cert.certificate,
+                b"roundtrip",
+                &signature,
+                HashAlgorithm::SHA256,
+                SignatureAlgorithm::ECDSA,
+            )
+            .unwrap();
     }
 }
