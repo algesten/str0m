@@ -306,6 +306,33 @@ mod tests {
                     .unwrap()
                     .public_key(&mut other_public_buffer)
                     .unwrap();
+            // PKCS#8 v2 can carry a public point outside the SEC1 key.
+            let sec1 = zeroize::Zeroizing::new(
+                sec1::EcPrivateKey {
+                    private_key: scalar,
+                    parameters: None,
+                    public_key: None,
+                }
+                .to_der()
+                .unwrap(),
+            );
+            let mut info = pkcs8::PrivateKeyInfo::new(
+                spki::AlgorithmIdentifier {
+                    oid: OID_EC_PUBLIC_KEY,
+                    parameters: Some(oid),
+                },
+                der::asn1::OctetStringRef::new(&sec1).unwrap(),
+            );
+            info.public_key = Some(der::asn1::BitStringRef::from_bytes(public).unwrap());
+            let matching = zeroize::Zeroizing::new(info.to_der().unwrap());
+            assert!(KEY_PROVIDER.load_private_key(&matching).is_ok());
+            info.public_key = Some(der::asn1::BitStringRef::from_bytes(other_public).unwrap());
+            let conflicting = zeroize::Zeroizing::new(info.to_der().unwrap());
+            assert!(matches!(
+                KEY_PROVIDER.load_private_key(&conflicting),
+                Err(CryptoError::InvalidPrivateKey)
+            ));
+
             let mut off_curve = vec![0; public.len()];
             off_curve[0] = 4;
             let mut wrong_prefix = public.to_vec();
