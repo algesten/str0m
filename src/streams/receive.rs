@@ -355,15 +355,16 @@ impl StreamRx {
         self.pending_request_keyframe.is_some() || self.pending_request_remb.is_some()
     }
 
-    pub(crate) fn handle_timeout(&mut self, now: Instant) {
+    /// Returns `true` when the stream transitions into paused state.
+    pub(crate) fn handle_timeout(&mut self, now: Instant) -> bool {
         // No scheduled paused check?
         if self.check_paused_at.is_none() {
-            return;
+            return false;
         }
 
         // Not reached scheduled paused check?
         if Some(now) < self.check_paused_at {
-            return;
+            return false;
         }
 
         // Every update() schedules a paused check in the future. If we have reached that
@@ -372,6 +373,7 @@ impl StreamRx {
 
         self.paused = true;
         self.need_paused_event = true;
+        true
     }
 
     pub(crate) fn extend_seq(
@@ -581,6 +583,7 @@ impl StreamRx {
         RegisterUpdateReceipt {
             time,
             is_new_packet,
+            unpaused: was_paused,
         }
     }
 
@@ -1048,6 +1051,7 @@ impl StreamRxStats {
 pub(crate) struct RegisterUpdateReceipt {
     pub time: MediaTime,
     pub is_new_packet: bool,
+    pub unpaused: bool,
 }
 
 #[cfg(test)]
