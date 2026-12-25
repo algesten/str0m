@@ -565,7 +565,7 @@ impl StreamTx {
         &mut self,
         now: Instant,
         exts: &ExtensionMap,
-        twcc: Option<&mut u64>,
+        mut twcc: Option<&mut u64>,
         params: &[PayloadParams],
         buf: &mut Vec<u8>,
     ) -> Option<PacketReceipt> {
@@ -714,7 +714,7 @@ impl StreamTx {
         }
 
         // TWCC might not be enabled for this m-line.
-        if let Some(twcc) = twcc {
+        if let Some(twcc) = twcc.as_deref_mut() {
             header.ext_vals.transport_cc = Some(*twcc as u16);
             *twcc += 1;
         }
@@ -727,6 +727,34 @@ impl StreamTx {
         let header_len = header.write_to(buf, exts);
         assert!(header_len % 4 == 0, "RTP header must be multiple of 4");
         header.header_len = header_len;
+
+        // The payload is caller controlled in RTP mode, and can be larger than the buffer.
+        let packet_len = match next.kind {
+            NextPacketKind::Regular => header_len + next.pkt.payload.len(),
+            NextPacketKind::Resend(_) => {
+                header_len + RtpHeader::ORIGINAL_SEQUENCE_NUMBER_LEN + next.pkt.payload.len()
+            }
+            NextPacketKind::Blank(_) => 0,
+        };
+
+        if packet_len > buf.len() {
+            warn!(
+                "Drop RTP packet of {} bytes, max is {}",
+                packet_len,
+                buf.len()
+            );
+
+            // The packet never leaves, so don't leave a hole in the TWCC sequence.
+            if let Some(twcc) = twcc {
+                *twcc -= 1;
+            }
+
+            if pop_send_queue {
+                self.send_queue.pop(now);
+            }
+
+            return None;
+        }
 
         let mut body_out = &mut buf[header_len..];
 
@@ -1918,5 +1946,99 @@ mod test {
         let clean = poll_all(vec![0_u8; DATAGRAM_MAX_PACKET_SIZE]);
         let dirty = poll_all(vec![0xAA_u8; DATAGRAM_MAX_PACKET_SIZE]);
         assert_eq!(dirty, clean);
+    }
+
+    #[test]
+    fn poll_packet_drops_packet_larger_than_buffer() {
+        let now = Instant::now();
+        let codecs = CodecConfig::new_with_defaults();
+        let pt = codecs
+            .params()
+            .iter()
+            .find(|p| p.resend().is_some())
+            .expect("a default codec with RTX")
+            .pt();
+        let exts = ExtensionMap::standard();
+
+        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let stream = streams.declare_stream_tx(
+            42.into(),
+            Some(44.into()),
+            MidRid("v".into(), Some("h".into())),
+        );
+        stream.seq_no_rtx = 100.into();
+        stream.set_rtx_cache(100, Duration::from_secs(3), None);
+
+        let mut buf = vec![0; DATAGRAM_MAX_PACKET_SIZE];
+        let mut twcc = 7;
+
+        // Too large for the buffer once the header is added.
+        let big = vec![0; DATAGRAM_MAX_PACKET_SIZE - 4];
+        stream.write_rtp(RtpWrite::new(pt, 1.into(), 9000, now, big).nackable(true));
+        stream.send_queue.handle_timeout(now);
+        let dropped = stream.poll_packet(now, &exts, Some(&mut twcc), codecs.params(), &mut buf);
+        assert!(dropped.is_none());
+        assert_eq!(twcc, 7, "a dropped packet must not consume a TWCC seq");
+        assert!(
+            stream.send_queue.is_empty(),
+            "dropped packet leaves the queue"
+        );
+
+        // The next packet is unaffected.
+        stream.write_rtp(RtpWrite::new(pt, 2.into(), 9960, now, vec![1; 100]).nackable(true));
+        stream.send_queue.handle_timeout(now);
+        let sent = stream
+            .poll_packet(now, &exts, Some(&mut twcc), codecs.params(), &mut buf)
+            .expect("regular packet");
+        assert_eq!(sent.payload_size, 100);
+        assert_eq!(twcc, 8);
+    }
+
+    #[test]
+    fn poll_packet_drops_resend_larger_than_buffer() {
+        let now = Instant::now();
+        let codecs = CodecConfig::new_with_defaults();
+        let pt = codecs
+            .params()
+            .iter()
+            .find(|p| p.resend().is_some())
+            .expect("a default codec with RTX")
+            .pt();
+        let exts = ExtensionMap::standard();
+
+        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let stream =
+            streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("v".into(), None));
+        stream.set_rtx_cache(100, Duration::from_secs(3), None);
+
+        let mut buf = vec![];
+        let mut twcc = 0;
+
+        // Learn the header length, then fill the buffer exactly. A resend adds the original
+        // sequence number in front of the payload, so it no longer fits.
+        let probe = RtpWrite::new(pt, 1.into(), 0, now, vec![0; 10]);
+        stream.write_rtp(probe);
+        stream.send_queue.handle_timeout(now);
+        let header_len = stream
+            .poll_packet(now, &exts, Some(&mut twcc), codecs.params(), &mut buf)
+            .expect("probe packet")
+            .header
+            .header_len;
+
+        let len = DATAGRAM_MAX_PACKET_SIZE - header_len;
+        stream.write_rtp(RtpWrite::new(pt, 2.into(), 0, now, vec![0; len]).nackable(true));
+        stream.send_queue.handle_timeout(now);
+        let sent = stream
+            .poll_packet(now, &exts, Some(&mut twcc), codecs.params(), &mut buf)
+            .expect("packet that exactly fits");
+        assert_eq!(sent.payload_size, len);
+        assert_eq!(twcc, 2);
+
+        stream.handle_nack([NackEntry { pid: 2, blp: 0 }].into_iter(), now);
+        assert_eq!(stream.resends.len(), 1);
+        let resend = stream.poll_packet(now, &exts, Some(&mut twcc), codecs.params(), &mut buf);
+        assert!(resend.is_none());
+        assert_eq!(twcc, 2, "a dropped resend must not consume a TWCC seq");
+        assert!(stream.resends.is_empty(), "dropped resend leaves the queue");
     }
 }
