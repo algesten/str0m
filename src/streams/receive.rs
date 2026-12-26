@@ -1055,6 +1055,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn late_packet_after_arrival_gap_stays_behind() {
+        for gap in [Duration::from_millis(100), Duration::from_secs(10)] {
+            let mut stream = stream_with(&[(10, 1_000_000), (12, 1_001_920)]);
+            let newest_time = last_media_time(&stream);
+
+            let now = already_happened() + gap;
+            let late_time = receive_main_stream_packet(&mut stream, now, 11, 1_000_960);
+            assert_eq!(late_time.numer(), newest_time - 960);
+            let next_time = receive_main_stream_packet(&mut stream, now, 13, 1_002_880);
+            assert_eq!(next_time.numer(), newest_time + 960);
+        }
+    }
+
+    #[test]
     fn paused_timestamp_repair_moves_time_forward() {
         let now = already_happened();
         let mut stream = StreamRx::new(
@@ -1114,6 +1128,48 @@ mod tests {
             );
         }
         stream
+    }
+
+    /// Extended time of the last received media packet.
+    fn last_media_time(stream: &StreamRx) -> u64 {
+        stream.last_time().unwrap().numer()
+    }
+
+    /// Receive a packet on the main stream at `now` and return its extended media time.
+    fn receive_main_stream_packet(
+        stream: &mut StreamRx,
+        now: Instant,
+        seq: u16,
+        timestamp: u32,
+    ) -> MediaTime {
+        update_main_stream_register(stream, now, seq, timestamp, false)
+    }
+
+    fn update_main_stream_register(
+        stream: &mut StreamRx,
+        now: Instant,
+        seq: u16,
+        timestamp: u32,
+        is_resend: bool,
+    ) -> MediaTime {
+        stream.handle_timeout(now);
+        let header = RtpHeader {
+            payload_type: Pt::new_with_value(111),
+            sequence_number: seq,
+            timestamp,
+            ssrc: 7.into(),
+            ..Default::default()
+        };
+        let seq_no = stream.extend_seq(&header, false, |_| None);
+        let receipt = stream.update_register(
+            now,
+            &header,
+            Frequency::FORTY_EIGHT_KHZ,
+            false,
+            seq_no,
+            is_resend,
+        );
+        receipt.time
     }
 
     #[test]
