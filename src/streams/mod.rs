@@ -48,6 +48,8 @@ pub struct RtpPacket {
 
     /// Extended RTP time in the clock frequency of the codec. To avoid dealing with ROC.
     ///
+    /// For incoming packets, the lower 32 bits are the timestamp in the RTP header.
+    ///
     /// For a newly scheduled outgoing packet, the clock_rate is not correctly set until
     /// we do the poll_output().
     pub time: MediaTime,

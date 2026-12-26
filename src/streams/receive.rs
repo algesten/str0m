@@ -7,7 +7,7 @@ use crate::media::KeyframeRequestKind;
 use crate::packet::MAX_RED_RECOVERY_DEPTH;
 use crate::rtp_::MidRid;
 use crate::rtp_::SeqNoWindow;
-use crate::rtp_::{Bitrate, DlrrItem, ExtendedReport, extend_u32};
+use crate::rtp_::{Bitrate, DlrrItem, ExtendedReport};
 use crate::rtp_::{Fir, FirEntry, Frequency, MediaTime, Remb};
 use crate::rtp_::{Mid, Pli, Pt, ReceiverReport};
 use crate::rtp_::{ReportBlock, ReportList, Rid, Rrtr, Rtcp};
@@ -89,7 +89,8 @@ pub struct StreamRx {
     /// Last observed media time in an RTP packet.
     last_time: Option<MediaTime>,
 
-    /// Extends RTP timestamps against the newest received media packet.
+    /// Extends RTP timestamps against the newest received media packet, or sender report
+    /// until there is one.
     media_time: MediaTimeExtender,
 
     /// If we have a pending keyframe request to send.
@@ -329,14 +330,12 @@ impl StreamRx {
         let rtp_time = info.rtp_time.numer() as u32;
 
         // Clock rate is that of the last received packet.
-        info.rtp_time = if self.last_time.is_some() {
-            self.media_time.extend(now, rtp_time, clock_rate)
-        } else {
-            // Without media to extend against, extend against the previous report.
-            let previous_report = self.sender_info.as_ref();
-            let previous_time = previous_report.map(|last| last.info.rtp_time.numer());
-            MediaTime::new(extend_u32(previous_time, rtp_time), clock_rate)
-        };
+        info.rtp_time = self.media_time.extend(now, rtp_time, clock_rate);
+
+        // Until media arrives, reports decide which cycle the stream is in.
+        if self.last_time.is_none() {
+            self.media_time.observe(now, rtp_time, clock_rate);
+        }
 
         self.sender_info = Some(LastSenderInfo {
             received_at: now,
@@ -1109,19 +1108,42 @@ mod tests {
     #[test]
     fn timestamp_jump_past_half_range_takes_the_shorter_step() {
         for gap in [Duration::from_millis(20), Duration::from_millis(2500)] {
-            let start = 3_000_000_000_u32;
-            let mut stream = stream_with(&[(10, start)]);
-            let start_time = last_media_time(&stream);
+            for start in [1_000_000_u32, 3_000_000_000] {
+                let mut stream = stream_with(&[(10, start)]);
+                let start_time = last_media_time(&stream);
 
-            // 2.5e9 ticks ahead is 1_794_967_296 ticks behind.
-            let now = already_happened() + gap;
-            let jumped = start.wrapping_add(2_500_000_000);
-            let jumped_time = receive_main_stream_packet(&mut stream, now, 11, jumped);
-            assert_eq!(jumped_time.numer(), start_time - 1_794_967_296);
-            let next = jumped.wrapping_add(960);
-            let next_time = receive_main_stream_packet(&mut stream, now, 12, next);
-            assert_eq!(next_time.numer(), start_time - 1_794_967_296 + 960);
+                // 2.5e9 ticks ahead is 1_794_967_296 ticks behind.
+                let now = already_happened() + gap;
+                let jumped = start.wrapping_add(2_500_000_000);
+                let jumped_time = receive_main_stream_packet(&mut stream, now, 11, jumped);
+                assert_eq!(jumped_time.numer(), start_time - 1_794_967_296);
+                let next = jumped.wrapping_add(960);
+                let next_time = receive_main_stream_packet(&mut stream, now, 12, next);
+                assert_eq!(next_time.numer(), start_time - 1_794_967_296 + 960);
+            }
         }
+    }
+
+    #[test]
+    fn repeated_clock_restarts_never_move_media_time_below_zero() {
+        const QUARTER_CYCLE: u32 = 1 << 30;
+        let mut stream = stream_with(&[(10, 0)]);
+        let now = already_happened();
+
+        // A sender that keeps restarting its clock a quarter cycle back. The first packet is one
+        // cycle above zero, so the fourth restart reaches zero.
+        receive_main_stream_packet(&mut stream, now, 11, 3 * QUARTER_CYCLE);
+        receive_main_stream_packet(&mut stream, now, 12, 2 * QUARTER_CYCLE);
+        receive_main_stream_packet(&mut stream, now, 13, QUARTER_CYCLE);
+        let zero_time = receive_main_stream_packet(&mut stream, now, 14, 0);
+        assert_eq!(zero_time.numer(), 0);
+
+        // The next restart would be a quarter cycle below zero, so it moves up a cycle.
+        let restarted = 3 * QUARTER_CYCLE;
+        let restarted_time = receive_main_stream_packet(&mut stream, now, 15, restarted);
+        assert_eq!(restarted_time.numer(), restarted as u64);
+        let next_time = receive_main_stream_packet(&mut stream, now, 16, restarted + 960);
+        assert_eq!(next_time.numer(), restarted_time.numer() + 960);
     }
 
     #[test]
@@ -1135,6 +1157,22 @@ mod tests {
         let now = now + Duration::from_secs(3600);
         let next_time = receive_main_stream_packet(&mut stream, now, 12, stepped_back + 960);
         assert_eq!(next_time.numer(), stepped_back_time.numer() + 960);
+    }
+
+    #[test]
+    fn late_packet_from_before_the_first_wrap_stays_behind() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+
+        // Sent in the order of `seq`, but seq 9 arrives after seq 10.
+        let seq_10_time = receive_main_stream_packet(&mut stream, now, 10, 1);
+        let seq_9_time = receive_main_stream_packet(&mut stream, now, 9, u32::MAX - 1);
+        let seq_11_time = receive_main_stream_packet(&mut stream, now, 11, 2);
+        let seq_12_time = receive_main_stream_packet(&mut stream, now, 12, 3);
+
+        assert_eq!(seq_9_time.numer() + 3, seq_10_time.numer());
+        assert_eq!(seq_10_time.numer() + 1, seq_11_time.numer());
+        assert_eq!(seq_11_time.numer() + 1, seq_12_time.numer());
     }
 
     #[test]
@@ -1255,6 +1293,61 @@ mod tests {
 
         let report_time = last_report_time(&stream);
         assert_eq!(report_time.numer(), last_media_time(&stream) + 256);
+    }
+
+    #[test]
+    fn sender_report_from_after_the_wrap_stays_ahead_of_the_first_packet() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+
+        stream.set_sender_info(now, sender_info(50));
+        let report_time = last_report_time(&stream);
+        let packet_time = receive_main_stream_packet(&mut stream, now, 10, u32::MAX - 95);
+
+        assert_eq!(packet_time.numer() + 146, report_time.numer());
+        assert_eq!(last_report_time(&stream).numer(), report_time.numer());
+    }
+
+    #[test]
+    fn sender_report_from_before_the_wrap_stays_behind_the_first_packet() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+
+        stream.set_sender_info(now, sender_info(u32::MAX - 95));
+        let report_time = last_report_time(&stream);
+        let packet_time = receive_main_stream_packet(&mut stream, now, 10, 50);
+
+        assert_eq!(report_time.numer() + 146, packet_time.numer());
+        assert_eq!(last_report_time(&stream).numer(), report_time.numer());
+    }
+
+    #[test]
+    fn sender_report_unrelated_to_the_first_packet_keeps_media_time_valid() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+
+        // The packet is closer behind the report than ahead of it.
+        stream.set_sender_info(now, sender_info(0));
+        let report_time = last_report_time(&stream);
+        let packet_time = receive_main_stream_packet(&mut stream, now, 10, 3_000_000_000);
+        let next_time = receive_main_stream_packet(&mut stream, now, 11, 3_000_000_960);
+
+        assert_eq!(packet_time.numer() + 1_294_967_296, report_time.numer());
+        assert_eq!(packet_time.numer() + 960, next_time.numer());
+    }
+
+    #[test]
+    fn arrival_gap_after_a_sender_report_far_ahead_keeps_media_time() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+
+        stream.set_sender_info(now, sender_info(3_000_000_000));
+        let start = 3_000_000_000 - 2_100_000_000;
+        let start_time = receive_main_stream_packet(&mut stream, now, 10, start);
+
+        let now = now + Duration::from_secs(3600);
+        let next_time = receive_main_stream_packet(&mut stream, now, 11, start + 960);
+        assert_eq!(next_time.numer(), start_time.numer() + 960);
     }
 
     #[test]

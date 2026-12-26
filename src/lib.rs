@@ -320,7 +320,8 @@
 //! For video the `MediaTime` type is `<timestamp>/90_000` str0m extends
 //! the 32 bit number in the RTP header to 64 bit taking into account
 //! "rollover". 64 bit is such a large number the user doesn't need to
-//! think about rollovers.
+//! think about rollovers. The first media time of a stream is arbitrary,
+//! only the difference between two times is meaningful.
 //!
 //! ### Wallclock
 //!
@@ -345,7 +346,8 @@
 //! The simplest strategy is to only trust local time and use arrival time
 //! of the incoming UDP packet. Another simple strategy is to lock some
 //! time T at the first UDP packet, and then offset each wallclock using
-//! `MediaTime`, i.e. for video we could have `T + <media time>/90_000`
+//! `MediaTime`, i.e. for video we could have
+//! `T + (<media time> - <first media time>)/90_000`
 //!
 //! A production worthy SFU probably needs an even more sophisticated
 //! strategy weighing in all possible time sources to get a good estimate

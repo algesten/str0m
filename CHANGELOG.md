@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Start received media time one RTP timestamp cycle above zero (breaking) #1164
   * Keep media and sender report times in the same cycle after very long gaps #1164
   * Fix media time jumping ahead for late packets after an arrival gap #1164
   * Generate each media or ICE identifier with one random fill #1258

@@ -234,8 +234,11 @@ pub struct MediaData {
     pub params: PayloadParams,
 
     /// The RTP media time of this packet. Media time is described as a numerator/denominator
-    /// quantity. The numerator is the timestamp field from the RTP header, the denominator
-    /// depends on whether this is an audio or video packet.
+    /// quantity. The numerator is the timestamp field from the RTP header extended to 64 bits,
+    /// the denominator depends on whether this is an audio or video packet.
+    ///
+    /// The first time of a stream is arbitrary. Only the difference between two times of the
+    /// same stream is meaningful.
     ///
     /// For audio the timebase is often 48kHz for video it is 90kHz.
     pub time: MediaTime,

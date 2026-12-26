@@ -11,7 +11,6 @@ pub(crate) struct MediaTimeExtender {
 /// The extended time of the newest observed timestamp, and when it arrived.
 #[derive(Debug, Clone, Copy)]
 struct MediaTimeReference {
-    /// Signed, since a timestamp from before the first one can be below zero.
     ticks: i64,
     arrived_at: Instant,
 }
@@ -25,7 +24,7 @@ impl MediaTimeExtender {
 
     fn extended_ticks(&self, now: Instant, timestamp: u32, clock_rate: Frequency) -> i64 {
         let Some(reference) = self.reference else {
-            return timestamp as i64;
+            return FIRST_CYCLE_START + timestamp as i64;
         };
 
         // While nothing arrived, the sender's clock either stopped or kept running.
@@ -37,10 +36,17 @@ impl MediaTimeExtender {
         let if_stopped = nearest_extended_ticks(stopped, timestamp);
         let if_running = nearest_extended_ticks(running, timestamp);
 
-        if if_running.abs_diff(running) < if_stopped.abs_diff(stopped) {
+        let ticks = if if_running.abs_diff(running) < if_stopped.abs_diff(stopped) {
             if_running
         } else {
             if_stopped
+        };
+
+        // Repeated steps back can use up the room below the first timestamp.
+        if ticks < 0 {
+            ticks.rem_euclid(1 << 32)
+        } else {
+            ticks
         }
     }
 
@@ -57,6 +63,10 @@ impl MediaTimeExtender {
         }
     }
 }
+
+/// Extended time of timestamp zero in the first cycle. The cycle below leaves room for
+/// timestamps from before the first observed one.
+const FIRST_CYCLE_START: i64 = 1 << 32;
 
 /// The ticks closest to `expected` that have `timestamp` as their lower 32 bits.
 fn nearest_extended_ticks(expected: i64, timestamp: u32) -> i64 {
