@@ -527,8 +527,7 @@ impl StreamRx {
     ) -> RegisterUpdateReceipt {
         self.last_used = now;
 
-        let was_paused = self.paused;
-        if was_paused {
+        if self.paused {
             self.paused = false;
             self.need_paused_event = true;
         }
@@ -545,31 +544,9 @@ impl StreamRx {
                 .update(seq_no, now, header.timestamp, clock_rate.get(), is_resend)
         };
 
-        // Get the previous time for comparison
         let previous_time = self.last_time.map(|t| t.numer());
-
-        // Calculate the extended timestamp
-        let mut time_u32 = extend_u32(previous_time, header.timestamp);
-
-        if was_paused && Some(time_u32) < previous_time {
-            // In 32-bit RTP timestamps, adding 2^31 (MAX/2) flips to the other half of timestamp space
-            // This forces extend_u32 to produce a value in the next cycle
-            const HALF_CYCLE: u32 = 1u32 << 31;
-            let adjusted_ts = header.timestamp.wrapping_add(HALF_CYCLE);
-
-            // Recalculate extended timestamp with adjusted value
-            let adjusted_time_u32 = extend_u32(previous_time, adjusted_ts);
-
-            // If this adjusted timestamp moves time forward, use it
-            if adjusted_time_u32 > previous_time.unwrap() {
-                time_u32 = adjusted_time_u32;
-            } else {
-                // Fallback
-                time_u32 = header.timestamp as u64;
-            }
-        }
-
-        let time = MediaTime::new(time_u32, clock_rate);
+        let extended = extend_u32(previous_time, header.timestamp);
+        let time = MediaTime::new(extended, clock_rate);
 
         if !is_repair {
             self.last_time = Some(time);
@@ -1066,38 +1043,6 @@ mod tests {
             let next_time = receive_main_stream_packet(&mut stream, now, 13, 1_002_880);
             assert_eq!(next_time.numer(), newest_time + 960);
         }
-    }
-
-    #[test]
-    fn paused_timestamp_repair_moves_time_forward() {
-        let now = already_happened();
-        let mut stream = StreamRx::new(
-            7.into(),
-            MidRid("mid".into(), None),
-            false,
-            Duration::from_millis(1500),
-        );
-        let previous_time = 1;
-        stream.last_time = Some(MediaTime::new(previous_time, Frequency::NINETY_KHZ));
-        stream.paused = true;
-
-        let header = RtpHeader {
-            payload_type: Pt::new_with_value(96),
-            sequence_number: 42,
-            timestamp: 0,
-            ssrc: 7.into(),
-            ..Default::default()
-        };
-
-        let seq_no = stream.extend_seq(&header, false, |_| None);
-        let receipt =
-            stream.update_register(now, &header, Frequency::NINETY_KHZ, false, seq_no, false);
-
-        assert!(
-            receipt.time.numer() > previous_time,
-            "expected repaired media time to move forward"
-        );
-        assert!(!stream.paused);
     }
 
     /// Feed packets `(seq, rtp_time)` into a fresh stream, as received on the wire.
