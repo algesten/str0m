@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Keep media and sender report times in the same cycle after very long gaps #1164
   * Fix media time jumping ahead for late packets after an arrival gap #1164
   * Generate each media or ICE identifier with one random fill #1258
   * Send a PictureID in VP8 packets by default #1251

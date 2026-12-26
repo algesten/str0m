@@ -19,6 +19,7 @@ use crate::util::{already_happened, calculate_rtt};
 
 use super::RtpPacket;
 use super::StreamPaused;
+use super::media_time_extender::MediaTimeExtender;
 use super::register::ReceiverRegister;
 
 /// How many recent packets to remember for placing RED redundant blocks. Must cover the
@@ -87,6 +88,9 @@ pub struct StreamRx {
 
     /// Last observed media time in an RTP packet.
     last_time: Option<MediaTime>,
+
+    /// Extends RTP timestamps against the newest received media packet.
+    media_time: MediaTimeExtender,
 
     /// If we have a pending keyframe request to send.
     pending_request_keyframe: Option<KeyframeRequestKind>,
@@ -177,6 +181,7 @@ impl StreamRx {
             register_rtx: None,
             red_recent: VecDeque::new(),
             last_time: None,
+            media_time: MediaTimeExtender::default(),
             pending_request_keyframe: None,
             pending_request_remb: None,
             fir_seq_no: 0,
@@ -314,16 +319,6 @@ impl StreamRx {
     }
 
     fn set_sender_info(&mut self, now: Instant, mut info: SenderInfo) {
-        // Extend the incoming time given our knowledge of last time.
-        let extended = {
-            let prev = self
-                .sender_info
-                .as_ref()
-                .map(|last| last.info.rtp_time.numer());
-            let r_u32 = info.rtp_time.numer() as u32;
-            extend_u32(prev, r_u32)
-        };
-
         // The MediaTime has a base 1 after being parsed. At this point
         // we know whether it's audio or video and set the base accordingly.
         let clock_rate = self
@@ -331,8 +326,17 @@ impl StreamRx {
             .map(|(_, r)| r)
             .unwrap_or(Frequency::SECONDS);
 
+        let rtp_time = info.rtp_time.numer() as u32;
+
         // Clock rate is that of the last received packet.
-        info.rtp_time = MediaTime::new(extended, clock_rate);
+        info.rtp_time = if self.last_time.is_some() {
+            self.media_time.extend(now, rtp_time, clock_rate)
+        } else {
+            // Without media to extend against, extend against the previous report.
+            let previous_report = self.sender_info.as_ref();
+            let previous_time = previous_report.map(|last| last.info.rtp_time.numer());
+            MediaTime::new(extend_u32(previous_time, rtp_time), clock_rate)
+        };
 
         self.sender_info = Some(LastSenderInfo {
             received_at: now,
@@ -544,12 +548,16 @@ impl StreamRx {
                 .update(seq_no, now, header.timestamp, clock_rate.get(), is_resend)
         };
 
-        let previous_time = self.last_time.map(|t| t.numer());
-        let extended = extend_u32(previous_time, header.timestamp);
-        let time = MediaTime::new(extended, clock_rate);
+        let time = self.media_time.extend(now, header.timestamp, clock_rate);
 
         if !is_repair {
+            let is_first_packet = self.last_time.is_none();
             self.last_time = Some(time);
+            // A resend arrives later than the sender's clock suggests.
+            let is_newest_original = !is_resend && self.register.max_seq() == Some(seq_no);
+            if is_first_packet || is_newest_original {
+                self.media_time.observe(now, header.timestamp, clock_rate);
+            }
             if is_new_packet {
                 self.remember_recent(seq_no, time.numer());
             }
@@ -914,6 +922,7 @@ impl StreamRx {
         self.register.clear(None);
         self.red_recent.clear();
         self.last_time = None;
+        self.media_time = MediaTimeExtender::default();
         self.last_clock_rate = None;
         self.sender_info = None;
         self.last_receiver_report = already_happened();
@@ -1045,6 +1054,230 @@ mod tests {
         }
     }
 
+    #[test]
+    fn arrival_gap_with_running_sender_clock_follows_the_clock() {
+        // At 48 kHz, 13 hours is past half the timestamp range and 30 hours is 1.2 times it.
+        for hours in [13, 30] {
+            for start in [1_000_000_u32, 3_000_000_000] {
+                let mut stream = stream_with(&[(10, start)]);
+                let start_time = last_media_time(&stream);
+
+                let now = already_happened() + Duration::from_secs(hours * 3600);
+                let advance = hours * 3600 * 48_000;
+                let resumed = start.wrapping_add(advance as u32);
+                let resumed_time = receive_main_stream_packet(&mut stream, now, 11, resumed);
+                assert_eq!(resumed_time.numer(), start_time + advance);
+                let next = resumed.wrapping_add(960);
+                let next_time = receive_main_stream_packet(&mut stream, now, 12, next);
+                assert_eq!(next_time.numer(), start_time + advance + 960);
+            }
+        }
+    }
+
+    #[test]
+    fn arrival_gap_with_stopped_sender_clock_keeps_media_time() {
+        // Audio senders that count samples stop their RTP clock while they have no input.
+        for hours in [13, 30] {
+            for start in [1_000_000, 3_000_000_000] {
+                let mut stream = stream_with(&[(10, start)]);
+                let start_time = last_media_time(&stream);
+
+                let now = already_happened() + Duration::from_secs(hours * 3600);
+                let resumed_time = receive_main_stream_packet(&mut stream, now, 11, start + 960);
+                assert_eq!(resumed_time.numer(), start_time + 960);
+                let next_time = receive_main_stream_packet(&mut stream, now, 12, start + 1920);
+                assert_eq!(next_time.numer(), start_time + 1920);
+            }
+        }
+    }
+
+    #[test]
+    fn late_packet_after_arrival_gap_with_stopped_sender_clock_stays_behind() {
+        for hours in [13, 30] {
+            let start = 3_000_000_000;
+            let mut stream = stream_with(&[(10, start), (12, start + 1920)]);
+            let newest_time = last_media_time(&stream);
+
+            let now = already_happened() + Duration::from_secs(hours * 3600);
+            let late_time = receive_main_stream_packet(&mut stream, now, 11, start + 960);
+            assert_eq!(late_time.numer(), newest_time - 960);
+            let next_time = receive_main_stream_packet(&mut stream, now, 13, start + 2880);
+            assert_eq!(next_time.numer(), newest_time + 960);
+        }
+    }
+
+    #[test]
+    fn timestamp_jump_past_half_range_takes_the_shorter_step() {
+        for gap in [Duration::from_millis(20), Duration::from_millis(2500)] {
+            let start = 3_000_000_000_u32;
+            let mut stream = stream_with(&[(10, start)]);
+            let start_time = last_media_time(&stream);
+
+            // 2.5e9 ticks ahead is 1_794_967_296 ticks behind.
+            let now = already_happened() + gap;
+            let jumped = start.wrapping_add(2_500_000_000);
+            let jumped_time = receive_main_stream_packet(&mut stream, now, 11, jumped);
+            assert_eq!(jumped_time.numer(), start_time - 1_794_967_296);
+            let next = jumped.wrapping_add(960);
+            let next_time = receive_main_stream_packet(&mut stream, now, 12, next);
+            assert_eq!(next_time.numer(), start_time - 1_794_967_296 + 960);
+        }
+    }
+
+    #[test]
+    fn arrival_gap_after_timestamp_step_back_keeps_media_time() {
+        let mut stream = stream_with(&[(10, 3_000_000_000)]);
+
+        let now = already_happened() + Duration::from_millis(20);
+        let stepped_back = 3_000_000_000 - 2_100_000_000;
+        let stepped_back_time = receive_main_stream_packet(&mut stream, now, 11, stepped_back);
+
+        let now = now + Duration::from_secs(3600);
+        let next_time = receive_main_stream_packet(&mut stream, now, 12, stepped_back + 960);
+        assert_eq!(next_time.numer(), stepped_back_time.numer() + 960);
+    }
+
+    #[test]
+    fn padding_during_arrival_gap_does_not_shorten_the_gap() {
+        // 13 hours at 48 kHz: the sender's clock passed half the timestamp range.
+        let advance = 13 * 3600 * 48_000;
+
+        for start in [1_000_000_u32, 3_000_000_000] {
+            let mut stream = stream_with(&[(10, start)]);
+            let start_time = last_media_time(&stream);
+
+            // Padding repeats the timestamp of the last media packet.
+            for hour in 1..13 {
+                let now = already_happened() + Duration::from_secs(hour * 3600);
+                let seq = 10 + hour as u16;
+                let padding_time = receive_main_stream_packet(&mut stream, now, seq, start);
+                assert_eq!(padding_time.numer(), start_time);
+            }
+
+            let now = already_happened() + Duration::from_secs(13 * 3600);
+            let resumed = start.wrapping_add(advance as u32);
+            let resumed_time = receive_main_stream_packet(&mut stream, now, 23, resumed);
+            assert_eq!(resumed_time.numer(), start_time + advance);
+        }
+    }
+
+    #[test]
+    fn resend_during_arrival_gap_does_not_shorten_the_gap() {
+        // 13 hours at 48 kHz: the sender's clock passed half the timestamp range.
+        let advance = 13 * 3600 * 48_000;
+
+        for start in [1_000_000_u32, 3_000_000_000] {
+            let mut stream = stream_with(&[(10, start)]);
+            let start_time = last_media_time(&stream);
+
+            let now = already_happened() + Duration::from_secs(13 * 3600 - 60);
+            let resend_time = resend_main_stream_packet(&mut stream, now, 10, start);
+            assert_eq!(resend_time.numer(), start_time);
+
+            let now = already_happened() + Duration::from_secs(13 * 3600);
+            let resumed = start.wrapping_add(advance as u32);
+            let resumed_time = receive_main_stream_packet(&mut stream, now, 11, resumed);
+            assert_eq!(resumed_time.numer(), start_time + advance);
+        }
+    }
+
+    #[test]
+    fn resend_of_an_unseen_packet_does_not_shorten_the_gap() {
+        let start = 1_000_000_u32;
+        let mut stream = stream_with(&[(10, start)]);
+        let start_time = last_media_time(&stream);
+
+        // Seq 11 was lost before the gap and is resent a minute before the gap ends.
+        let resumed_at = already_happened() + Duration::from_secs(13 * 3600);
+        let resent_at = resumed_at - Duration::from_secs(60);
+        let resent_time = resend_main_stream_packet(&mut stream, resent_at, 11, start + 960);
+        assert_eq!(resent_time.numer(), start_time + 960);
+
+        let advance = 13 * 3600 * 48_000;
+        let resumed = start.wrapping_add(advance as u32);
+        let resumed_time = receive_main_stream_packet(&mut stream, resumed_at, 12, resumed);
+        assert_eq!(resumed_time.numer(), start_time + advance);
+    }
+
+    #[test]
+    fn resend_as_the_first_packet_sets_the_cycle() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+
+        // The timestamp wraps between the two packets.
+        let resent_time = resend_main_stream_packet(&mut stream, now, 10, u32::MAX - 999);
+        let next_time = receive_main_stream_packet(&mut stream, now, 11, 2000);
+        assert_eq!(next_time.numer(), resent_time.numer() + 3000);
+    }
+
+    #[test]
+    fn arrival_gap_of_whole_timestamp_cycles_reads_as_stopped_sender_clock() {
+        // Three timestamp cycles at 48 kHz. A clock that ran that long shows the same timestamps
+        // as one that stopped.
+        let gap = Duration::from_micros(268_435_456_000);
+        let start = 1_000_000;
+        let mut stream = stream_with(&[(10, start)]);
+        let start_time = last_media_time(&stream);
+
+        let now = already_happened() + gap;
+        let resumed_time = receive_main_stream_packet(&mut stream, now, 11, start + 960);
+        assert_eq!(resumed_time.numer(), start_time + 960);
+    }
+
+    #[test]
+    fn sender_report_after_arrival_gap_matches_media_time() {
+        // 13 hours at 48 kHz: the sender's clock passed half the timestamp range.
+        let gap = Duration::from_secs(13 * 3600);
+        let advance = 13 * 3600 * 48_000;
+
+        for start in [1_000_000_u32, 3_000_000_000] {
+            let mut stream = stream_with(&[(10, start)]);
+            let start_time = last_media_time(&stream);
+            stream.last_clock_rate = Some((Pt::new_with_value(111), Frequency::FORTY_EIGHT_KHZ));
+            stream.set_sender_info(already_happened(), sender_info(start));
+
+            let now = already_happened() + gap;
+            let resumed = start.wrapping_add(advance as u32);
+            let resumed_time = receive_main_stream_packet(&mut stream, now, 11, resumed);
+            assert_eq!(resumed_time.numer(), start_time + advance);
+
+            stream.set_sender_info(now, sender_info(resumed.wrapping_add(960)));
+            let report_time = last_report_time(&stream);
+            assert_eq!(report_time.numer(), resumed_time.numer() + 960);
+        }
+    }
+
+    #[test]
+    fn sender_report_after_a_wrap_follows_the_media() {
+        let mut stream = stream_with(&[(10, u32::MAX - 255), (11, 256)]);
+
+        stream.set_sender_info(already_happened(), sender_info(512));
+
+        let report_time = last_report_time(&stream);
+        assert_eq!(report_time.numer(), last_media_time(&stream) + 256);
+    }
+
+    #[test]
+    fn sender_reports_before_media_extend_against_each_other() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+        let one_second_later = now + Duration::from_secs(1);
+
+        // One second is 48_000 ticks, which crosses the wrap.
+        let before_wrap = u32::MAX - 999;
+        let after_wrap = before_wrap.wrapping_add(48_000);
+
+        stream.set_sender_info(now, sender_info(before_wrap));
+        let before_wrap_report_time = last_report_time(&stream);
+        stream.set_sender_info(one_second_later, sender_info(after_wrap));
+        let after_wrap_report_time = last_report_time(&stream);
+
+        assert_eq!(
+            before_wrap_report_time.numer() + 48_000,
+            after_wrap_report_time.numer()
+        );
+    }
+
     /// Feed packets `(seq, rtp_time)` into a fresh stream, as received on the wire.
     fn stream_with(packets: &[(u16, u32)]) -> StreamRx {
         let now = already_happened();
@@ -1115,6 +1348,31 @@ mod tests {
             is_resend,
         );
         receipt.time
+    }
+
+    /// Receive a resend, unwrapped from RTX, at `now` and return its extended media time.
+    fn resend_main_stream_packet(
+        stream: &mut StreamRx,
+        now: Instant,
+        seq: u16,
+        timestamp: u32,
+    ) -> MediaTime {
+        update_main_stream_register(stream, now, seq, timestamp, true)
+    }
+
+    /// Extended RTP time of the last received sender report.
+    fn last_report_time(stream: &StreamRx) -> MediaTime {
+        stream.sender_info.as_ref().unwrap().info.rtp_time
+    }
+
+    fn sender_info(rtp_time: u32) -> SenderInfo {
+        SenderInfo {
+            ssrc: 7.into(),
+            ntp_time: std::time::SystemTime::UNIX_EPOCH,
+            rtp_time: MediaTime::from_secs(rtp_time as u64),
+            sender_packet_count: 0,
+            sender_octet_count: 0,
+        }
     }
 
     #[test]
