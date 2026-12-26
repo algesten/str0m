@@ -482,6 +482,76 @@ fn video_reorder_timeout_temporal_dependencies() -> Result<(), RtcError> {
     Ok(())
 }
 
+/// A VP9 picture can end without a marker when the sender drops its top spatial layer.
+///
+/// libwebrtc sends each layer before it knows whether the next one will be dropped, so the
+/// last packet has the E bit (end of layer frame) but no marker. The receiver must infer
+/// the end of the picture from the start of the next one:
+/// <https://webrtc.googlesource.com/src/+/66077af/modules/video_coding/codecs/vp9/libvpx_vp9_encoder.cc#1798>
+/// <https://webrtc.googlesource.com/src/+/66077af/modules/rtp_rtcp/source/rtp_format_vp9.cc#358>
+#[test]
+fn video_vp9_dropped_spatial_layer_without_marker() -> Result<(), RtcError> {
+    let mut t = VideoTest::with_codec(Rtc::builder(), false, Codec::Vp9)?;
+    // I/L/F/B/E, PictureID, SID (TID=0), D for S1; flexible mode, one packet per layer.
+    let key = |picture: u8, sid: u8| vec![0xbc, picture, sid << 1 | sid, 0x80];
+    // As above with P and P_DIFF=1. S1 does not depend on S0, as in L2T3_KEY.
+    let delta = |picture: u8, sid: u8| vec![0xfc, picture, sid << 1, 1 << 1, 0x84];
+
+    t.write(1337.into(), 47_000, 3000, &key(1, 0), false)?;
+    t.write(1337.into(), 47_001, 3000, &key(1, 1), true)?;
+    // S1 is dropped from pictures 2 and 3.
+    t.write(1337.into(), 47_002, 6000, &delta(2, 0), false)?;
+    assert_eq!(
+        t.received_frames(),
+        [(47_000, 47_001, true)],
+        "the next packet may still be S1 of picture 2"
+    );
+    t.write(1337.into(), 47_003, 9000, &delta(3, 0), false)?;
+    assert_eq!(
+        t.received_frames(),
+        [(47_000, 47_001, true), (47_002, 47_002, true)],
+        "the start of picture 3 ends picture 2"
+    );
+    t.write(1337.into(), 47_004, 12_000, &delta(4, 0), false)?;
+    t.write(1337.into(), 47_005, 12_000, &delta(4, 1), true)?;
+
+    // No packet is missing, so every picture is released without waiting for a deadline.
+    assert_eq!(
+        t.received_frames(),
+        [
+            (47_000, 47_001, true),
+            (47_002, 47_002, true),
+            (47_003, 47_003, true),
+            (47_004, 47_005, true)
+        ]
+    );
+    Ok(())
+}
+
+/// A VP9 picture without a marker is a complete successor to a lost one, so it gets a deadline.
+#[test]
+fn video_vp9_loss_before_picture_without_marker() -> Result<(), RtcError> {
+    let timeout = Duration::from_millis(300);
+    let mut t = VideoTest::with_codec(Rtc::builder(), false, Codec::Vp9)?;
+    // I/P/L/F/B/E, PictureID, SID=0 (TID=0), P_DIFF=1; flexible mode.
+    let delta = |picture: u8| vec![0xfc, picture, 0, 1 << 1, 0x84];
+    t.write(1337.into(), 47_000, 3000, &[0xbc, 1, 0, 0x80], true)?;
+    // Picture 2 (sequence 47001) is permanently missing. S1 is dropped from picture 3.
+    t.write(1337.into(), 47_002, 9000, &delta(3), false)?;
+    let deadline = t.now + timeout;
+    t.advance_to(t.now + Duration::from_millis(33))?;
+    // Picture 4 starts, but does not complete.
+    t.write(1337.into(), 47_003, 12_000, &delta(4), false)?;
+    t.advance_to(deadline - Duration::from_nanos(1))?;
+    assert_eq!(t.received_frames(), [(47_000, 47_000, true)]);
+    t.advance_to(deadline)?;
+    assert_eq!(
+        t.received_frames(),
+        [(47_000, 47_000, true), (47_002, 47_002, false)]
+    );
+    Ok(())
+}
+
 /// Test H264 FU-A reassembly waits for completion and uses the first fragment's receipt time.
 #[test]
 fn video_reorder_timeout_h264_fragments() -> Result<(), RtcError> {
