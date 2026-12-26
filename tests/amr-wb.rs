@@ -99,11 +99,12 @@ fn round_trip(octet_align: Option<bool>) {
 
     assert!(received.len() > FRAME_BITS.len(), "{octet_align:?}");
     assert!(received.iter().any(|d| d.data[0] >> 3 == 9), "no SID frame");
+    let first_time = received[0].time.numer();
     for d in received {
         assert_eq!(d.params.spec().codec, Codec::AmrWb);
         assert_eq!(d.time.frequency(), Frequency::SIXTEEN_KHZ);
-        assert_eq!(d.time.numer() % 320, 0);
-        let index = (d.time.numer() / 320) as usize;
+        assert_eq!((d.time.numer() - first_time) % 320, 0);
+        let index = ((d.time.numer() - first_time) / 320) as usize;
         assert_eq!(d.data[..], sent[index][..], "frame {index} {octet_align:?}");
     }
 }

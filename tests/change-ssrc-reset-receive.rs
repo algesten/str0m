@@ -411,6 +411,10 @@ pub fn change_ssrc_reset_receive() -> Result<(), RtcError> {
         "Second packet with new SSRC should have expected timestamp"
     );
 
+    // The first SSRC has wrapped into the next cycle, the new one starts over.
+    let start_cycle = first_ssrc_packets[0].time.numer() >> 32;
+    let expected_time = (start_cycle << 32) + 1001000;
+
     let mut api = r.direct_api();
     let rx = api.stream_rx_by_mid(mid, Some(rid)).unwrap();
 
@@ -418,7 +422,7 @@ pub fn change_ssrc_reset_receive() -> Result<(), RtcError> {
     // a crazy value.
     assert_eq!(
         rx.last_time(),
-        Some(MediaTime::new(1001000, Frequency::FORTY_EIGHT_KHZ))
+        Some(MediaTime::new(expected_time, Frequency::FORTY_EIGHT_KHZ))
     );
 
     // This test verifies two key behaviors:

@@ -662,10 +662,13 @@ mod raw {
         /// Every delivered frame must sit at its own sequence number and RTP time. A RED
         /// recovery that maps a redundant block to the wrong seq shows up here.
         pub fn assert_consistent(&self, ts: &[u32]) {
-            for m in self.media() {
+            let media = self.media();
+            let first_time = media[0].time.rebase(Frequency::FORTY_EIGHT_KHZ).numer();
+            let cycle_start = first_time >> 32 << 32;
+            for m in media {
                 let k = m.data[0];
                 let seq = *m.seq_range.start();
-                let time = m.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer();
+                let time = m.time.rebase(Frequency::FORTY_EIGHT_KHZ).numer() - cycle_start;
                 assert_eq!(
                     *seq,
                     BASE_SEQ + k as u64,

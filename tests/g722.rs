@@ -95,7 +95,8 @@ pub fn g722_media_mode_is_16khz_both_ways() -> Result<(), RtcError> {
 
     assert!(!media.is_empty(), "R received no G722 MediaData");
 
-    for d in &media {
+    let first_time = media[0].time.numer();
+    for (index, d) in media.iter().enumerate() {
         // The media (samples/frame) API presents G722 as a 16 kHz codec ...
         assert_eq!(d.params.spec().clock_rate, Frequency::SIXTEEN_KHZ);
         // ... and the received media time is in that same 16 kHz clock rate.
@@ -106,8 +107,8 @@ pub fn g722_media_mode_is_16khz_both_ways() -> Result<(), RtcError> {
         );
         // The 16 kHz media time advances in whole 20 ms frames (320 samples).
         assert_eq!(
-            d.time.numer() % 320,
-            0,
+            d.time.numer() - first_time,
+            index as u64 * 320,
             "expected 16 kHz frame-aligned time"
         );
     }

@@ -721,6 +721,7 @@ fn assert_rtp_roundtrip(
             })
             .collect();
         assert_eq!(received.len(), packets.len());
+        let cycle_start = received[0].time.numer() >> 32 << 32;
         for (index, (packet, &(pt, timestamp, marker, payload))) in
             received.iter().zip(packets).enumerate()
         {
@@ -734,7 +735,7 @@ fn assert_rtp_roundtrip(
                 .find_map(|&(payload_type, rate)| (payload_type == pt).then_some(rate))
                 .expect("expected clock rate for payload type");
             assert_eq!(packet.time.frequency(), clock_rate);
-            assert_eq!(packet.time.numer(), u64::from(timestamp));
+            assert_eq!(packet.time.numer(), cycle_start + u64::from(timestamp));
             assert_eq!(packet.payload.as_ref(), payload);
         }
     }
@@ -781,6 +782,7 @@ fn telephone_event_frame_roundtrip() -> Result<(), RtcError> {
 
     let events = telephone_events(&r);
     assert_eq!(events.len(), reports.len());
+    let cycle_start = events[0].time.numer() >> 32 << 32;
     let mut previous_seq = None;
     for (index, (data, (_, report))) in events.into_iter().zip(reports).enumerate() {
         assert_eq!(
@@ -790,7 +792,7 @@ fn telephone_event_frame_roundtrip() -> Result<(), RtcError> {
         assert_eq!(data.codec_extra, CodecExtra::Tele(report));
         assert_eq!(data.audio_start_of_talk_spurt, index == 0);
         assert!(!data.is_keyframe());
-        assert_eq!(data.time.numer(), start.numer());
+        assert_eq!(data.time.numer(), cycle_start + start.numer());
         assert!(data.network_time >= written_at);
         assert_eq!(data.seq_range.start(), data.seq_range.end());
         if let Some(previous) = previous_seq {
@@ -1013,6 +1015,7 @@ fn telephone_event_frame_queued_events_wait_for_each_other() -> Result<(), RtcEr
 
     let events = telephone_events(&r);
     assert_eq!(events.len(), 3 * 7);
+    let cycle_start = events[0].time.numer() >> 32 << 32;
     for (index, (digit, reports)) in [1, 2, 11].into_iter().zip(events.chunks(7)).enumerate() {
         // Waiting moves the start of a digit in wallclock and RTP time alike.
         let offset = 150 * index as u64;
@@ -1027,7 +1030,8 @@ fn telephone_event_frame_queued_events_wait_for_each_other() -> Result<(), RtcEr
             };
             assert_eq!(data.codec_extra, CodecExtra::Tele(expected));
             assert_eq!(data.audio_start_of_talk_spurt, report_index == 0);
-            assert_eq!(data.time.numer(), start.numer() + offset * 48);
+            let expected_time = cycle_start + start.numer() + offset * 48;
+            assert_eq!(data.time.numer(), expected_time);
             assert!(data.network_time >= written_at);
         }
     }
@@ -1118,6 +1122,8 @@ fn telephone_event_frame_packed_reports_arrive_as_separate_samples() -> Result<(
     assert_eq!(events[1].data.as_ref(), &packed[4..]);
     assert_eq!(events[0].codec_extra, CodecExtra::Tele(first));
     assert_eq!(events[1].codec_extra, CodecExtra::Tele(second));
+    let cycle_start = events[0].time.numer() >> 32 << 32;
+    let start = MediaTime::new(cycle_start + start.numer(), start.frequency());
     assert_eq!(events[0].time, start);
     assert_eq!(events[1].time.numer(), start.numer() + 960);
     assert_eq!(events[0].seq_range, events[1].seq_range);

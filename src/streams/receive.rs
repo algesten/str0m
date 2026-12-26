@@ -1488,32 +1488,36 @@ mod tests {
     fn red_locate_seq_single_hole_regardless_of_frame_duration() {
         // 20 ms frames, then a 40 ms frame at seq 12, then 20 ms again. Seq 13 lost.
         let stream = stream_with(&[(10, 0), (11, 960), (12, 1920), (14, 4800)]);
+        let t0 = stream.red_recent[0].1;
 
         // Block at the time of seq 13 (1920 + 1920): the only hole between 12 and 14.
-        assert_eq!(stream.red_locate_seq(14.into(), 3840), Some(13.into()));
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 3840), Some(13.into()));
     }
 
     #[test]
     fn red_locate_seq_several_holes_need_uniform_spacing() {
         // Seq 11, 12, 13 lost; 10 and 14 bracket them 4 frames apart: unambiguous.
         let stream = stream_with(&[(10, 0), (14, 3840)]);
-        assert_eq!(stream.red_locate_seq(14.into(), 960), Some(11.into()));
-        assert_eq!(stream.red_locate_seq(14.into(), 1920), Some(12.into()));
-        assert_eq!(stream.red_locate_seq(14.into(), 2880), Some(13.into()));
+        let t0 = stream.red_recent[0].1;
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 960), Some(11.into()));
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 1920), Some(12.into()));
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 2880), Some(13.into()));
         // Not on a slot: skip rather than guess.
-        assert_eq!(stream.red_locate_seq(14.into(), 1000), None);
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 1000), None);
 
         // Same holes, but one of the lost frames was longer (span not a multiple): every block
         // is skipped, none is misplaced.
         let stream = stream_with(&[(10, 0), (14, 4800)]);
+        let t0 = stream.red_recent[0].1;
         for t in [960, 1920, 2880, 3840] {
-            assert_eq!(stream.red_locate_seq(14.into(), t), None, "time {t}");
+            assert_eq!(stream.red_locate_seq(14.into(), t0 + t), None, "time {t}");
         }
     }
 
     #[test]
     fn red_locate_seq_rejects_known_and_recovered_frames() {
         let mut stream = stream_with(&[(10, 0), (14, 3840)]);
+        let t0 = stream.red_recent[0].1;
         let now = Instant::now();
         let mut feedback = VecDeque::new();
         assert!(
@@ -1523,12 +1527,12 @@ mod tests {
         );
 
         // A block for a frame we already have is not a recovery.
-        assert_eq!(stream.red_locate_seq(14.into(), 0), None);
+        assert_eq!(stream.red_locate_seq(14.into(), t0), None);
 
         // Once recovered, the seq is neither a hole nor NACKed, and a later block for the same
         // frame is rejected instead of being pushed into a neighbouring hole.
-        stream.mark_red_recovered(12.into(), 1920);
-        assert_eq!(stream.red_locate_seq(14.into(), 1920), None);
+        stream.mark_red_recovered(12.into(), t0 + 1920);
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 1920), None);
         assert!(!stream.is_new_packet(false, 12.into()));
         let nacked: Vec<SeqNo> = stream
             .register
@@ -1545,8 +1549,8 @@ mod tests {
         assert_eq!(nacked, vec![11.into(), 13.into()]);
 
         // The remaining holes are still found (11 and 13 are single-hole brackets now).
-        assert_eq!(stream.red_locate_seq(14.into(), 960), Some(11.into()));
-        assert_eq!(stream.red_locate_seq(14.into(), 2880), Some(13.into()));
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 960), Some(11.into()));
+        assert_eq!(stream.red_locate_seq(14.into(), t0 + 2880), Some(13.into()));
     }
 
     #[test]
@@ -1555,8 +1559,9 @@ mod tests {
         // Seq 11 lost, then 12..=30 received at 20 ms.
         packets.extend((12..=30u16).map(|s| (s, (s as u32 - 10) * 960)));
         let stream = stream_with(&packets);
-        assert_eq!(stream.red_locate_seq(30.into(), 960), None);
-        assert_eq!(stream.red_locate_seq(19.into(), 960), Some(11.into()));
+        let t0 = stream.red_recent[0].1;
+        assert_eq!(stream.red_locate_seq(30.into(), t0 + 960), None);
+        assert_eq!(stream.red_locate_seq(19.into(), t0 + 960), Some(11.into()));
     }
 
     #[test]
