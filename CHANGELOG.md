@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Keep `SenderInfo::rtp_time` in the same timestamp cycle as media time #1265
   * Keep late packets after a pause from moving media time ahead #1264
   * Generate each media or ICE identifier with one random fill #1258
   * Send a PictureID in VP8 packets by default #1251

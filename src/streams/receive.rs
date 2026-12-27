@@ -314,15 +314,10 @@ impl StreamRx {
     }
 
     fn set_sender_info(&mut self, now: Instant, mut info: SenderInfo) {
-        // Extend the incoming time given our knowledge of last time.
-        let extended = {
-            let prev = self
-                .sender_info
-                .as_ref()
-                .map(|last| last.info.rtp_time.numer());
-            let r_u32 = info.rtp_time.numer() as u32;
-            extend_u32(prev, r_u32)
-        };
+        // Extend against media time, so the report lands in the same cycle as media.
+        let last_report = self.sender_info.as_ref().map(|l| l.info.rtp_time.numer());
+        let prev = self.last_time.map(|t| t.numer()).or(last_report);
+        let extended = extend_u32(prev, info.rtp_time.numer() as u32);
 
         // The MediaTime has a base 1 after being parsed. At this point
         // we know whether it's audio or video and set the base accordingly.
@@ -1388,6 +1383,74 @@ mod tests {
             sequence_number: seq,
             payload_type: 97.into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sender_report_after_media_wrap_uses_media_cycle() {
+        // Media wraps before the first sender report arrives.
+        let mut stream = stream_with(&[(10, u32::MAX - 1000), (11, 500)]);
+        let wrapped = (u32::MAX as u64) + 1;
+        assert_eq!(stream.last_time.unwrap().numer(), wrapped + 500);
+
+        let now = already_happened() + Duration::from_secs(1);
+        stream.set_sender_info(now, sender_info(600));
+
+        let info = stream.sender_info.as_ref().unwrap().info;
+        assert_eq!(info.rtp_time.numer(), wrapped + 600);
+    }
+
+    #[test]
+    fn sender_reports_without_media_extend_against_each_other() {
+        let mut stream = stream_with(&[]);
+        let now = already_happened();
+        stream.set_sender_info(now, sender_info(u32::MAX - 10));
+        stream.set_sender_info(now + Duration::from_secs(1), sender_info(5));
+
+        let info = stream.sender_info.as_ref().unwrap().info;
+        assert_eq!(info.rtp_time.numer(), (u32::MAX as u64) + 1 + 5);
+    }
+
+    #[test]
+    fn sender_report_after_long_pause_stays_in_media_cycle() {
+        // Media resumes after a pause longer than half a timestamp cycle, with sender
+        // reports arriving throughout. Media time is extended against the last media
+        // packet, so the reports must land in that same cycle for the pair to be usable.
+        let mut stream = stream_with(&[(10, u32::MAX - 1000), (11, 1000)]);
+        let t0 = already_happened();
+        let quarter = 1_u32 << 30;
+        for i in 1..=3_u32 {
+            let now = t0 + Duration::from_secs(i as u64);
+            stream.set_sender_info(now, sender_info(1000 + i * quarter));
+        }
+
+        let header = RtpHeader {
+            payload_type: Pt::new_with_value(111),
+            sequence_number: 12,
+            timestamp: 1000 + 3 * quarter + 100,
+            ssrc: 7.into(),
+            ..Default::default()
+        };
+        let seq_no = stream.extend_seq(&header, false, |_| None);
+        let now = t0 + Duration::from_secs(4);
+        let freq = Frequency::FORTY_EIGHT_KHZ;
+        let receipt = stream.update_register(now, &header, freq, false, seq_no, false);
+
+        let media = receipt.time.numer();
+        let report = stream.sender_info.as_ref().unwrap().info.rtp_time.numer();
+        assert!(
+            media.abs_diff(report) < 1 << 31,
+            "report {report} and media {media} are in different timestamp cycles"
+        );
+    }
+
+    fn sender_info(rtp_time: u32) -> SenderInfo {
+        SenderInfo {
+            ssrc: 7.into(),
+            ntp_time: std::time::SystemTime::UNIX_EPOCH,
+            rtp_time: MediaTime::new(rtp_time as u64, Frequency::SECONDS),
+            sender_packet_count: 0,
+            sender_octet_count: 0,
         }
     }
 }
