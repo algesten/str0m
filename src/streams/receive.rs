@@ -314,7 +314,9 @@ impl StreamRx {
     }
 
     fn set_sender_info(&mut self, now: Instant, mut info: SenderInfo) {
-        let prev = self.sender_rtp_time_reference();
+        // Extend against media time, so the report lands in the same cycle as media.
+        let last_report = self.sender_info.as_ref().map(|l| l.info.rtp_time.numer());
+        let prev = self.last_time.map(|t| t.numer()).or(last_report);
         let extended = extend_u32(prev, info.rtp_time.numer() as u32);
 
         // The MediaTime has a base 1 after being parsed. At this point
@@ -332,19 +334,6 @@ impl StreamRx {
             info,
             emitted: false,
         });
-    }
-
-    /// The extended RTP time to extend a sender report's RTP time against.
-    ///
-    /// This is whichever was received last of media and sender reports, so the report's
-    /// time lands in the same timestamp cycle as media time.
-    fn sender_rtp_time_reference(&self) -> Option<u64> {
-        let last_report = self.sender_info.as_ref();
-        let report_is_newer = last_report.is_some_and(|l| l.received_at >= self.last_used);
-        if report_is_newer || self.last_time.is_none() {
-            return last_report.map(|l| l.info.rtp_time.numer());
-        }
-        self.last_time.map(|t| t.numer())
     }
 
     fn set_dlrr_item(&mut self, now: Instant, dlrr: DlrrItem) {
