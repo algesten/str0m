@@ -2114,6 +2114,7 @@ pub fn depack_direct(data: &[u8]) -> Option<()> {
         let _ = depack.depacketize(packet, &mut out, &mut extra);
         let _ = depack.is_partition_head(packet);
         let _ = depack.is_partition_tail(marker, packet);
+        let _ = depack.can_end_frame(packet);
 
         // The standalone descriptor parser is independent of the depacketizer.
         if codec == Codec::Vp8 {

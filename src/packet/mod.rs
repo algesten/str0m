@@ -199,6 +199,16 @@ pub trait Depacketizer: fmt::Debug {
     ///
     /// Returns false if the result could not be determined.
     fn is_partition_tail(&self, marker: bool, packet: &[u8]) -> bool;
+
+    /// Checks if a frame can end with this packet when the next one starts a new frame.
+    ///
+    /// This finds the end of a frame without a marker. True only means that the packet
+    /// doesn't end in the middle of a fragment. Other parts of the frame can be missing.
+    ///
+    /// Returns false if the result could not be determined.
+    fn can_end_frame(&self, _packet: &[u8]) -> bool {
+        false
+    }
 }
 
 pub use error::PacketError;
@@ -595,6 +605,25 @@ impl Depacketizer for CodecDepacketizer {
             AmrWb(v) => v.is_partition_tail(marker, packet),
             Null(v) => v.is_partition_tail(marker, packet),
             Boxed(v) => v.is_partition_tail(marker, packet),
+        }
+    }
+
+    fn can_end_frame(&self, packet: &[u8]) -> bool {
+        use CodecDepacketizer::*;
+        match self {
+            H264(v) => v.can_end_frame(packet),
+            H265(v) => v.can_end_frame(packet),
+            H266(v) => v.can_end_frame(packet),
+            Opus(v) => v.can_end_frame(packet),
+            ComfortNoise(v) => v.can_end_frame(packet),
+            Tele(v) => v.can_end_frame(packet),
+            G711(v) => v.can_end_frame(packet),
+            Vp8(v) => v.can_end_frame(packet),
+            Vp9(v) => v.can_end_frame(packet),
+            Av1(v) => v.can_end_frame(packet),
+            AmrWb(v) => v.can_end_frame(packet),
+            Null(v) => v.can_end_frame(packet),
+            Boxed(v) => v.can_end_frame(packet),
         }
     }
 }

@@ -148,6 +148,7 @@ struct Entry {
     data: Arc<[u8]>,
     offset: usize,
     head: bool,
+    /// Ends a frame, as shown by this packet or by the start of the next frame.
     tail: bool,
 }
 
@@ -391,8 +392,8 @@ impl DepacketizingBuffer {
 
         let (start, stop, first_received) = self.first_segment().expect("segment exists");
 
-        // A timestamp change can delimit a frame without a tail marker. Keep
-        // that fallback for count-only mode, but with a timeout the oldest
+        // A timestamp change can delimit a frame that is not known to be complete.
+        // Keep that fallback for count-only mode, but with a timeout the oldest
         // frame must expire before any later frame is considered.
         if (self.wait_for_recovery || reordering_timeout.is_some()) && !self.queue[stop].tail {
             if self.timeout_allows_progress(now, first_received, reordering_timeout) {
@@ -753,6 +754,15 @@ impl DepacketizingBuffer {
                 let segment = (s.index as usize, index as usize, s.first_received);
                 self.segments.push_back(segment);
                 start = None;
+            }
+        }
+
+        // A segment without a tail ends where the next frame follows without a gap,
+        // so it is complete unless its last packet shows that more should follow.
+        for &(_, stop, _) in &self.segments {
+            let last = &mut self.queue[stop];
+            if !last.tail {
+                last.tail = self.depack.can_end_frame(&last.data);
             }
         }
     }

@@ -479,6 +479,11 @@ impl Depacketizer for Av1Depacketizer {
     fn is_partition_tail(&self, marker: bool, _payload: &[u8]) -> bool {
         marker
     }
+
+    fn can_end_frame(&self, payload: &[u8]) -> bool {
+        // Y=0: the last OBU element does not continue in the next packet.
+        payload.first().is_some_and(|b| b & (1 << 6) == 0)
+    }
 }
 
 #[repr(u8)]

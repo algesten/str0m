@@ -411,6 +411,17 @@ impl Depacketizer for H264Depacketizer {
     fn is_partition_tail(&self, marker: bool, _packet: &[u8]) -> bool {
         marker
     }
+
+    fn can_end_frame(&self, packet: &[u8]) -> bool {
+        let Some(b0) = packet.first() else {
+            return false;
+        };
+        match b0 & NALU_TYPE_BITMASK {
+            1..=23 | STAPA_NALU_TYPE => true,
+            FUA_NALU_TYPE => packet.get(1).is_some_and(|b1| b1 & FU_END_BITMASK != 0),
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
