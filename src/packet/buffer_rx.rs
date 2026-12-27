@@ -1773,6 +1773,66 @@ mod test {
         }
     }
 
+    /// Without a marker, only the payload can tell a whole frame from a truncated one.
+    #[test]
+    fn frame_without_marker_is_emitted_only_if_whole() {
+        let h264 = || CodecDepacketizer::H264(Default::default());
+        let h265 = || CodecDepacketizer::H265(Default::default());
+        let h266 = || CodecDepacketizer::H266(Default::default());
+        let av1 = || CodecDepacketizer::Av1(Default::default());
+        let vp9 = || CodecDepacketizer::Vp9(Default::default());
+        let vp8 = || CodecDepacketizer::Vp8(Default::default());
+
+        // Whether a two-packet frame is emitted once the next frame follows without a gap.
+        let emits_without_marker = |depack: CodecDepacketizer, first: &[u8], last: &[u8]| {
+            let now = Instant::now();
+            let mut buf = DepacketizingBuffer::new(depack, 30);
+            buf.push(test_meta(now, 1, 3000, 0), first);
+            buf.push(test_meta(now, 2, 3000, 0), last);
+            buf.push(test_meta(now, 3, 6000, 0), first);
+
+            let Some(frame) = buf.pop(now, Some(Duration::from_millis(250))) else {
+                return false;
+            };
+            assert_eq!(**frame.unwrap().seq_range().end(), 2);
+            true
+        };
+
+        // The first and last packet of a frame.
+        type Frame<'a> = (CodecDepacketizer, &'a [u8], &'a [u8]);
+
+        let whole: [Frame; 8] = [
+            // Single NAL units.
+            (h264(), &[0x61, 1], &[0x61, 1]),
+            (h265(), &[0x02, 1, 1], &[0x02, 1, 1]),
+            (h266(), &[0, 0x01, 1], &[0, 0x01, 1]),
+            // Fragments, the last one with an end bit.
+            (h264(), &[0x7c, 0x81, 1], &[0x7c, 0x41, 1]),
+            (h265(), &[0x62, 1, 0x81, 1], &[0x62, 1, 0x41, 1]),
+            (h266(), &[0, 0xe9, 0x80, 1], &[0, 0xe9, 0x40, 1]),
+            (av1(), &[0x50, 0x30, 1], &[0x90, 1]),
+            (vp9(), &[0x08, 1], &[0x04, 1]),
+        ];
+        for (depack, first, last) in whole {
+            let name = format!("{depack:?} ending in {last:02x?}");
+            assert!(emits_without_marker(depack, first, last), "{name}");
+        }
+
+        let truncated: [Frame; 6] = [
+            (h264(), &[0x7c, 0x81, 1], &[0x7c, 0x01, 1]),
+            (h265(), &[0x62, 1, 0x81, 1], &[0x62, 1, 0x01, 1]),
+            (h266(), &[0, 0xe9, 0x80, 1], &[0, 0xe9, 0x00, 1]),
+            (av1(), &[0x50, 0x30, 1], &[0xd0, 1]),
+            (vp9(), &[0x08, 1], &[0x00, 1]),
+            // VP8 has no end bit, so this frame could also be whole.
+            (vp8(), &[0x10, 1], &[0x00, 1]),
+        ];
+        for (depack, first, last) in truncated {
+            let name = format!("{depack:?} ending in {last:02x?}");
+            assert!(!emits_without_marker(depack, first, last), "{name}");
+        }
+    }
+
     /// The next frame's timeout wins even when a later complete frame arrived earlier.
     #[test]
     fn timeout_drops_only_oldest_incomplete_frame() {
