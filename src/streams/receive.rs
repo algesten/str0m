@@ -1422,6 +1422,39 @@ mod tests {
         assert_eq!(info.rtp_time.numer(), (u32::MAX as u64) + 1 + 5);
     }
 
+    #[test]
+    fn sender_report_after_long_pause_stays_in_media_cycle() {
+        // Media resumes after a pause longer than half a timestamp cycle, with sender
+        // reports arriving throughout. Media time is extended against the last media
+        // packet, so the reports must land in that same cycle for the pair to be usable.
+        let mut stream = stream_with(&[(10, u32::MAX - 1000), (11, 1000)]);
+        let t0 = already_happened();
+        let quarter = 1_u32 << 30;
+        for i in 1..=3_u32 {
+            let now = t0 + Duration::from_secs(i as u64);
+            stream.set_sender_info(now, sender_info(1000 + i * quarter));
+        }
+
+        let header = RtpHeader {
+            payload_type: Pt::new_with_value(111),
+            sequence_number: 12,
+            timestamp: 1000 + 3 * quarter + 100,
+            ssrc: 7.into(),
+            ..Default::default()
+        };
+        let seq_no = stream.extend_seq(&header, false, |_| None);
+        let now = t0 + Duration::from_secs(4);
+        let freq = Frequency::FORTY_EIGHT_KHZ;
+        let receipt = stream.update_register(now, &header, freq, false, seq_no, false);
+
+        let media = receipt.time.numer();
+        let report = stream.sender_info.as_ref().unwrap().info.rtp_time.numer();
+        assert!(
+            media.abs_diff(report) < 1 << 31,
+            "report {report} and media {media} are in different timestamp cycles"
+        );
+    }
+
     fn sender_info(rtp_time: u32) -> SenderInfo {
         SenderInfo {
             ssrc: 7.into(),
