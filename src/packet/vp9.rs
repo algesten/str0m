@@ -551,7 +551,7 @@ impl Depacketizer for Vp9Depacketizer {
     /// one arrives.
     ///
     /// See the comment in `LibvpxVp9Encoder::GetEncodedLayerFrame`:
-    /// <https://webrtc.googlesource.com/src/+/d44415f8900d26718f208c16deecef7771b21ae4/modules/video_coding/codecs/vp9/libvpx_vp9_encoder.cc#1740>
+    /// <https://webrtc.googlesource.com/src/+/d44415f/modules/video_coding/codecs/vp9/libvpx_vp9_encoder.cc>
     ///
     /// The commit that added it:
     /// <https://webrtc.googlesource.com/src/+/d44415f8900d26718f208c16deecef7771b21ae4>

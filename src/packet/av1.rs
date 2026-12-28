@@ -492,8 +492,9 @@ impl Depacketizer for Av1Depacketizer {
     //         .is_some_and(|descriptor| descriptor.is_last_packet())
     // }
     //
-    // This is not a priority as long as libwebrtc sets the marker on the last layer it encoded:
-    // https://webrtc.googlesource.com/src/+/d44415f8900d26718f208c16deecef7771b21ae4/modules/video_coding/codecs/av1/libaom_av1_encoder.cc#1072
+    // This is not a priority as long as libwebrtc sets the marker on the last layer it encoded,
+    // see `end_of_picture` in:
+    // https://webrtc.googlesource.com/src/+/d44415f/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
 }
 
 #[repr(u8)]
