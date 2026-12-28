@@ -479,6 +479,22 @@ impl Depacketizer for Av1Depacketizer {
     fn is_partition_tail(&self, marker: bool, _payload: &[u8]) -> bool {
         marker
     }
+
+    // The AV1 payload can't tell whether a layer is whole. Y=0 in the aggregation header only
+    // says that the last OBU element is, and more OBUs of the same layer can follow.
+    // The Dependency Descriptor has the answer, in its end_of_frame bit. To use it,
+    // `is_layer_end` must also get the RTP header extensions, and the application must have
+    // enabled the extension:
+    //
+    // fn is_layer_end(&self, _packet: &[u8], ext: &ExtensionValues) -> bool {
+    //     ext.user_values
+    //         .get::<DependencyDescriptor>()
+    //         .is_some_and(|descriptor| descriptor.is_last_packet())
+    // }
+    //
+    // This is not a priority as long as libwebrtc sets the marker on the last layer it encoded,
+    // see `end_of_picture` in:
+    // https://webrtc.googlesource.com/src/+/d44415f/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
 }
 
 #[repr(u8)]

@@ -148,6 +148,7 @@ struct Entry {
     data: Arc<[u8]>,
     offset: usize,
     head: bool,
+    /// Ends a frame, as shown by this packet or by the start of the next frame.
     tail: bool,
 }
 
@@ -391,8 +392,8 @@ impl DepacketizingBuffer {
 
         let (start, stop, first_received) = self.first_segment().expect("segment exists");
 
-        // A timestamp change can delimit a frame without a tail marker. Keep
-        // that fallback for count-only mode, but with a timeout the oldest
+        // A timestamp change can delimit a frame that is not known to be complete.
+        // Keep that fallback for count-only mode, but with a timeout the oldest
         // frame must expire before any later frame is considered.
         if (self.wait_for_recovery || reordering_timeout.is_some()) && !self.queue[stop].tail {
             if self.timeout_allows_progress(now, first_received, reordering_timeout) {
@@ -753,6 +754,15 @@ impl DepacketizingBuffer {
                 let segment = (s.index as usize, index as usize, s.first_received);
                 self.segments.push_back(segment);
                 start = None;
+            }
+        }
+
+        // A segment without a tail ends where the next frame follows without a gap.
+        // It is complete if the codec can tell so from its last packet.
+        for &(_, stop, _) in &self.segments {
+            let last = &mut self.queue[stop];
+            if !last.tail {
+                last.tail = self.depack.is_layer_end(&last.data);
             }
         }
     }
@@ -1770,6 +1780,62 @@ mod test {
             assert_eq!(dep.first_network_time(), base + Duration::from_millis(100));
             assert!(!dep.contiguous);
             assert_eq!(buf.poll_timeout(timeout), None);
+        }
+    }
+
+    /// Without a marker, only VP9 can tell a whole frame from a truncated one.
+    #[test]
+    fn frame_without_marker_is_emitted_only_if_known_whole() {
+        // Whether a two-packet frame is emitted once the next frame follows without a gap.
+        let emits_without_marker = |depack: CodecDepacketizer, first: &[u8], last: &[u8]| {
+            let now = Instant::now();
+            let mut buf = DepacketizingBuffer::new(depack, 30);
+            buf.push(test_meta(now, 1, 3000, 0), first);
+            buf.push(test_meta(now, 2, 3000, 0), last);
+            buf.push(test_meta(now, 3, 6000, 0), first);
+
+            let Some(frame) = buf.pop(now, Some(Duration::from_millis(250))) else {
+                return false;
+            };
+            assert_eq!(**frame.unwrap().seq_range().end(), 2);
+            true
+        };
+
+        let vp9 = || CodecDepacketizer::Vp9(Default::default());
+        assert!(emits_without_marker(vp9(), &[0x08, 1], &[0x04, 1]));
+        assert!(!emits_without_marker(vp9(), &[0x08, 1], &[0x00, 1]));
+
+        // Nothing shows that the frame is cut off, but more of it could be missing.
+        let unknown: [(CodecDepacketizer, &[u8], &[u8]); 5] = [
+            (
+                CodecDepacketizer::H264(Default::default()),
+                &[0x61, 1],
+                &[0x61, 1],
+            ),
+            (
+                CodecDepacketizer::H265(Default::default()),
+                &[0x02, 1, 1],
+                &[0x02, 1, 1],
+            ),
+            (
+                CodecDepacketizer::H266(Default::default()),
+                &[0, 0x01, 1],
+                &[0, 0x01, 1],
+            ),
+            (
+                CodecDepacketizer::Av1(Default::default()),
+                &[0x50, 0x30, 1],
+                &[0x90, 1],
+            ),
+            (
+                CodecDepacketizer::Vp8(Default::default()),
+                &[0x10, 1],
+                &[0x00, 1],
+            ),
+        ];
+        for (depack, first, last) in unknown {
+            let name = format!("{depack:?}");
+            assert!(!emits_without_marker(depack, first, last), "{name}");
         }
     }
 

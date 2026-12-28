@@ -199,6 +199,17 @@ pub trait Depacketizer: fmt::Debug {
     ///
     /// Returns false if the result could not be determined.
     fn is_partition_tail(&self, marker: bool, packet: &[u8]) -> bool;
+
+    /// Checks if the packet is the last one of a spatial layer.
+    ///
+    /// This finds the end of a frame without a marker, once the next frame has started.
+    /// Knowing that a fragment, NAL unit or OBU is whole is not enough, since more of them
+    /// can follow in the same layer.
+    ///
+    /// Returns false if the result could not be determined, which is the case for most codecs.
+    fn is_layer_end(&self, _packet: &[u8]) -> bool {
+        false
+    }
 }
 
 pub use error::PacketError;
@@ -595,6 +606,25 @@ impl Depacketizer for CodecDepacketizer {
             AmrWb(v) => v.is_partition_tail(marker, packet),
             Null(v) => v.is_partition_tail(marker, packet),
             Boxed(v) => v.is_partition_tail(marker, packet),
+        }
+    }
+
+    fn is_layer_end(&self, packet: &[u8]) -> bool {
+        use CodecDepacketizer::*;
+        match self {
+            H264(v) => v.is_layer_end(packet),
+            H265(v) => v.is_layer_end(packet),
+            H266(v) => v.is_layer_end(packet),
+            Opus(v) => v.is_layer_end(packet),
+            ComfortNoise(v) => v.is_layer_end(packet),
+            Tele(v) => v.is_layer_end(packet),
+            G711(v) => v.is_layer_end(packet),
+            Vp8(v) => v.is_layer_end(packet),
+            Vp9(v) => v.is_layer_end(packet),
+            Av1(v) => v.is_layer_end(packet),
+            AmrWb(v) => v.is_layer_end(packet),
+            Null(v) => v.is_layer_end(packet),
+            Boxed(v) => v.is_layer_end(packet),
         }
     }
 }

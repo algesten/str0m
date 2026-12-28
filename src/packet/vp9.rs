@@ -543,6 +543,22 @@ impl Depacketizer for Vp9Depacketizer {
     fn is_partition_tail(&self, marker: bool, _payload: &[u8]) -> bool {
         marker
     }
+
+    /// libwebrtc sends each spatial layer as soon as it is encoded, to keep latency low. It only
+    /// sets the marker on the top layer, so a picture has no marker if the encoder drops that
+    /// layer. Marking the last layer it did encode would mean holding back every layer until the
+    /// next one is done. Instead, it leaves it to the receiver to end the picture when the next
+    /// one arrives.
+    ///
+    /// See the comment in `LibvpxVp9Encoder::GetEncodedLayerFrame`:
+    /// <https://webrtc.googlesource.com/src/+/d44415f/modules/video_coding/codecs/vp9/libvpx_vp9_encoder.cc>
+    ///
+    /// The commit that added it:
+    /// <https://webrtc.googlesource.com/src/+/d44415f8900d26718f208c16deecef7771b21ae4>
+    fn is_layer_end(&self, payload: &[u8]) -> bool {
+        // E: "End of Frame" (RFC 9628 section 4.2). Each spatial layer is its own frame.
+        payload.first().is_some_and(|b| b & 0x04 != 0)
+    }
 }
 
 impl Vp9Depacketizer {
