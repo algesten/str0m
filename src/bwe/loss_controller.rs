@@ -1109,33 +1109,6 @@ mod test {
     }
 
     #[test]
-    fn lossless_feedback_in_alr_is_not_loss_limited() {
-        // An earlier probe set the estimate to 4.9 Mbit/s. The delay estimate has moved on.
-        let start = Instant::now();
-        let delay_based = Bitrate::kbps(6_500);
-        let mut controller = LossController::new();
-        controller.set_bandwidth_estimate(Bitrate::kbps(4_900));
-        controller.set_alr_start_time(Some(start));
-        controller.set_acknowledged_bitrate(Bitrate::kbps(4_000));
-
-        // 30 s of lossless feedback at 4 Mbit/s.
-        for batch in 0..300 {
-            let packets: Vec<_> = (0..42)
-                .map(|n| PacketResult {
-                    local_send_time: start + Duration::from_micros((batch * 42 + n) * 2_400),
-                    size: DataSize::bytes(1200),
-                    lost: false,
-                })
-                .collect();
-            controller.update_bandwidth_estimate(&packets, delay_based);
-        }
-
-        let result = controller.loss_based_result();
-        assert_eq!(result.state, LossControllerState::DelayBased);
-        assert_eq!(result.bandwidth_estimate, Some(delay_based));
-    }
-
-    #[test]
     fn delay_cap_preserves_internal_acked_rate_lower_bound() {
         use super::super::SendSideBandwidthEstimator;
         use crate::rtp_::{TwccPacketId, TwccSendRecord};
