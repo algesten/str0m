@@ -293,6 +293,10 @@ impl BweTestContext {
             // Use packet size of ~1150 bytes (allows RTX probe reuse)
             let packet_size = 1150;
 
+            // Step by half a packet interval, or the budget outgrows what one packet per step sends.
+            let packets_per_sec = self.media_send_rate.as_f64() / 8.0 / packet_size as f64;
+            let step = Duration::from_secs_f64(0.5 / packets_per_sec.max(100.0));
+
             let mut did_progress = false;
 
             // Send packets while we have budget
@@ -316,12 +320,12 @@ impl BweTestContext {
                 self.byte_budget -= packet_size as f64;
 
                 // Must progress after each write_rtp to consume outputs
-                progress(l, r)?;
+                progress_for(l, r, step)?;
                 did_progress = true;
             }
 
             if !did_progress {
-                progress(l, r)?;
+                progress_for(l, r, step)?;
             }
         }
 

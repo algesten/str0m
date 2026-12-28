@@ -212,6 +212,11 @@ impl TestRtc {
 /// Pick the earliest, process it, then try to progress again for any
 /// more even that is within 5ms of the first time.
 pub fn progress(l: &mut TestRtc, r: &mut TestRtc) -> Result<(), RtcError> {
+    progress_for(l, r, Duration::from_millis(5))
+}
+
+/// Like [`progress`], advancing by `step` instead of 5 ms.
+pub fn progress_for(l: &mut TestRtc, r: &mut TestRtc, step: Duration) -> Result<(), RtcError> {
     let mut first_time = None;
 
     loop {
@@ -238,7 +243,7 @@ pub fn progress(l: &mut TestRtc, r: &mut TestRtc) -> Result<(), RtcError> {
             // The idea is that we try to advance all the components that might be
             // within some distance of each other.
             let elapsed = time.saturating_duration_since(first_time);
-            if elapsed >= Duration::from_millis(5) {
+            if elapsed >= step {
                 break;
             }
         } else {

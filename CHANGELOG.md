@@ -1,5 +1,7 @@
 # Unreleased
 
+  * Limit periodic ALR probes to 6× the bandwidth estimate #1268
+  * Let the bandwidth estimate rise above earlier ALR probe results #1268
   * Emit whole VP9 pictures without a marker when the next picture starts #1256
   * Keep `SenderInfo::rtp_time` in the same timestamp cycle as media time #1265
   * Keep late packets after a pause from moving media time ahead #1264
