@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use netem::{DataSize, NetemConfig};
-use str0m::RtcError;
-use str0m::bwe::Bitrate;
+use str0m::bwe::{Bitrate, BweKind};
+use str0m::{Event, RtcError};
 
 use crate::common::{BweTestContext, Step, connect_with_bwe, init_crypto_default, init_log};
 
@@ -126,6 +126,52 @@ pub fn bwe_periodic_allocation_probing_in_alr() -> Result<(), RtcError> {
     let (mut l, mut r) = connect_with_bwe(Bitrate::mbps(2), Bitrate::mbps(5));
     let mut ctx = BweTestContext::new(&mut l, &mut r);
     ctx.run_plan(&mut l, &mut r, &plan)?;
+
+    Ok(())
+}
+
+#[test]
+fn periodic_alr_probes_keep_estimate_above_delivered_media() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    // The link carries twice the media sent, and nothing about it changes.
+    let media = Bitrate::kbps(500);
+    let link = NetemConfig::new()
+        .latency(Duration::from_millis(20))
+        .link(Bitrate::mbps(1), DataSize::kbytes(50))
+        .seed(42);
+
+    let (mut l, mut r) = connect_with_bwe(Bitrate::kbps(300), Bitrate::mbps(10));
+    let mut ctx = BweTestContext::new(&mut l, &mut r);
+    l.set_netem(link);
+    r.set_netem(link);
+    ctx.set_media_send_rate(media);
+
+    // Initial probing finds the link.
+    ctx.run_for_duration(&mut l, &mut r, Duration::from_secs(4))?;
+    let settled = l.events.len();
+
+    // Several rounds of periodic ALR probing.
+    ctx.run_for_duration(&mut l, &mut r, Duration::from_secs(30))?;
+    let events = &l.events[settled..];
+
+    let is_alr_probe = |(_, e): &(_, Event)| matches!(e, Event::Probe(p) if p.is_alr_probe());
+    assert!(events.iter().any(is_alr_probe), "no periodic ALR probe");
+
+    let lowest = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => Some(*estimate),
+            _ => None,
+        })
+        .reduce(|a, b| a.min(b))
+        .expect("a BWE estimate");
+
+    assert!(
+        lowest >= media,
+        "estimate fell to {lowest} while the link delivers {media} of media"
+    );
 
     Ok(())
 }
