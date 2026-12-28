@@ -82,7 +82,8 @@ pub struct LossController {
     /// HOLD mechanism state - prevents immediate ramp-up after loss
     last_hold_info: HoldInfo,
 
-    in_alr: bool,
+    /// Previous ALR state to detect transitions
+    was_in_alr: bool,
 }
 
 /// State of the Loss Controller
@@ -137,7 +138,7 @@ impl LossController {
 
             last_hold_info: HoldInfo::default(),
 
-            in_alr: false,
+            was_in_alr: false,
 
             config,
         };
@@ -170,17 +171,23 @@ impl LossController {
         self.acknowledged_bitrate = acknowledged_bitrate;
     }
 
-    /// Set whether the ALR detector is in ALR.
-    pub fn set_in_alr(&mut self, in_alr: bool) {
-        if self.in_alr == in_alr {
-            return;
-        }
-        self.in_alr = in_alr;
+    /// Set ALR start time from the ALR detector.
+    pub fn set_alr_start_time(&mut self, alr_start: Option<Instant>) {
+        let was_in_alr = self.was_in_alr;
+        let is_in_alr = alr_start.is_some();
 
-        // Reset observations on ALR transition to avoid mixing
-        // ALR and non-ALR traffic in the same observation window
-        self.reset_observations();
-        trace!("LossController: in ALR: {in_alr}, observations reset");
+        // Detect ALR state transition
+        if was_in_alr != is_in_alr {
+            // Reset observations on ALR transition to avoid mixing
+            // ALR and non-ALR traffic in the same observation window
+            self.reset_observations();
+            trace!(
+                "LossController: ALR state changed (was: {}, now: {}), observations reset",
+                was_in_alr, is_in_alr
+            );
+        }
+
+        self.was_in_alr = is_in_alr;
     }
 
     /// Reset all observations.
@@ -1108,7 +1115,7 @@ mod test {
         let delay_based = Bitrate::kbps(6_500);
         let mut controller = LossController::new();
         controller.set_bandwidth_estimate(Bitrate::kbps(4_900));
-        controller.set_in_alr(true);
+        controller.set_alr_start_time(Some(start));
         controller.set_acknowledged_bitrate(Bitrate::kbps(4_000));
 
         // 30 s of lossless feedback at 4 Mbit/s.

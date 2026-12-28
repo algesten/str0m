@@ -262,11 +262,11 @@ impl SendSideBandwidthEstimator {
         let current_target = self.last_estimate();
         let _ = self.started_at.get_or_insert(now);
 
-        let latest_probe_result = self
-            .probe_estimator
-            .update(send_records.iter().copied())
-            .last()
-            .map(|(_, rate)| rate);
+        // Feed records to probe estimator for analysis and process any new probe results
+        let mut latest_probe_result = None;
+        for (_, bitrate) in self.probe_estimator.update(send_records.iter().copied()) {
+            latest_probe_result = Some(bitrate);
+        }
 
         let mut acked_packets = vec![];
 
@@ -371,15 +371,16 @@ impl SendSideBandwidthEstimator {
             self.alr_detector.handle_timeout(now);
         }
 
-        // Forward ALR state to the loss and probe controllers.
+        // Get ALR state and forward to both probe control and loss controller
         let alr_start_time = self.alr_detector.alr_start_time();
-        self.loss_controller.set_in_alr(alr_start_time.is_some());
         // ALR probing requires feedback for at least one sent packet.
         if let Some(t) = alr_start_time.filter(|_| self.started_at.is_some()) {
             self.probe_control.set_alr_start_time(t);
         } else {
             self.probe_control.set_alr_stop_time(now);
         }
+
+        self.loss_controller.set_alr_start_time(alr_start_time);
 
         // Clean up expired probe cluster state
         self.probe_estimator.handle_timeout(now);
