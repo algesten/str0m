@@ -1450,6 +1450,42 @@ mod tests {
         assert!(sctp.poll_timeout().unwrap() > deadline);
     }
 
+    #[test]
+    fn lost_init_is_retransmitted_after_500_ms() {
+        let now = Instant::now();
+        let mut sctp = new_sctp(DATAGRAM_MTU_TARGET, LOCAL_MAX_MESSAGE_SIZE);
+        sctp.init(true, now, None, None).unwrap();
+        while sctp.poll().is_some() {}
+
+        let deadline = sctp.poll_timeout().unwrap();
+        assert_eq!(deadline - now, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn lost_data_is_not_retransmitted_before_400_ms() {
+        let (mut client, mut server) = connect_client_server();
+        client.open_stream(0, ChannelConfig::default());
+        transfer_events(&mut client, &mut server);
+        transfer_events(&mut server, &mut client);
+
+        // A second packet makes the server SACK at once, for a measured RTT of zero.
+        while client.poll().is_some() {}
+        client.write(0, true, b"received").unwrap();
+        transfer_events(&mut client, &mut server);
+        transfer_events(&mut server, &mut client);
+
+        // Send the SACK the client was delaying, so no other timer is left.
+        let now = client.poll_timeout().unwrap();
+        client.handle_timeout(now, &mut Readiness::idle().wake());
+        while client.poll().is_some() {}
+        assert!(client.poll_timeout().is_none());
+
+        client.write(0, true, b"lost").unwrap();
+        while client.poll().is_some() {}
+        let deadline = client.poll_timeout().unwrap();
+        assert_eq!(deadline - now, Duration::from_millis(400));
+    }
+
     /// Insert an entry directly, keeping `entries` sorted by id.
     fn insert_entry(entries: &mut Vec<StreamEntry>, entry: StreamEntry) {
         let idx = entry_index(entries, entry.id).expect_err("entry should not already exist");
@@ -1566,6 +1602,17 @@ mod tests {
                 for packet in packets {
                     to.handle_input(to.last_now, &packet);
                 }
+            }
+        }
+    }
+
+    fn transfer_events(from: &mut RtcSctp, to: &mut RtcSctp) {
+        while let Some(event) = from.poll() {
+            let SctpEvent::Transmit { packets } = event else {
+                continue;
+            };
+            for packet in packets {
+                to.handle_input(to.last_now, &packet);
             }
         }
     }
