@@ -10,12 +10,6 @@ type TimeBitrate = (Instant, Bitrate);
 
 const TOLERANCE: f64 = 0.05;
 
-/// An estimate below this fraction of the mean is reported at once.
-///
-/// The delay controller's own backoff stays above it while the send rate follows the estimate.
-/// A deeper drop means lost capacity, or an estimate that had outgrown the send rate.
-const DROP_THRESHOLD: f64 = 0.7;
-
 /// Smooths BWE estimates by averaging over a time window.
 pub struct EstimateSmoother {
     estimates: VecDeque<TimeBitrate>,
@@ -38,10 +32,6 @@ impl EstimateSmoother {
         let do_update = self.estimates.back().map(|b| b.1) != Some(estimate);
 
         if do_update {
-            let floor = self.mean().map(|mean| mean * DROP_THRESHOLD);
-            if floor.is_some_and(|floor| estimate < floor) {
-                self.estimates.clear();
-            }
             self.maybe_emit = true;
             self.estimates.push_back((now, estimate));
         }
@@ -70,7 +60,12 @@ impl EstimateSmoother {
 
         let &(_, latest) = self.estimates.back()?;
 
-        let rate = if smoothing { self.mean()? } else { latest };
+        let rate: Bitrate = if smoothing {
+            let total: f64 = self.estimates.iter().map(|b| b.1.as_f64()).sum();
+            (total / self.estimates.len() as f64).into()
+        } else {
+            latest
+        };
 
         // This forces emitting if we have the first ever value, or a last
         // where the rest of the window is gone (estimates stop coming).
@@ -92,14 +87,6 @@ impl EstimateSmoother {
 
         self.emitted = Some(rate);
         Some(rate)
-    }
-
-    fn mean(&self) -> Option<Bitrate> {
-        if self.estimates.is_empty() {
-            return None;
-        }
-        let total: f64 = self.estimates.iter().map(|b| b.1.as_f64()).sum();
-        Some((total / self.estimates.len() as f64).into())
     }
 }
 
@@ -130,18 +117,6 @@ mod test {
         assert_eq!(
             emitted(true, &[(0, 500), (2000, 1700)]),
             [Some(Bitrate::kbps(500)), Some(Bitrate::kbps(1100))]
-        );
-    }
-
-    #[test]
-    fn smoothing_emits_a_large_drop_at_once() {
-        assert_eq!(
-            emitted(true, &[(0, 1000), (100, 800), (200, 500)]),
-            [
-                Some(Bitrate::kbps(1000)),
-                Some(Bitrate::kbps(900)),
-                Some(Bitrate::kbps(500))
-            ]
         );
     }
 
