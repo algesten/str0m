@@ -555,7 +555,8 @@ impl RtcConfig {
 
     /// Sets whether the estimate in
     /// [`Event::EgressBitrateEstimate`][crate::Event::EgressBitrateEstimate] is the mean of the
-    /// estimates in the last 3 seconds.
+    /// estimates in the last 3 seconds. An estimate more than 30 % below that mean is reported at
+    /// once, and the mean starts over from it.
     ///
     /// Turned off, it is the latest estimate, reported once it moves more than 5 % from the one
     /// reported before, or once it has held for 3 seconds. That suits an application with its
