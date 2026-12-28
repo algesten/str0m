@@ -483,10 +483,10 @@ impl Depacketizer for Av1Depacketizer {
     // The AV1 payload can't tell whether a layer is whole. Y=0 in the aggregation header only
     // says that the last OBU element is, and more OBUs of the same layer can follow.
     // The Dependency Descriptor has the answer, in its end_of_frame bit. To use it,
-    // `can_end_frame` must also get the RTP header extensions, and the application must have
+    // `is_layer_end` must also get the RTP header extensions, and the application must have
     // enabled the extension:
     //
-    // fn can_end_frame(&self, _packet: &[u8], ext: &ExtensionValues) -> bool {
+    // fn is_layer_end(&self, _packet: &[u8], ext: &ExtensionValues) -> bool {
     //     ext.user_values
     //         .get::<DependencyDescriptor>()
     //         .is_some_and(|descriptor| descriptor.is_last_packet())

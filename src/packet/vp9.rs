@@ -555,7 +555,7 @@ impl Depacketizer for Vp9Depacketizer {
     ///
     /// The commit that added it:
     /// <https://webrtc.googlesource.com/src/+/d44415f8900d26718f208c16deecef7771b21ae4>
-    fn can_end_frame(&self, payload: &[u8]) -> bool {
+    fn is_layer_end(&self, payload: &[u8]) -> bool {
         // E: "End of Frame" (RFC 9628 section 4.2). Each spatial layer is its own frame.
         payload.first().is_some_and(|b| b & 0x04 != 0)
     }

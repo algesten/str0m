@@ -200,14 +200,14 @@ pub trait Depacketizer: fmt::Debug {
     /// Returns false if the result could not be determined.
     fn is_partition_tail(&self, marker: bool, packet: &[u8]) -> bool;
 
-    /// Checks if a frame can end with this packet when the next one starts a new frame.
+    /// Checks if the packet is the last one of a spatial layer.
     ///
-    /// This finds the end of a frame without a marker. Only return true if the packet itself
-    /// shows that nothing is cut off. Knowing that a fragment, NAL unit or OBU is whole is not
-    /// enough, since more of them can follow in the same frame.
+    /// This finds the end of a frame without a marker, once the next frame has started.
+    /// Knowing that a fragment, NAL unit or OBU is whole is not enough, since more of them
+    /// can follow in the same layer.
     ///
     /// Returns false if the result could not be determined, which is the case for most codecs.
-    fn can_end_frame(&self, _packet: &[u8]) -> bool {
+    fn is_layer_end(&self, _packet: &[u8]) -> bool {
         false
     }
 }
@@ -609,22 +609,22 @@ impl Depacketizer for CodecDepacketizer {
         }
     }
 
-    fn can_end_frame(&self, packet: &[u8]) -> bool {
+    fn is_layer_end(&self, packet: &[u8]) -> bool {
         use CodecDepacketizer::*;
         match self {
-            H264(v) => v.can_end_frame(packet),
-            H265(v) => v.can_end_frame(packet),
-            H266(v) => v.can_end_frame(packet),
-            Opus(v) => v.can_end_frame(packet),
-            ComfortNoise(v) => v.can_end_frame(packet),
-            Tele(v) => v.can_end_frame(packet),
-            G711(v) => v.can_end_frame(packet),
-            Vp8(v) => v.can_end_frame(packet),
-            Vp9(v) => v.can_end_frame(packet),
-            Av1(v) => v.can_end_frame(packet),
-            AmrWb(v) => v.can_end_frame(packet),
-            Null(v) => v.can_end_frame(packet),
-            Boxed(v) => v.can_end_frame(packet),
+            H264(v) => v.is_layer_end(packet),
+            H265(v) => v.is_layer_end(packet),
+            H266(v) => v.is_layer_end(packet),
+            Opus(v) => v.is_layer_end(packet),
+            ComfortNoise(v) => v.is_layer_end(packet),
+            Tele(v) => v.is_layer_end(packet),
+            G711(v) => v.is_layer_end(packet),
+            Vp8(v) => v.is_layer_end(packet),
+            Vp9(v) => v.is_layer_end(packet),
+            Av1(v) => v.is_layer_end(packet),
+            AmrWb(v) => v.is_layer_end(packet),
+            Null(v) => v.is_layer_end(packet),
+            Boxed(v) => v.is_layer_end(packet),
         }
     }
 }

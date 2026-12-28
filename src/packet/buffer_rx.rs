@@ -762,7 +762,7 @@ impl DepacketizingBuffer {
         for &(_, stop, _) in &self.segments {
             let last = &mut self.queue[stop];
             if !last.tail {
-                last.tail = self.depack.can_end_frame(&last.data);
+                last.tail = self.depack.is_layer_end(&last.data);
             }
         }
     }
