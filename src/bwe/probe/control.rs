@@ -249,7 +249,7 @@ impl ProbeControl {
             || self.maybe_exponential(now, desired, estimate)
             || self.maybe_allocation(now, desired, prev_desired, estimate)
             || self.maybe_large_drop(now, desired, estimate)
-            || self.maybe_periodic_alr(now, desired)
+            || self.maybe_periodic_alr(now, desired, estimate)
             || self.maybe_stagnant(now, desired, estimate);
 
         self.update_estimate_change(now, estimate);
@@ -379,7 +379,7 @@ impl ProbeControl {
         true
     }
 
-    fn maybe_periodic_alr(&mut self, now: Instant, desired: Bitrate) -> bool {
+    fn maybe_periodic_alr(&mut self, now: Instant, desired: Bitrate, estimate: Bitrate) -> bool {
         // Don't interfere with initial probing phase.
         if self.is_during_initial(now) {
             return false;
@@ -399,6 +399,9 @@ impl ProbeControl {
         // Using desired rather than estimate allows discovering higher capacity when
         // the app wants more bandwidth than currently estimated.
         let target = desired * self.config.further_exponential_probe_scale;
+        // No more than the largest step of initial probing. A probe many times what a slow
+        // link carries delays the media queued behind it.
+        let target = target.min(estimate * self.config.second_exponential_probe_scale);
         self.queue_probe(target, ProbeKind::PeriodicAlr, desired, now);
         true
     }
@@ -1086,7 +1089,10 @@ mod test {
             probe.is_some(),
             "Should trigger periodic ALR probe after 5 seconds in ALR"
         );
-        assert!(probe.unwrap().is_alr_probe());
+        let probe = probe.unwrap();
+        assert!(probe.is_alr_probe());
+        // 2× desired is 10 Mbit/s. The estimate limits it to 6 Mbit/s.
+        assert_eq!(probe.target_bitrate(), Bitrate::mbps(6));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Limit periodic ALR probes to 6× the bandwidth estimate #1268
   * Report a bandwidth estimate drop of more than 30 % without smoothing #1268
   * Let the bandwidth estimate rise above earlier ALR probe results #1268
   * Emit whole VP9 pictures without a marker when the next picture starts #1256

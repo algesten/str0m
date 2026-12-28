@@ -358,8 +358,9 @@ concepts are unified into this single value.
    rate exceeds the first probe's rate.
 
    Periodic ALR probing is a separate trigger: after receiving nonempty
-   transport feedback, it probes while in ALR at 2× desired bitrate with a
-   minimum interval of 5 seconds. Empty feedback does not enable ALR probing.
+   transport feedback, it probes while in ALR at 2× desired bitrate, at most
+   6× the current estimate, with a minimum interval of 5 seconds. Empty
+   feedback does not enable ALR probing.
    Initial capacity discovery does not require feedback first. Entering ALR
    alone does not trigger an allocation probe, and periodic ALR probing
    continues even when the estimate has reached the desired bitrate.
@@ -758,8 +759,8 @@ transmission smoothing and padding generation respectively.
 5. **Periodic ALR Probing:**
    - **WebRTC**: Optional periodic ALR probes at 2× current estimate
    - **str0m**: Periodic ALR probes are enabled with BWE and target 2× desired
-     bitrate after transport feedback arrives, with a minimum interval of
-     5 seconds
+     bitrate, at most 6× the current estimate, after transport feedback
+     arrives, with a minimum interval of 5 seconds
    - **Reason**: Rediscover capacity while application demand remains constant
    - **Impact**: Capacity discovery during ALR does not depend on an allocation
      increase. Allocation probes themselves are triggered by increases in
@@ -808,7 +809,8 @@ strings; its periodic ALR behavior is described below.
   2.0`
 - **Status**: Optional feature, must be explicitly enabled by application
 - **str0m behavior**: Enabled when BWE can probe and transport feedback
-  has arrived. The periodic probe target is 2× desired bitrate.
+  has arrived. The periodic probe target is 2× desired bitrate, at most 6×
+  the current estimate.
 
 ### Repeated Initial Probing
 - **API**: `StreamsConfig.enable_repeated_initial_probing = true`
