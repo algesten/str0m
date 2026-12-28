@@ -757,8 +757,8 @@ impl DepacketizingBuffer {
             }
         }
 
-        // A segment without a tail ends where the next frame follows without a gap,
-        // so it is complete unless its last packet shows that more should follow.
+        // A segment without a tail ends where the next frame follows without a gap.
+        // It is complete if the codec can tell so from its last packet.
         for &(_, stop, _) in &self.segments {
             let last = &mut self.queue[stop];
             if !last.tail {
@@ -1783,16 +1783,9 @@ mod test {
         }
     }
 
-    /// Without a marker, only the payload can tell a whole frame from a truncated one.
+    /// Without a marker, only VP9 can tell a whole frame from a truncated one.
     #[test]
-    fn frame_without_marker_is_emitted_only_if_whole() {
-        let h264 = || CodecDepacketizer::H264(Default::default());
-        let h265 = || CodecDepacketizer::H265(Default::default());
-        let h266 = || CodecDepacketizer::H266(Default::default());
-        let av1 = || CodecDepacketizer::Av1(Default::default());
-        let vp9 = || CodecDepacketizer::Vp9(Default::default());
-        let vp8 = || CodecDepacketizer::Vp8(Default::default());
-
+    fn frame_without_marker_is_emitted_only_if_known_whole() {
         // Whether a two-packet frame is emitted once the next frame follows without a gap.
         let emits_without_marker = |depack: CodecDepacketizer, first: &[u8], last: &[u8]| {
             let now = Instant::now();
@@ -1808,37 +1801,40 @@ mod test {
             true
         };
 
-        // The first and last packet of a frame.
-        type Frame<'a> = (CodecDepacketizer, &'a [u8], &'a [u8]);
+        let vp9 = || CodecDepacketizer::Vp9(Default::default());
+        assert!(emits_without_marker(vp9(), &[0x08, 1], &[0x04, 1]));
+        assert!(!emits_without_marker(vp9(), &[0x08, 1], &[0x00, 1]));
 
-        let whole: [Frame; 8] = [
-            // Single NAL units.
-            (h264(), &[0x61, 1], &[0x61, 1]),
-            (h265(), &[0x02, 1, 1], &[0x02, 1, 1]),
-            (h266(), &[0, 0x01, 1], &[0, 0x01, 1]),
-            // Fragments, the last one with an end bit.
-            (h264(), &[0x7c, 0x81, 1], &[0x7c, 0x41, 1]),
-            (h265(), &[0x62, 1, 0x81, 1], &[0x62, 1, 0x41, 1]),
-            (h266(), &[0, 0xe9, 0x80, 1], &[0, 0xe9, 0x40, 1]),
-            (av1(), &[0x50, 0x30, 1], &[0x90, 1]),
-            (vp9(), &[0x08, 1], &[0x04, 1]),
+        // Nothing shows that the frame is cut off, but more of it could be missing.
+        let unknown: [(CodecDepacketizer, &[u8], &[u8]); 5] = [
+            (
+                CodecDepacketizer::H264(Default::default()),
+                &[0x61, 1],
+                &[0x61, 1],
+            ),
+            (
+                CodecDepacketizer::H265(Default::default()),
+                &[0x02, 1, 1],
+                &[0x02, 1, 1],
+            ),
+            (
+                CodecDepacketizer::H266(Default::default()),
+                &[0, 0x01, 1],
+                &[0, 0x01, 1],
+            ),
+            (
+                CodecDepacketizer::Av1(Default::default()),
+                &[0x50, 0x30, 1],
+                &[0x90, 1],
+            ),
+            (
+                CodecDepacketizer::Vp8(Default::default()),
+                &[0x10, 1],
+                &[0x00, 1],
+            ),
         ];
-        for (depack, first, last) in whole {
-            let name = format!("{depack:?} ending in {last:02x?}");
-            assert!(emits_without_marker(depack, first, last), "{name}");
-        }
-
-        let truncated: [Frame; 6] = [
-            (h264(), &[0x7c, 0x81, 1], &[0x7c, 0x01, 1]),
-            (h265(), &[0x62, 1, 0x81, 1], &[0x62, 1, 0x01, 1]),
-            (h266(), &[0, 0xe9, 0x80, 1], &[0, 0xe9, 0x00, 1]),
-            (av1(), &[0x50, 0x30, 1], &[0xd0, 1]),
-            (vp9(), &[0x08, 1], &[0x00, 1]),
-            // VP8 has no end bit, so this frame could also be whole.
-            (vp8(), &[0x10, 1], &[0x00, 1]),
-        ];
-        for (depack, first, last) in truncated {
-            let name = format!("{depack:?} ending in {last:02x?}");
+        for (depack, first, last) in unknown {
+            let name = format!("{depack:?}");
             assert!(!emits_without_marker(depack, first, last), "{name}");
         }
     }

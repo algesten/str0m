@@ -202,10 +202,11 @@ pub trait Depacketizer: fmt::Debug {
 
     /// Checks if a frame can end with this packet when the next one starts a new frame.
     ///
-    /// This finds the end of a frame without a marker. True only means that the packet
-    /// doesn't end in the middle of a fragment. Other parts of the frame can be missing.
+    /// This finds the end of a frame without a marker. Only return true if the packet itself
+    /// shows that nothing is cut off. Knowing that a fragment, NAL unit or OBU is whole is not
+    /// enough, since more of them can follow in the same frame.
     ///
-    /// Returns false if the result could not be determined.
+    /// Returns false if the result could not be determined, which is the case for most codecs.
     fn can_end_frame(&self, _packet: &[u8]) -> bool {
         false
     }

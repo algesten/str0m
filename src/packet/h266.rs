@@ -746,11 +746,6 @@ impl Depacketizer for H266Depacketizer {
         }
         marker
     }
-
-    fn can_end_frame(&self, payload: &[u8]) -> bool {
-        // With a marker, every packet is a tail except an unfinished fragment.
-        self.is_partition_tail(true, payload)
-    }
 }
 
 #[cfg(test)]

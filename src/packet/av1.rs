@@ -480,10 +480,20 @@ impl Depacketizer for Av1Depacketizer {
         marker
     }
 
-    fn can_end_frame(&self, payload: &[u8]) -> bool {
-        // Y=0: the last OBU element does not continue in the next packet.
-        payload.first().is_some_and(|b| b & (1 << 6) == 0)
-    }
+    // The AV1 payload can't tell whether a layer is whole. Y=0 in the aggregation header only
+    // says that the last OBU element is, and more OBUs of the same layer can follow.
+    // The Dependency Descriptor has the answer, in its end_of_frame bit. To use it,
+    // `can_end_frame` must also get the RTP header extensions, and the application must have
+    // enabled the extension:
+    //
+    // fn can_end_frame(&self, _packet: &[u8], ext: &ExtensionValues) -> bool {
+    //     ext.user_values
+    //         .get::<DependencyDescriptor>()
+    //         .is_some_and(|descriptor| descriptor.is_last_packet())
+    // }
+    //
+    // This is not a priority as long as libwebrtc sets the marker on the last layer it encoded:
+    // https://webrtc.googlesource.com/src/+/d44415f8900d26718f208c16deecef7771b21ae4/modules/video_coding/codecs/av1/libaom_av1_encoder.cc#1072
 }
 
 #[repr(u8)]
