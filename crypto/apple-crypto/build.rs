@@ -31,7 +31,7 @@ fn deployment_target(variable: &str, minimum: &str) -> String {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=swift");
-    println!("cargo:rerun-if-changed=src/cryptokit.rs");
+    println!("cargo:rerun-if-changed=src/platform_crypto.rs");
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     println!("cargo:rerun-if-env-changed=IPHONEOS_DEPLOYMENT_TARGET");
@@ -104,7 +104,8 @@ fn main() {
     }
     let build_script = fs::read("build.rs").expect("failed to read build script");
     hash_part(&mut digest, &build_script);
-    let rust_bridge = fs::read("src/cryptokit.rs").expect("failed to read Rust bridge source");
+    let rust_bridge =
+        fs::read("src/platform_crypto.rs").expect("failed to read Rust bridge source");
     hash_part(&mut digest, &rust_bridge);
     let swift_sources: Vec<_> = sources
         .iter()
@@ -153,7 +154,7 @@ fn main() {
     }
     assert!(
         swiftc.status().expect("failed to run swiftc").success(),
-        "failed to compile the Swift CryptoKit bridge"
+        "failed to compile the Swift platform crypto bridge"
     );
 
     swift_rs::SwiftLinker::new("10.15").with_ios("13.0").link();

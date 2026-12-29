@@ -332,7 +332,7 @@ static TLS13_AES_256_GCM_SHA384: Tls13Aes256GcmSha384 = Tls13Aes256GcmSha384;
 pub(super) static ALL_DTLS13_CIPHER_SUITES: &[&dyn SupportedDtls13CipherSuite] = &[
     &TLS13_AES_128_GCM_SHA256,
     &TLS13_AES_256_GCM_SHA384,
-    #[cfg(not(feature = "fips140"))]
+    #[cfg(not(any(feature = "fips140", osslconf = "OPENSSL_NO_CHACHA")))]
     &super::chacha20::TLS13_CHACHA20_POLY1305_SHA256,
 ];
 

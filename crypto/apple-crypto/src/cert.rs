@@ -2,20 +2,22 @@
 //!
 
 use str0m_proto::crypto::CryptoError;
+use zeroize::Zeroizing;
 
 // ---------------------------------------------------------------------------
 // X.509 / PKCS#8 certificate helpers
 // ---------------------------------------------------------------------------
 
 /// Build a self-signed X.509 v3 certificate.
-pub fn build_self_signed_certificate<SignFn>(
+pub fn build_self_signed_certificate<SignFn, Signature>(
     common_name: &str,
     serial_number: [u8; 16],
     public_key_bytes: &[u8],
     sign_with_ecdsa_sha256: SignFn,
 ) -> Result<Vec<u8>, CryptoError>
 where
-    SignFn: FnOnce(&[u8]) -> Result<Vec<u8>, CryptoError>,
+    SignFn: FnOnce(&[u8]) -> Result<Signature, CryptoError>,
+    Signature: AsRef<[u8]>,
 {
     let mut tbs_certificate = Vec::new();
 
@@ -55,7 +57,7 @@ where
     let sig_algorithm = encode_algorithm_identifier(ecdsa_with_sha256_oid);
 
     // Signature as BIT STRING (prepend 0x00 for no unused bits)
-    let signature_bits = encode_bit_string(&signature);
+    let signature_bits = encode_bit_string(signature.as_ref());
 
     // Full certificate SEQUENCE
     let mut signed_certificate = Vec::new();
@@ -81,10 +83,16 @@ pub fn build_pkcs8(
         encode_sequence(&[encode_oid(ec_public_key_oid), encode_oid(prime256v1_oid)].concat());
 
     // PrivateKey: SEC1 ECPrivateKey wrapped in OCTET STRING
-    let ec_private_key = encode_ec_private_key(private_scalar, public_key_bytes)?;
-    let private_key = encode_tag(0x04, &ec_private_key); // OCTET STRING
+    let ec_private_key = Zeroizing::new(encode_ec_private_key(private_scalar, public_key_bytes)?);
+    let private_key = Zeroizing::new(encode_tag(0x04, &ec_private_key)); // OCTET STRING
 
-    Ok(encode_sequence(&[version, algorithm, private_key].concat()))
+    let mut content = Zeroizing::new(Vec::with_capacity(
+        version.len() + algorithm.len() + private_key.len(),
+    ));
+    content.extend_from_slice(&version);
+    content.extend_from_slice(&algorithm);
+    content.extend_from_slice(&private_key);
+    Ok(encode_sequence(&content))
 }
 
 // --- ASN.1 DER encoding helpers (private) ---
@@ -191,7 +199,7 @@ fn encode_ec_private_key(
     public_key_bytes: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
     let version = encode_integer(&[1]);
-    let private_key = encode_tag(0x04, private_scalar); // OCTET STRING
+    let private_key = Zeroizing::new(encode_tag(0x04, private_scalar)); // OCTET STRING
 
     // Parameters: prime256v1 OID
     let prime256v1_oid = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
@@ -201,7 +209,12 @@ fn encode_ec_private_key(
     let public_key_bits = encode_bit_string(public_key_bytes);
     let public_key = encode_explicit_tag(1, &public_key_bits);
 
-    Ok(encode_sequence(
-        &[version, private_key, params, public_key].concat(),
-    ))
+    let mut content = Zeroizing::new(Vec::with_capacity(
+        version.len() + private_key.len() + params.len() + public_key.len(),
+    ));
+    content.extend_from_slice(&version);
+    content.extend_from_slice(&private_key);
+    content.extend_from_slice(&params);
+    content.extend_from_slice(&public_key);
+    Ok(encode_sequence(&content))
 }

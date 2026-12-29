@@ -8,10 +8,9 @@
 #![cfg(target_vendor = "apple")]
 
 mod cert;
-mod common_crypto;
-mod cryptokit;
 mod dimpl_provider;
 mod dtls;
+mod platform_crypto;
 mod sha1;
 mod sha256;
 mod srtp;

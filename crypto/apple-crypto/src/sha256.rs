@@ -2,13 +2,15 @@
 
 use str0m_proto::crypto::Sha256Provider;
 
+use crate::platform_crypto;
+
 /// Apple CryptoKit-based SHA-256 provider.
 #[derive(Debug)]
 pub(crate) struct AppleCryptoSha256Provider;
 
 impl Sha256Provider for AppleCryptoSha256Provider {
     fn sha256(&self, data: &[u8]) -> [u8; 32] {
-        crate::cryptokit::sha256(data)
+        platform_crypto::sha256(data)
     }
 }
 

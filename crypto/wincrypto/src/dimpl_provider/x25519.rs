@@ -1,7 +1,7 @@
 //! X25519 key exchange using Windows CNG (requires Windows 10 1607+).
 //!
-//! This module is compiled out when the `fips140` feature is enabled,
-//! since X25519 is not NIST approved (SP 800-56A).
+//! Standalone X25519 is excluded by `fips140`, since it is not NIST approved
+//! (SP 800-56A). It is still used by X25519MLKEM768 when CNG supports ML-KEM.
 
 use std::sync::LazyLock;
 
@@ -33,26 +33,25 @@ use super::kx_group::derive_raw_secret;
 /// documented by Microsoft Learn for the BCrypt APIs; this wrapper never
 /// dereferences it directly and only passes it back to those APIs.
 /// Docs: https://learn.microsoft.com/windows/win32/api/bcrypt/
-struct X25519Alg(BCRYPT_ALG_HANDLE);
+struct X25519Alg(Owned<BCRYPT_ALG_HANDLE>);
 unsafe impl Send for X25519Alg {}
 unsafe impl Sync for X25519Alg {}
 
 /// Cached algorithm provider for X25519 ECDH.
-static X25519_PROVIDER: LazyLock<X25519Alg> = LazyLock::new(|| {
+static X25519_PROVIDER: LazyLock<Result<X25519Alg, WinCryptoError>> = LazyLock::new(|| {
     // SAFETY: Microsoft Learn documents `BCryptOpenAlgorithmProvider` and
     // `BCryptSetProperty` as borrowing the output handle and property buffer
     // for the duration of each call; both outlive this initialization block.
     // Docs: https://learn.microsoft.com/windows/win32/api/bcrypt/nf-bcrypt-bcryptopenalgorithmprovider
     // Docs: https://learn.microsoft.com/windows/win32/api/bcrypt/nf-bcrypt-bcryptsetproperty
     unsafe {
-        let mut handle = BCRYPT_ALG_HANDLE::default();
+        let mut handle = Owned::new(BCRYPT_ALG_HANDLE::default());
         WinCryptoError::from_ntstatus(BCryptOpenAlgorithmProvider(
-            &mut handle,
+            &mut *handle,
             BCRYPT_ECDH_ALGORITHM,
             None,
             BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
-        ))
-        .expect("BCryptOpenAlgorithmProvider ECDH for X25519");
+        ))?;
 
         // Set the curve to Curve25519
         let curve_name: Vec<u16> = "curve25519\0".encode_utf16().collect();
@@ -63,10 +62,9 @@ static X25519_PROVIDER: LazyLock<X25519Alg> = LazyLock::new(|| {
             windows::core::w!("ECCCurveName"),
             curve_bytes,
             0,
-        ))
-        .expect("BCryptSetProperty curve25519");
+        ))?;
 
-        X25519Alg(handle)
+        Ok(X25519Alg(handle))
     }
 });
 
@@ -91,7 +89,10 @@ impl std::fmt::Debug for X25519KeyExchange {
 
 impl X25519KeyExchange {
     fn new(mut buf: Buf) -> Result<Self, CryptoError> {
-        let alg_handle = X25519_PROVIDER.0;
+        let alg_handle = *X25519_PROVIDER
+            .as_ref()
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::GenerateEphemeralKey))?
+            .0;
 
         // SAFETY: Microsoft Learn documents `BCryptGenerateKeyPair` and
         // `BCryptFinalizeKeyPair` as initializing the caller-provided handle
@@ -138,7 +139,10 @@ impl ActiveKeyExchange for X25519KeyExchange {
             return Err(CryptoError::InvalidPublicKey(NamedGroup::X25519));
         }
 
-        let alg_handle = X25519_PROVIDER.0;
+        let alg_handle = *X25519_PROVIDER
+            .as_ref()
+            .map_err(|_| CryptoError::OperationFailed(CryptoOperation::CompleteKeyExchange))?
+            .0;
         let peer_key_handle = import_x25519_public_key(alg_handle, peer_pub)
             .map_err(|_| CryptoError::InvalidPublicKey(NamedGroup::X25519))?;
 
