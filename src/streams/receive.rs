@@ -369,6 +369,33 @@ impl StreamRx {
         self.need_paused_event = true;
     }
 
+    /// Compute the extended sequence number without seeding registers or consuming `reset_roc`.
+    pub(crate) fn peek_seq_no(
+        &self,
+        header: &RtpHeader,
+        is_repair: bool,
+        max_seq_lookup: impl Fn(Ssrc) -> Option<SeqNo>,
+    ) -> SeqNo {
+        if is_repair {
+            let max_seq = self
+                .register_rtx
+                .as_ref()
+                .map(SeqNoWindow::max_seq)
+                .or_else(|| max_seq_lookup(header.ssrc));
+            return header.sequence_number(max_seq);
+        }
+
+        if let Some(reset_roc) = self.reset_roc {
+            return (reset_roc << 16 | header.sequence_number as u64).into();
+        }
+
+        let max_seq = self
+            .register
+            .max_seq()
+            .or_else(|| max_seq_lookup(header.ssrc));
+        header.sequence_number(max_seq)
+    }
+
     pub(crate) fn extend_seq(
         &mut self,
         header: &RtpHeader,

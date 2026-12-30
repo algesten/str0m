@@ -752,10 +752,17 @@ impl Streams {
         to_change.maybe_reset_rtx(rtx_to);
     }
 
-    fn stream_rx_by_ssrc_or_rtx(&self, ssrc: Ssrc) -> Option<&StreamRx> {
-        self.streams_rx
-            .values()
-            .find(|s| s.ssrc() == ssrc || s.rtx() == Some(ssrc))
+    pub(crate) fn stream_rx_by_ssrc_or_rtx(&self, ssrc: Ssrc) -> Option<&StreamRx> {
+        if let Some(stream) = self.streams_rx.get(&ssrc) {
+            return Some(stream);
+        }
+        if let Some(r) = self.rx_lookup.get(&ssrc)
+            && let Some(stream) = self.streams_rx.get(&r.main)
+            && stream.rtx() == Some(ssrc)
+        {
+            return Some(stream);
+        }
+        self.streams_rx.values().find(|s| s.rtx() == Some(ssrc))
     }
 
     /// Whether any receive stream currently needs NACK reports (see [`StreamRx::nack_enabled`]).
