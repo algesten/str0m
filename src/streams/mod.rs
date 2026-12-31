@@ -342,6 +342,56 @@ impl Streams {
         self.streams_tx.remove(&ssrc).is_some()
     }
 
+    pub fn reset_stream_tx(
+        &mut self,
+        midrid: MidRid,
+        new_ssrc: Ssrc,
+        new_rtx: Option<Ssrc>,
+    ) -> Option<&mut StreamTx> {
+        let old_ssrc = self
+            .streams_tx
+            .values()
+            .find(|s| s.is_midrid(midrid))
+            .map(|s| s.ssrc())?;
+
+        let stream = self.streams_tx.get(&old_ssrc)?;
+
+        // Don't change to the same SSRC.
+        if stream.ssrc() == new_ssrc {
+            return None;
+        }
+
+        // If the stream has an RTX SSRC, new RTX must be provided and differ.
+        // But it is allowed to start or turn off RTX.
+        if stream.rtx().is_some() && stream.rtx() == new_rtx {
+            return None;
+        }
+
+        if new_rtx == Some(new_ssrc) {
+            return None;
+        }
+
+        // The new SSRCs must not belong to another transmit stream, or
+        // rekeying would replace that stream and misroute its feedback.
+        let collides = self
+            .streams_tx
+            .values()
+            .filter(|s| s.ssrc() != old_ssrc)
+            .any(|s| {
+                s.ssrc() == new_ssrc
+                    || s.rtx() == Some(new_ssrc)
+                    || new_rtx.is_some_and(|rtx| s.ssrc() == rtx || s.rtx() == Some(rtx))
+            });
+        if collides {
+            return None;
+        }
+
+        let mut stream = self.streams_tx.remove(&old_ssrc)?;
+        stream.reset_ssrc(new_ssrc, new_rtx);
+        self.streams_tx.insert(new_ssrc, stream);
+        self.streams_tx.get_mut(&new_ssrc)
+    }
+
     pub(crate) fn local_sender_ssrcs(&self) -> Vec<Ssrc> {
         self.streams_tx
             .values()

@@ -376,6 +376,7 @@ impl<'a> DirectApi<'a> {
     /// - No stream was found for the given mid/rid
     /// - The new SSRC is the same as the current one (no change needed)
     /// - The new RTX SSRC is the same as the current one (no change needed)
+    /// - The new SSRC or RTX SSRC belongs to another transmit stream
     pub fn reset_stream_tx(
         &mut self,
         mid: Mid,
@@ -384,26 +385,10 @@ impl<'a> DirectApi<'a> {
         new_rtx: Option<Ssrc>,
     ) -> Option<&mut StreamTx> {
         let midrid = MidRid(mid, rid);
-
-        // Find the stream by mid/rid
-        let stream = self.rtc.session.streams.stream_tx_by_midrid(midrid)?;
-
-        // Don't change to the same SSRC
-        if stream.ssrc() == new_ssrc {
-            return None;
-        }
-
-        // If the stream has an RTX SSRC, New RTX must be provided and differ.
-        // But it is allowed to start or turn off RTX.
-        if stream.rtx().is_some() && stream.rtx() == new_rtx {
-            return None;
-        }
-
-        // Reset the stream with the new SSRC and RTX
-        stream.reset_ssrc(new_ssrc, new_rtx);
-
-        // Return a reference to the updated stream
-        Some(stream)
+        self.rtc
+            .session
+            .streams
+            .reset_stream_tx(midrid, new_ssrc, new_rtx)
     }
 
     /// Send a Picture Loss Indication (PLI, PT=206 FMT=1) for a media stream,
