@@ -80,7 +80,8 @@ fn estimate_recovers_after_capacity_restoration() -> Result<(), RtcError> {
         },
         Step::Run {
             description: "Estimate drops to lower capacity",
-            duration: Duration::from_secs(2),
+            // With 2 seconds, a large-drop probe can land just after the restoration.
+            duration: Duration::from_secs(3),
         },
         Step::Check {
             description: "Estimate reduced to ~1 Mbps",

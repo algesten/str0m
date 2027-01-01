@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use netem::{Input as NetemInput, NetemConfig, Output as NetemOutput, Probability, RandomLoss};
+use str0m::bwe::Bitrate;
 use str0m::format::Codec;
 use str0m::media::MediaKind;
 use str0m::net::Receive;
@@ -10,7 +11,7 @@ use str0m::rtp::{ExtensionValues, RawPacket, RtpWrite, SeqNo, Ssrc};
 use str0m::{Event, Input, Output, Reason, Rtc, RtcError};
 
 mod common;
-use common::{connect_l_r, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
+use common::{TestRtc, connect_l_r, connect_l_r_with_rtc, init_crypto_default, init_log, progress};
 
 #[test]
 fn nack_receive_retransmits_without_another_timeout() -> Result<(), RtcError> {
@@ -101,6 +102,82 @@ fn nack_receive_retransmits_without_another_timeout() -> Result<(), RtcError> {
         }
     }
     panic!("queued NACK was not received");
+}
+
+/// A burst of media fills the pacer, and its first packet is lost. The resend must not wait for
+/// the pacer to work off the packets that left before it.
+#[test]
+fn a_resend_does_not_wait_behind_paced_media() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    let now = Instant::now();
+    let builder = || Rtc::builder().set_rtp_mode(true).enable_raw_packets(true);
+    let sender = builder().enable_bwe(Some(Bitrate::kbps(100))).build(now);
+    let (mut l, mut r) = connect_l_r_with_rtc(sender, builder().build(now));
+
+    let mid = "vid".into();
+    let ssrc = 42.into();
+    let rtx = 44.into();
+    l.direct_api().declare_media(mid, MediaKind::Video);
+    l.direct_api().declare_stream_tx(ssrc, Some(rtx), mid, None);
+    r.direct_api().declare_media(mid, MediaKind::Video);
+    r.direct_api().expect_stream_rx(ssrc, Some(rtx), mid, None);
+    let pt = l.params_vp8().pt();
+    let start = l.last.max(r.last);
+    l.last = start;
+    r.last = start;
+
+    // Small packets first: the receiver knows the stream, and probing at the start is over.
+    let write = |l: &mut TestRtc, seq: u16, len: usize| {
+        let now = l.last;
+        l.direct_api().stream_tx(&ssrc).unwrap().write_rtp(
+            RtpWrite::new(pt, u64::from(seq).into(), 0, now, vec![0x10; len]).nackable(true),
+        );
+    };
+    let missing = 1100;
+    for seq in 1000..missing {
+        write(&mut l, seq, 100);
+        let next = l.last + Duration::from_millis(50);
+        while l.last < next {
+            progress(&mut l, &mut r)?;
+        }
+    }
+
+    r.set_netem(NetemConfig::new().loss(RandomLoss::new(Probability::new(1.0))));
+    write(&mut l, missing, 100);
+    let now = l.last;
+    common::rtc_timeout(&mut l, now, &mut r.pending)?;
+    r.set_netem(NetemConfig::new());
+    for seq in missing + 1..missing + 21 {
+        write(&mut l, seq, 1000);
+    }
+    let end = l.last + Duration::from_secs(5);
+    while l.last < end {
+        progress(&mut l, &mut r)?;
+    }
+
+    let times = |wanted: &dyn Fn(&RawPacket) -> bool| -> Vec<Instant> {
+        l.events
+            .iter()
+            .filter(|(_, event)| event.as_raw_packet().is_some_and(wanted))
+            .map(|(at, _)| *at)
+            .collect()
+    };
+    let requested = times(&|packet| {
+        matches!(packet, RawPacket::RtcpRx(Rtcp::Nack(nack))
+            if nack.reports.iter().any(|entry| entry.pid == missing))
+    });
+    let resent = times(&|packet| {
+        matches!(packet, RawPacket::RtpTx(header, packet)
+            if header.ssrc == rtx && packet[header.header_len..].starts_with(&missing.to_be_bytes()))
+    });
+    let media =
+        times(&|packet| matches!(packet, RawPacket::RtpTx(header, _) if header.ssrc == ssrc));
+    let waiting = media.iter().filter(|at| **at > resent[0]).count();
+    assert!(waiting >= 10, "media must still wait: {waiting}");
+    assert_eq!(resent[0], requested[0], "the resend must not wait");
+    Ok(())
 }
 
 #[test]
