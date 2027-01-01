@@ -655,7 +655,7 @@ pub fn data_channel_flood() -> Result<(), RtcError> {
         progress(&mut l, &mut r)?;
     }
 
-    r.set_netem(NetemConfig::new().latency(Duration::from_millis(1000)));
+    r.set_netem(NetemConfig::new().latency(Duration::from_millis(500)));
 
     let mut count = 0;
 

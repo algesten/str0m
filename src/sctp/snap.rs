@@ -13,6 +13,9 @@ use super::{LOCAL_MAX_MESSAGE_SIZE, SctpError as Error};
 ///
 /// For WebRTC, we never want to give up retransmitting init and data packets.
 /// The connectivity is in ICE, and SCTP should not give up until ICE gives up.
+///
+/// The RFC 4960 retransmission timeouts are long for WebRTC, where a single lost
+/// handshake packet would delay opening data channels by several seconds.
 pub(super) fn webrtc_transport_config(local_max_message_size: u32) -> Arc<TransportConfig> {
     let max_receive_message_size = if local_max_message_size == 0 {
         u32::MAX
@@ -26,10 +29,21 @@ pub(super) fn webrtc_transport_config(local_max_message_size: u32) -> Arc<Transp
         TransportConfig::default()
             .with_max_init_retransmits(None)
             .with_max_data_retransmits(None)
+            .with_rto_initial_ms(RTO_INITIAL_MS)
+            .with_rto_min_ms(RTO_MIN_MS)
             .with_max_receive_buffer_size(max_receive_buffer_size)
             .with_max_receive_message_size(max_receive_message_size),
     )
 }
+
+/// Retransmission timeout before there is any RTT measurement.
+const RTO_INITIAL_MS: u64 = 500;
+
+/// Lower bound for the retransmission timeout.
+///
+/// The peer can delay its SACK by up to 200 ms. A lower bound close to that
+/// retransmits packets that were never lost.
+const RTO_MIN_MS: u64 = 400;
 
 /// Out-of-band SCTP INIT data for SNAP negotiation.
 ///
