@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Add `PayloadPatch` to replace payload bytes of any codec when sending RTP #1280
   * Lower the SCTP retransmission timeouts so data channels open sooner under loss #1270
   * Limit periodic ALR probes to 6× the bandwidth estimate #1268
   * Let the bandwidth estimate rise above earlier ALR probe results #1268
