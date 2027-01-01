@@ -47,6 +47,7 @@ pub struct RtcConfig {
     pub(crate) intervals: RtcpReportIntervals,
     pub(crate) bwe_config: Option<BweConfig>,
     pub(crate) bwe_smoothing: bool,
+    pub(crate) pacing_factor: f64,
     pub(crate) reordering_size_audio: usize,
     pub(crate) reordering_size_video: usize,
     pub(crate) reordering_timeout_audio: Option<Duration>,
@@ -581,6 +582,35 @@ impl RtcConfig {
         self.bwe_smoothing
     }
 
+    /// Sets how much faster than the bandwidth estimate queued media is sent.
+    ///
+    /// The pacer spreads out packets at the estimate multiplied by this factor. A low factor
+    /// gives the smoothest traffic. A higher factor lets a large frame, such as a keyframe of
+    /// a shared screen, leave sooner when the path has room for a burst. libwebrtc uses 2.5.
+    ///
+    /// Values below 1.0 are raised to 1.0, since the queue would otherwise never drain at the
+    /// estimated rate.
+    ///
+    /// Only applies when BWE is enabled with [`Self::enable_bwe()`]. Defaults to 1.1.
+    pub fn set_pacing_factor(mut self, factor: f64) -> Self {
+        self.pacing_factor = factor.max(1.0);
+        self
+    }
+
+    /// Returns the setting of [`Self::set_pacing_factor()`].
+    ///
+    /// ```
+    /// # use str0m::Rtc;
+    /// let config = Rtc::builder();
+    ///
+    /// // Defaults to 1.1.
+    /// assert_eq!(config.pacing_factor(), 1.1);
+    /// assert_eq!(config.set_pacing_factor(2.5).pacing_factor(), 2.5);
+    /// ```
+    pub fn pacing_factor(&self) -> f64 {
+        self.pacing_factor
+    }
+
     /// Sets the number of packets held back for reordering audio packets.
     ///
     /// Str0m tries to deliver the frames in order. This number determines how many
@@ -990,6 +1020,7 @@ impl Default for RtcConfig {
             },
             bwe_config: None,
             bwe_smoothing: true,
+            pacing_factor: crate::pacer::DEFAULT_PACING_FACTOR,
             reordering_size_audio: 15,
             reordering_size_video: 30,
             reordering_timeout_audio: Some(Duration::from_secs(1)),

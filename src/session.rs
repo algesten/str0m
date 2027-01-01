@@ -228,7 +228,7 @@ impl Session {
             bwe_smoothing: config.bwe_smoothing,
             enable_twcc_feedback: false,
             pacer,
-            pacer_control: PacerControl::new(),
+            pacer_control: PacerControl::new(config.pacing_factor),
             poll_packet_buf: vec![0; DATAGRAM_MAX_PACKET_SIZE],
             recycled: Vec::new(),
             pending_packet: None,
