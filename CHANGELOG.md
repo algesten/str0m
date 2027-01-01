@@ -1,6 +1,6 @@
 # Unreleased
 
-  * Add `StreamTx::resend` and `StreamTx::set_resend_copies` for lossy paths #0000
+  * Add `StreamTx::resend` and `StreamTx::set_resend_copies` for lossy paths #1279
   * Lower the SCTP retransmission timeouts so data channels open sooner under loss #1270
   * Limit periodic ALR probes to 6× the bandwidth estimate #1268
   * Let the bandwidth estimate rise above earlier ALR probe results #1268
