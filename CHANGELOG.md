@@ -1,6 +1,6 @@
 # Unreleased
 
-  * Configure the pacing rate with `RtcConfig::set_pacing_factor` #0000
+  * Configure the pacing rate with `RtcConfig::set_pacing_factor` #1277
   * Lower the SCTP retransmission timeouts so data channels open sooner under loss #1270
   * Limit periodic ALR probes to 6× the bandwidth estimate #1268
   * Let the bandwidth estimate rise above earlier ALR probe results #1268
