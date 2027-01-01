@@ -194,3 +194,6 @@ required-features = ["examples"]
 [[example]]
 name = "http-post"
 required-features = ["examples"]
+
+[patch.crates-io]
+sctp-proto = { git = "https://github.com/algesten/sctp-proto", rev = "53692bceb71cc420ec1d63a49ad6b64e4e3905cc" }

@@ -16,6 +16,9 @@ use super::{LOCAL_MAX_MESSAGE_SIZE, SctpError as Error};
 ///
 /// The RFC 4960 retransmission timeouts are long for WebRTC, where a single lost
 /// handshake packet would delay opening data channels by several seconds.
+///
+/// Nothing but the next retransmission makes SCTP try again when a path returns, so
+/// the time between them is bounded.
 pub(super) fn webrtc_transport_config(local_max_message_size: u32) -> Arc<TransportConfig> {
     let max_receive_message_size = if local_max_message_size == 0 {
         u32::MAX
@@ -31,6 +34,7 @@ pub(super) fn webrtc_transport_config(local_max_message_size: u32) -> Arc<Transp
             .with_max_data_retransmits(None)
             .with_rto_initial_ms(RTO_INITIAL_MS)
             .with_rto_min_ms(RTO_MIN_MS)
+            .with_max_timer_backoff_ms(Some(MAX_TIMER_BACKOFF_MS))
             .with_max_receive_buffer_size(max_receive_buffer_size)
             .with_max_receive_message_size(max_receive_message_size),
     )
@@ -44,6 +48,12 @@ const RTO_INITIAL_MS: u64 = 500;
 /// The peer can delay its SACK by up to 200 ms. A lower bound close to that
 /// retransmits packets that were never lost.
 const RTO_MIN_MS: u64 = 400;
+
+/// Longest time between two expiries of a retransmission timer that has backed off.
+///
+/// A longer RTO still applies. libwebrtc uses 3 seconds. On paths with a round trip of
+/// 6 seconds or more, which SCTP may never get to measure, that resends data that was not lost.
+const MAX_TIMER_BACKOFF_MS: u64 = 5_000;
 
 /// Out-of-band SCTP INIT data for SNAP negotiation.
 ///
