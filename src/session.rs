@@ -516,14 +516,13 @@ impl Session {
 
     pub fn handle_rtp_receive(&mut self, now: Instant, message: &[u8], wake: &mut Wake) {
         let Some(header) = RtpHeader::parse(message, &self.exts) else {
-            // Parsing has not touched stream state. Later rejection paths can have.
             wake.no_events();
             wake.no_timeout();
             trace!("Failed to parse RTP header");
             return;
         };
 
-        self.handle_rtp(now, header, message);
+        self.handle_rtp(now, header, message, wake);
     }
 
     pub fn handle_rtcp_receive(&mut self, now: Instant, message: &[u8], wake: &mut Wake) {
@@ -641,27 +640,35 @@ impl Session {
         }
     }
 
-    pub(crate) fn handle_rtp(&mut self, now: Instant, mut header: RtpHeader, buf: &[u8]) {
+    pub(crate) fn handle_rtp(
+        &mut self,
+        now: Instant,
+        mut header: RtpHeader,
+        buf: &[u8],
+        wake: &mut Wake,
+    ) {
         // Rewrite absolute-send-time (if present) to be relative to now.
         header.ext_vals.update_absolute_send_time(now);
 
         trace!("Handle RTP: {:?}", header);
+
+        // Authenticate and unpad before creating or remapping streams, seeding
+        // registers, or consuming a pending `reset_roc`.
+        let Some(data_len) = self.authenticate_rtp(&header, buf) else {
+            wake.no_events();
+            wake.no_timeout();
+            return;
+        };
 
         // Early repair padding has no main stream yet, but still needs transport feedback.
         let mapped = self.mid_and_ssrc_for_header(now, &header);
         let can_receive = mapped.is_some() || self.is_early_rtx_padding(&header);
         if !can_receive {
             trace!("No mid/SSRC for header: {:?}", header);
+            wake.no_events();
+            wake.no_timeout();
             return;
         }
-
-        let srtp = match self.srtp_rx.as_mut() {
-            Some(v) => v,
-            None => {
-                trace!("Rejecting SRTP while missing SrtpContext");
-                return;
-            }
-        };
 
         let mut stream = mapped.and_then(|(_, ssrc)| self.streams.stream_rx(&ssrc));
         let maybe_params = if header.ssrc.is_probe() {
@@ -713,37 +720,9 @@ impl Session {
             return;
         }
 
-        // The decrypted plaintext borrows from the SRTP scratch buffer. We
-        // narrow it down to the actual payload via slicing only, then build
-        // the final `Arc<[u8]>` in a single allocation at the end.
-        let data = match srtp.unprotect_rtp(buf, &header, *seq_no) {
-            Some(d) => d,
-            None => {
-                trace!(
-                    "Failed to unprotect SRTP for SSRC: {} pt: {}  mid: {:?} \
-                    rid: {:?} seq_no: {} is_repair: {}",
-                    header.ssrc,
-                    pt,
-                    header.ext_vals.mid,
-                    header.ext_vals.rid.or(header.ext_vals.rid_repair),
-                    seq_no,
-                    is_repair
-                );
-                return;
-            }
-        };
-
-        let data = if header.has_padding {
-            match RtpHeader::unpad_payload(data) {
-                Some(d) => d,
-                None => {
-                    trace!("unpadding of unprotected payload failed");
-                    return;
-                }
-            }
-        } else {
-            data
-        };
+        // The decrypted plaintext borrows from the SRTP scratch buffer populated by
+        // `authenticate_rtp` above; we only allocate once at the end when building `Arc<[u8]>`.
+        let data = &self.srtp_rx.as_ref().unwrap().rx_scratch()[..data_len];
 
         // The header padding flag alone does not mean the packet contains only padding.
         // Authenticate and unpad first; media payload needs a mapped stream to be processed.
@@ -921,6 +900,71 @@ impl Session {
                 self.reordering_size_video,
                 &self.codec_config,
             );
+        }
+    }
+
+    /// Reject replays and authenticate/unpad an incoming SRTP packet into `srtp_rx`'s scratch
+    /// buffer without mutating any stream, mapping, register, or ROC state.
+    fn authenticate_rtp(&mut self, header: &RtpHeader, buf: &[u8]) -> Option<usize> {
+        let Some(srtp) = self.srtp_rx.as_mut() else {
+            trace!("Rejecting SRTP while missing SrtpContext");
+            return None;
+        };
+
+        let history = self.max_rx_seq_lookup.get(&header.ssrc);
+        let seq_no = match self.streams.stream_rx_by_ssrc_or_rtx(header.ssrc) {
+            Some(stream) => {
+                let is_repair = stream.rtx() == Some(header.ssrc);
+                let max_seq_lookup = make_max_seq_lookup(&self.max_rx_seq_lookup);
+                let seq_no = stream.peek_seq_no(header, is_repair, max_seq_lookup);
+                let is_new = if is_repair && header.has_padding {
+                    history.is_none_or(|h| h.accepts(seq_no))
+                } else {
+                    stream.is_new_packet(is_repair, seq_no)
+                };
+                if !is_new {
+                    trace!(
+                        "Ignoring dupe packet ssrc: {} seq_no: {}",
+                        header.ssrc, seq_no
+                    );
+                    return None;
+                }
+                seq_no
+            }
+            None => {
+                let seq_no = header.sequence_number(history.map(|h| h.max_seq()));
+                if history.is_some_and(|h| !h.accepts(seq_no)) {
+                    trace!(
+                        "Ignoring dupe packet ssrc: {} seq_no: {}",
+                        header.ssrc, seq_no
+                    );
+                    return None;
+                }
+                seq_no
+            }
+        };
+
+        let Some(data) = srtp.unprotect_rtp(buf, header, *seq_no) else {
+            trace!(
+                "Failed to unprotect SRTP for SSRC: {} pt: {}  mid: {:?} \
+                rid: {:?} seq_no: {}",
+                header.ssrc,
+                header.payload_type,
+                header.ext_vals.mid,
+                header.ext_vals.rid.or(header.ext_vals.rid_repair),
+                seq_no,
+            );
+            return None;
+        };
+
+        if header.has_padding {
+            let Some(unpadded) = RtpHeader::unpad_payload(data) else {
+                trace!("unpadding of unprotected payload failed");
+                return None;
+            };
+            Some(unpadded.len())
+        } else {
+            Some(data.len())
         }
     }
 
@@ -1717,15 +1761,19 @@ mod tests {
     }
 
     #[test]
-    fn readiness_valid_rtp_header_keeps_wake_even_without_keys() {
-        let mut session = Session::new(&RtcConfig::default());
-        let mut readiness = Readiness::idle();
-        // SSRC 0 creates a probe receive stream before the missing-key check.
-        let packet = [0x80, 96, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
-        session.handle_rtp_receive(Instant::now(), &packet, &mut readiness.wake());
-        assert!(session.streams.has_stream_rx(0.into()));
-        assert!(readiness.wants_events());
-        assert!(readiness.wants_timeout());
+    fn readiness_rejected_rtp_does_not_wake() {
+        for mut session in [Session::new(&RtcConfig::default()), keyed_session()] {
+            let before = session.poll_timeout();
+            let mut readiness = Readiness::idle();
+            // SSRC 0 must not create a probe receive stream before authentication succeeds.
+            let packet = [0x80, 96, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+            session.handle_rtp_receive(Instant::now(), &packet, &mut readiness.wake());
+            assert!(!session.streams.has_stream_rx(0.into()));
+            assert!(!readiness.wants_events());
+            assert!(!readiness.wants_timeout());
+            assert_eq!(session.poll_timeout(), before);
+            assert!(session.poll_event().is_none());
+        }
     }
 
     #[test]

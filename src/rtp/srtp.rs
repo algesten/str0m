@@ -469,6 +469,11 @@ impl SrtpContext {
         }
     }
 
+    /// Plaintext bytes produced by the most recent successful [`Self::unprotect_rtp`] call.
+    pub(crate) fn rx_scratch(&self) -> &[u8] {
+        &self.rx_scratch
+    }
+
     /// Protects `buf` into `output`, which may be a recycled buffer. Any
     /// previous contents of `output` are discarded.
     pub fn protect_rtcp(&mut self, buf: &[u8], mut output: Vec<u8>) -> Vec<u8> {
