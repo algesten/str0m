@@ -1,5 +1,6 @@
 # Unreleased
 
+  * Bound SCTP retransmission backoff to 5 seconds to recover sooner after outages #1269
   * Lower the SCTP retransmission timeouts so data channels open sooner under loss #1270
   * Limit periodic ALR probes to 6× the bandwidth estimate #1268
   * Let the bandwidth estimate rise above earlier ALR probe results #1268

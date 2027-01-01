@@ -932,3 +932,61 @@ pub fn channel_config_with_protocol() -> Result<(), RtcError> {
 
     Ok(())
 }
+
+#[test]
+pub fn data_channel_recovers_soon_after_an_outage() -> Result<(), RtcError> {
+    init_log();
+    init_crypto_default();
+
+    let now = Instant::now();
+    let (mut l, mut r) = connect_l_r_with_rtc(Rtc::new(now), Rtc::new(now));
+    let cid = l.direct_api().create_data_channel(ChannelConfig {
+        label: "outage".into(),
+        negotiated: Some(1),
+        ..Default::default()
+    });
+    r.direct_api().create_data_channel(ChannelConfig {
+        label: "outage".into(),
+        negotiated: Some(1),
+        ..Default::default()
+    });
+    while l.channel(cid).is_none() {
+        progress(&mut l, &mut r)?;
+    }
+
+    // The peer delays its SACK by 200 ms, so SCTP measures a round trip of 200 ms, and its
+    // retransmission timeout becomes 600 ms.
+    assert!(l.channel(cid).unwrap().write(true, b"before the outage")?);
+    let settled = l.last + Duration::from_secs(1);
+    while l.last < settled {
+        progress(&mut l, &mut r)?;
+    }
+
+    let start = l.last.max(r.last);
+    // SCTP retransmits about 0.6, 1.8, 4.2, 9, 14, 19, and 24 seconds after the message. If the
+    // backoff kept doubling, the retransmissions after 9 seconds would come at 18.6 and 37.8.
+    let end = start + Duration::from_secs(22);
+    assert!(l.channel(cid).unwrap().write(true, b"through the outage")?);
+    let mut now = start;
+    while now < end {
+        poll_without_delivering_network(&mut l, now)?;
+        poll_without_delivering_network(&mut r, now)?;
+        now += Duration::from_millis(10);
+    }
+
+    l.last = end;
+    r.last = end;
+    loop {
+        progress(&mut l, &mut r)?;
+        let arrived = r.events.iter().find_map(|(at, event)| match event {
+            Event::ChannelData(data) if data.data == b"through the outage" => Some(*at),
+            _ => None,
+        });
+        if let Some(at) = arrived {
+            let after = at.saturating_duration_since(end);
+            assert!(after <= Duration::from_secs(5), "{after:?}");
+            return Ok(());
+        }
+        assert!(l.last < end + Duration::from_secs(60));
+    }
+}
