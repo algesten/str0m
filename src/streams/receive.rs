@@ -269,6 +269,16 @@ impl StreamRx {
         self.register.set_nack_window(packets);
     }
 
+    /// Sets how many times a missing packet is requested with NACK before giving up.
+    ///
+    /// The default is 5. Retries are one round trip apart, so a higher value helps on paths
+    /// that lose a large share of the packets, where requests and resends get lost as well.
+    /// It also lets frames wait longer for a packet that never arrives. 0 stops NACK for this
+    /// stream.
+    pub fn set_max_nacks(&mut self, max_nacks: u8) {
+        self.register.set_max_nacks(max_nacks);
+    }
+
     fn is_audio(&self) -> bool {
         self.rtx.is_none() // this is maybe not correct, but it's all we got.
     }
