@@ -8,6 +8,7 @@
   * Keep late packets after a pause from moving media time ahead #1264
   * Advertise DLRR responses in SDP for media we send #1261
   * Generate each media or ICE identifier with one random fill #1258
+  * Drop RTP packets that do not fit the egress buffer instead of panicking #1262
   * Send a PictureID in VP8 packets by default #1251
   * Accept only AEAD cipher suites for OpenSSL DTLS 1.2 #1250
   * Document how to check incoming packet sources with `Rtc::accepts()` #1241

@@ -233,11 +233,14 @@ impl RtpHeader {
         2
     }
 
+    /// Bytes the original sequence number takes up in front of an RTX payload.
+    pub const ORIGINAL_SEQUENCE_NUMBER_LEN: usize = 2;
+
     /// For RTX the original sequence number is inserted before the RTP payload.
     pub fn write_original_sequence_number(buf: &mut [u8], seq_no: SeqNo) -> usize {
         let seq_u16 = (*seq_no) as u16;
         buf[0..2].copy_from_slice(&seq_u16.to_be_bytes());
-        2
+        Self::ORIGINAL_SEQUENCE_NUMBER_LEN
     }
 
     /// Sequencer number of this RTP header given the previous number.
