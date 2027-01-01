@@ -366,17 +366,13 @@ impl<'a> DirectApi<'a> {
 
     /// Reset a transmit stream to use a new SSRC and optionally a new RTX SSRC.
     ///
-    /// This changes the SSRC of an existing stream and resets all relevant state.
-    /// Use this when you need to change the SSRC of an existing stream without creating a new one.
+    /// Replaces the sender with a fresh stream under the same MID/RID. Pacing and
+    /// RTX cache settings carry over, but queued packets and feedback history do not.
+    /// Pass `None` to disable RTX or a new RTX SSRC to enable it.
     ///
-    /// If the stream has an RTX SSRC, `new_rtx` must be provided. If the stream doesn't
-    /// have an RTX SSRC, `new_rtx` is ignored.
-    ///
-    /// Returns a reference to the updated stream or None if:
-    /// - No stream was found for the given mid/rid
-    /// - The new SSRC is the same as the current one (no change needed)
-    /// - The new RTX SSRC is the same as the current one (no change needed)
-    /// - The new SSRC or RTX SSRC belongs to another transmit stream
+    /// Returns `None` without changing either stream if the sender is missing,
+    /// the primary or configured RTX SSRC is unchanged, the new SSRCs are equal,
+    /// or either new SSRC belongs to another transmit stream.
     pub fn reset_stream_tx(
         &mut self,
         mid: Mid,
@@ -384,11 +380,50 @@ impl<'a> DirectApi<'a> {
         new_ssrc: Ssrc,
         new_rtx: Option<Ssrc>,
     ) -> Option<&mut StreamTx> {
-        let midrid = MidRid(mid, rid);
-        self.rtc
+        let stream = self
+            .rtc
             .session
             .streams
-            .reset_stream_tx(midrid, new_ssrc, new_rtx)
+            .streams_tx()
+            .find(|s| s.is_midrid(MidRid(mid, rid)))?;
+        let old_ssrc = stream.ssrc();
+        let rid = stream.rid();
+        let settings = stream.settings();
+
+        // Don't change to the same SSRC.
+        if stream.ssrc() == new_ssrc {
+            return None;
+        }
+
+        if stream.rtx().is_some() && stream.rtx() == new_rtx {
+            return None;
+        }
+
+        if new_rtx == Some(new_ssrc) {
+            return None;
+        }
+
+        // The new SSRCs must not belong to another transmit stream, or
+        // rekeying would replace that stream and misroute its feedback.
+        let collides = self
+            .rtc
+            .session
+            .streams
+            .streams_tx()
+            .filter(|s| s.ssrc() != old_ssrc)
+            .any(|s| {
+                s.ssrc() == new_ssrc
+                    || s.rtx() == Some(new_ssrc)
+                    || new_rtx.is_some_and(|rtx| s.ssrc() == rtx || s.rtx() == Some(rtx))
+            });
+        if collides {
+            return None;
+        }
+
+        self.remove_stream_tx(old_ssrc);
+        let fresh = self.declare_stream_tx(new_ssrc, new_rtx, mid, rid);
+        settings.apply(fresh);
+        Some(fresh)
     }
 
     /// Send a Picture Loss Indication (PLI, PT=206 FMT=1) for a media stream,

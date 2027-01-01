@@ -35,6 +35,10 @@ impl RtxCache {
         }
     }
 
+    pub(crate) fn limits(&self) -> (usize, Duration) {
+        self.packet_by_seq_no.limits()
+    }
+
     pub fn cache_sent_packet(&mut self, packet: RtpPacket, now: Instant) {
         assert!(packet.nackable);
         let seq_no = packet.seq_no;
