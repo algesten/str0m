@@ -81,6 +81,10 @@ impl ReceiverRegister {
         self.nack.set_window(packets);
     }
 
+    pub fn set_max_nacks(&mut self, max_nacks: u8) {
+        self.nack.set_max_nacks(max_nacks);
+    }
+
     pub fn seed_from_history(&mut self, lookup: impl FnOnce() -> Option<SeqNo>) {
         self.nack.seed_from_history(lookup);
     }

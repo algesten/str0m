@@ -9,7 +9,7 @@ const MAX_MISORDER: u64 = 100;
 /// Cap per-stream allocation and stay below the 16-bit RTP half-range.
 const MAX_NACK_WINDOW: u64 = 1 << 14;
 
-/// The max number of NACKs we perform for a single packet
+/// Default max number of NACKs we perform for a single packet
 const MAX_NACKS: u8 = 5;
 
 pub(super) const DEFAULT_RTT: Duration = Duration::from_millis(100);
@@ -20,6 +20,9 @@ pub struct NackRegister {
     /// Status of packets indexed by wrapping SeqNo. Allocated on first use.
     packets: Vec<PacketStatus>,
     window: u64,
+
+    /// Max number of NACKs for a single packet.
+    max_nacks: u8,
 
     /// Range of seq numbers considered NACK reporting.
     active: Option<Range<SeqNo>>,
@@ -33,12 +36,12 @@ struct PacketStatus {
 }
 
 impl PacketStatus {
-    fn needs_nack(&self) -> bool {
-        !self.received && self.nack_count < MAX_NACKS
+    fn needs_nack(&self, max_nacks: u8) -> bool {
+        !self.received && self.nack_count < max_nacks
     }
 
-    fn is_nack_due(&self, now: Instant, retry_interval: Duration) -> bool {
-        self.needs_nack()
+    fn is_nack_due(&self, now: Instant, retry_interval: Duration, max_nacks: u8) -> bool {
+        self.needs_nack(max_nacks)
             && self
                 .last_nack_at
                 .is_none_or(|last| now.saturating_duration_since(last) >= retry_interval)
@@ -75,9 +78,11 @@ impl<'a> Iterator for NackIterator<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.next = (self.next..=self.end).find(|s| {
-            self.reg
-                .packet((*s).into())
-                .is_nack_due(self.now, self.retry_interval)
+            self.reg.packet((*s).into()).is_nack_due(
+                self.now,
+                self.retry_interval,
+                self.reg.max_nacks,
+            )
         })?;
 
         let mut entry = NackEntry {
@@ -89,8 +94,9 @@ impl<'a> Iterator for NackIterator<'a> {
         self.next += 1;
 
         for (i, s) in (self.next..self.end).take(16).enumerate() {
+            let max_nacks = self.reg.max_nacks;
             let packet = self.reg.packet_mut(s.into());
-            if packet.is_nack_due(self.now, self.retry_interval) {
+            if packet.is_nack_due(self.now, self.retry_interval, max_nacks) {
                 packet.mark_nacked(self.now);
                 entry.blp |= 1 << i
             }
@@ -109,6 +115,7 @@ impl NackRegister {
         let mut register = Self {
             packets: Vec::new(),
             window: MAX_MISORDER,
+            max_nacks: MAX_NACKS,
             active: None,
         };
         register.clear(max_seq_no);
@@ -121,6 +128,10 @@ impl NackRegister {
             self.window = window;
             self.clear(self.max_seq());
         }
+    }
+
+    pub(super) fn set_max_nacks(&mut self, max_nacks: u8) {
+        self.max_nacks = max_nacks;
     }
 
     pub(super) fn clear(&mut self, max_seq_no: Option<SeqNo>) {
@@ -227,7 +238,7 @@ impl NackRegister {
             return false;
         };
 
-        (*active.start..=*active.end).any(|seq| self.packet(seq.into()).needs_nack())
+        (*active.start..=*active.end).any(|seq| self.packet(seq.into()).needs_nack(self.max_nacks))
     }
 
     /// Create NACK reports for packets whose requests are due.
@@ -241,8 +252,12 @@ impl NackRegister {
     ) -> Option<impl Iterator<Item = Nack>> {
         let retry_interval = rtt.unwrap_or(DEFAULT_RTT).saturating_add(NACK_RETRY_MARGIN);
         let Range { start, end } = self.active.clone()?;
-        let start =
-            (*start..=*end).find(|s| self.packet((*s).into()).is_nack_due(now, retry_interval))?;
+        let max_nacks = self.max_nacks;
+        let is_due = |s: &u64| {
+            self.packet((*s).into())
+                .is_nack_due(now, retry_interval, max_nacks)
+        };
+        let start = (*start..=*end).find(is_due)?;
 
         Some(
             ReportList::lists_from_iter(NackIterator {
@@ -282,7 +297,7 @@ impl NackRegister {
             if packet.received {
                 continue;
             }
-            if packet.needs_nack() {
+            if packet.needs_nack(self.max_nacks) {
                 return None;
             }
             let at = packet.last_nack_at?.checked_add(grace)?;
@@ -520,6 +535,27 @@ mod test {
             nack_entries(&mut reg, now + Duration::from_millis(105), None),
             [NackEntry { pid: 11, blp: 0b10 }]
         );
+    }
+
+    #[test]
+    fn configured_max_nacks_limits_requests_for_a_packet() {
+        for max_nacks in [0, 1, 12] {
+            let mut reg = NackRegister::new(None);
+            reg.set_max_nacks(max_nacks);
+            // Clearing the register, as on a new SSRC, keeps the setting.
+            reg.clear(None);
+            reg.update(10.into());
+            reg.update(12.into());
+
+            let mut now = Instant::now();
+            for _ in 0..max_nacks {
+                assert!(reg.has_pending_nacks());
+                assert_eq!(nack_entries(&mut reg, now, None).len(), 1);
+                now += Duration::from_millis(105);
+            }
+            assert!(!reg.has_pending_nacks());
+            assert!(nack_entries(&mut reg, now, None).is_empty());
+        }
     }
 
     #[test]
