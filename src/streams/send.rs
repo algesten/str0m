@@ -150,6 +150,9 @@ pub struct StreamTx {
     /// Determines retransmitted bytes ratio value to clear queued resends.
     rtx_ratio_cap: Option<f32>,
 
+    /// Number of copies sent in answer to a NACK.
+    resend_copies: usize,
+
     /// Last time we produced a SR.
     last_sender_report: Instant,
 
@@ -383,6 +386,7 @@ impl StreamTx {
             blank_packet: RtpPacket::blank(),
             rtx_cache: RtxCache::new(2000, DEFAULT_RTX_CACHE_DURATION),
             rtx_ratio_cap: DEFAULT_RTX_RATIO_CAP,
+            resend_copies: 1,
             last_sender_report: already_happened(),
             pending_request_keyframe: None,
             pending_request_remb: None,
@@ -477,6 +481,43 @@ impl StreamTx {
             self.stats.bytes_retransmitted = None;
         }
         self.rtx_ratio_cap = rtx_ratio_cap;
+    }
+
+    /// Set how many copies of a packet answer a NACK for it.
+    ///
+    /// On paths that lose a large share of the packets, the resend is lost about as often as
+    /// the original, and each further attempt costs a round trip. Extra copies trade bandwidth
+    /// for that wait. They count toward the `rtx_ratio_cap` of [`StreamTx::set_rtx_cache()`].
+    ///
+    /// The value is clamped to 1..=4. The default is 1.
+    pub fn set_resend_copies(&mut self, copies: usize) {
+        self.resend_copies = copies.clamp(1, 4);
+    }
+
+    /// Queue a resend of an already sent packet without waiting for a NACK.
+    ///
+    /// Use this when the application knows that a packet is likely lost, or that it matters
+    /// more than others. The packet goes out as if a NACK had asked for it, and only once if a
+    /// resend of it is queued already.
+    ///
+    /// Returns `false` if the packet is not in the RTX cache. That is the case when it was not
+    /// [`RtpWrite::nackable`], was not sent yet or is older than the cache allows.
+    pub fn resend(&mut self, seq_no: SeqNo, now: Instant) -> bool {
+        let Some(cached) = self.rtx_cache.get_cached_packet_by_seq_no(seq_no) else {
+            return false;
+        };
+        if self.resends.contains(seq_no) {
+            return true;
+        }
+
+        let resend = Resend {
+            seq_no,
+            queued_at: now,
+            payload_size: cached.packet.payload.len(),
+        };
+        self.resends.push_back(resend);
+
+        true
     }
 
     /// Set whether this stream is unpaced or not.
@@ -1075,7 +1116,7 @@ impl StreamTx {
 
         // Schedule all resends. They will be handled on next poll_packet
         for seq_no in iter {
-            // Keep a single queued resend even if pacing delays it beyond one RTT.
+            // Don't queue more resends even if pacing delays it beyond one RTT.
             if self.resends.contains(seq_no) {
                 continue;
             }
@@ -1093,7 +1134,9 @@ impl StreamTx {
                 queued_at: now,
                 payload_size: cached.packet.payload.len(),
             };
-            self.resends.push_back(resend);
+            for _ in 0..self.resend_copies {
+                self.resends.push_back(resend);
+            }
         }
 
         Some(())
@@ -1640,6 +1683,61 @@ mod test {
             assert_eq!(stream.resends.len(), 1);
             assert_eq!(stream.resends[0].seq_no, 4.into());
         }
+    }
+
+    #[test]
+    fn resends_can_be_repeated_and_sent_ahead_of_a_nack() {
+        let start = Instant::now();
+        let codecs = CodecConfig::new_with_defaults();
+        let pt = codecs
+            .params()
+            .iter()
+            .find(|p| p.resend().is_some())
+            .expect("a default codec with RTX")
+            .pt();
+        let exts = ExtensionMap::standard();
+        let mut streams = crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
+        let stream =
+            streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
+        stream.set_rtx_cache(100, Duration::from_secs(3), None);
+        stream.set_resend_copies(2);
+        let mut buf = vec![];
+        for i in 0..10_u64 {
+            let nackable = i != 5;
+            let write = RtpWrite::new(pt, i.into(), 0, start, vec![0_u8; 1000]).nackable(nackable);
+            stream.write_rtp(write);
+            stream.send_queue.handle_timeout(start);
+            stream
+                .poll_packet(start, &exts, None, codecs.params(), &mut buf)
+                .expect("the packet goes out");
+        }
+
+        // A NACK is answered with the configured number of copies.
+        stream.handle_nack([NackEntry { pid: 3, blp: 0 }].into_iter(), start);
+        assert_eq!(stream.resends.len(), 2);
+
+        // The application asks for one, unless a resend is queued already.
+        assert!(stream.resend(3.into(), start));
+        assert_eq!(stream.resends.len(), 2);
+        assert!(stream.resend(4.into(), start));
+        assert_eq!(stream.resends.len(), 3);
+
+        // Neither a packet outside the cache nor one that was never sent can be resent.
+        assert!(!stream.resend(5.into(), start));
+        assert!(!stream.resend(10.into(), start));
+
+        let mut resent = vec![];
+        while !stream.resends.is_empty() {
+            let receipt = stream
+                .poll_packet(start, &exts, None, codecs.params(), &mut buf)
+                .expect("a queued resend goes out");
+            assert_eq!(receipt.header.ssrc, 44.into());
+            resent.push(u16::from_be_bytes([
+                buf[receipt.header.header_len],
+                buf[receipt.header.header_len + 1],
+            ]));
+        }
+        assert_eq!(resent, [3, 3, 4]);
     }
 
     #[test]
