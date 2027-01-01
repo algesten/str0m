@@ -1547,6 +1547,11 @@ impl AsSdpMediaLine for Media {
         }
         attrs.push(MediaAttribute::RtcpMux);
 
+        // DLRR goes out with our Sender Reports, so offer it only when sending (RFC 3611 §5.2).
+        if self.direction().is_sending() && !self.disabled() {
+            attrs.push(MediaAttribute::RtcpXr("rcvr-rtt=sender".into()));
+        }
+
         // The effective params start from the Session::codec_config to retain the
         // user's configured preferred order, however they are narrowed only include
         // those the remote peer wants.
