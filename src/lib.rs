@@ -809,8 +809,8 @@ pub mod rtp {
     pub use crate::rtp_::{UserExtensionValues, VideoColorSpace};
 
     pub use crate::packet::{
-        RedBlock, RedDecoder, RedEncoder, RedundantBlock, Vp8Descriptor, Vp8DescriptorError,
-        Vp8Patch, Vp8PatchBuilder, Vp8PatchError,
+        PayloadPatch, RedBlock, RedDecoder, RedEncoder, RedundantBlock, Vp8Descriptor,
+        Vp8DescriptorError, Vp8Patch, Vp8PatchBuilder, Vp8PatchError,
     };
     pub use crate::rtp_::{RtpHeader, SeqNo, Ssrc, VideoOrientation};
     pub use crate::streams::{

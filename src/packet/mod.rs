@@ -53,7 +53,9 @@ mod red;
 pub(crate) use red::{MAX_RED_RECOVERY_DEPTH, RedSender, red_same_pt_blocks};
 pub use red::{RedBlock, RedDecoder, RedEncoder, RedundantBlock};
 
+mod patch;
 mod vp8;
+pub use patch::PayloadPatch;
 pub use vp8::Vp8CodecExtra;
 pub use vp8::Vp8Descriptor;
 pub use vp8::Vp8DescriptorError;

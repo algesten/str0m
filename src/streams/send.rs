@@ -15,7 +15,7 @@ use crate::media::MediaKind;
 use crate::pacer::QueuePriority;
 use crate::pacer::QueueSnapshot;
 use crate::pacer::QueueState;
-use crate::packet::Vp8Patch;
+use crate::packet::PayloadPatch;
 use crate::rtp_::MidRid;
 use crate::rtp_::{Bitrate, Descriptions, Extension, ExtensionMap, ExtensionValues, Frequency};
 use crate::rtp_::{MAX_BLANK_PADDING_PAYLOAD_SIZE, Sdes, SdesType};
@@ -201,7 +201,7 @@ pub struct RtpWrite {
     payload: Arc<[u8]>,
     csrc_count: usize,
     csrc: [u32; 15],
-    vp8_patch: Option<Vp8Patch>,
+    payload_patch: Option<PayloadPatch>,
 }
 
 impl RtpWrite {
@@ -230,12 +230,12 @@ impl RtpWrite {
     /// * `payload` RTP packet payload, without header.
     ///
     /// Optional fields default to an unmarked packet with no header extension
-    /// values, no CSRC entries, no VP8 patch and no NACK support.
+    /// values, no CSRC entries, no payload patch and no NACK support.
     /// [`RtpWrite::marker`] for video frame boundaries,
     /// [`RtpWrite::ext_vals`] for RTP header extension values,
     /// [`RtpWrite::nackable`] for packets that may answer incoming NACKs,
     /// [`RtpWrite::csrc`] for contributing source identifiers,
-    /// [`RtpWrite::vp8_patch`] to apply a prevalidated VP8 payload descriptor patch during RTP serialization.
+    /// [`RtpWrite::payload_patch`] to replace a few payload bytes during RTP serialization.
     ///
     /// # Initializing the rollover counter
     ///
@@ -306,7 +306,7 @@ impl RtpWrite {
             payload: payload.into(),
             csrc_count: 0,
             csrc: [0; 15],
-            vp8_patch: None,
+            payload_patch: None,
         }
     }
 
@@ -342,14 +342,21 @@ impl RtpWrite {
         self
     }
 
+    /// Replace a few payload bytes during RTP serialization.
+    ///
+    /// The payload itself stays shared. Build the patch with [`PayloadPatch::new`], or with
+    /// [`Vp8Descriptor::patch`][crate::rtp::Vp8Descriptor::patch] for VP8. The patch must be made
+    /// for this payload.
+    pub fn payload_patch(mut self, patch: PayloadPatch) -> Self {
+        self.payload_patch = Some(patch);
+        self
+    }
+
     /// Apply a prevalidated VP8 payload descriptor patch during RTP serialization.
     ///
-    /// Build the patch with [`Vp8Descriptor::patch`][crate::rtp::Vp8Descriptor::patch]
-    /// when the caller already parsed the VP8 payload descriptor before
-    /// constructing this write command.
-    pub fn vp8_patch(mut self, patch: Vp8Patch) -> Self {
-        self.vp8_patch = Some(patch);
-        self
+    /// Same as [`RtpWrite::payload_patch`].
+    pub fn vp8_patch(self, patch: PayloadPatch) -> Self {
+        self.payload_patch(patch)
     }
 }
 
@@ -504,7 +511,7 @@ impl StreamTx {
             payload,
             csrc_count,
             csrc,
-            vp8_patch,
+            payload_patch,
         } = rtp;
 
         let first_call = self.rtp_and_wallclock.is_none();
@@ -539,7 +546,7 @@ impl StreamTx {
             time: media_time,
             header,
             payload,
-            vp8_patch,
+            payload_patch,
             nackable,
             // The overall idea for str0m is to only drive time forward from handle_input. If we
             // used a "now" argument to write_rtp(), we effectively get a second point that also need
@@ -742,7 +749,7 @@ impl StreamTx {
         let body_len = match next.kind {
             NextPacketKind::Regular | NextPacketKind::Resend(_) => {
                 let body_len = pkt.payload.len();
-                if let Some(patch) = pkt.vp8_patch.as_ref() {
+                if let Some(patch) = pkt.payload_patch.as_ref() {
                     patch.copy_to(pkt.payload.as_ref(), &mut body_out[..body_len]);
                 } else {
                     body_out[..body_len].copy_from_slice(pkt.payload.as_ref());

@@ -3,7 +3,7 @@ use std::fmt;
 
 use crate::rtp_::{extend_u7, extend_u8, extend_u15};
 
-use super::{BitRead, CodecExtra, Depacketizer, PacketError, Packetizer};
+use super::{BitRead, CodecExtra, Depacketizer, PacketError, Packetizer, PayloadPatch};
 
 pub const VP8_HEADER_SIZE: usize = 1;
 
@@ -11,54 +11,12 @@ const PICTURE_ID_SHORT_MAX: u16 = 0x7f; // 7-bit PictureID, excluding the M bit
 const PICTURE_ID_MAX: u16 = 0x7fff; // 15-bit PictureID, excluding the M bit
 const PICTURE_ID_SHORT_MASK: u8 = PICTURE_ID_SHORT_MAX as u8;
 const KEY_IDX_MASK: u8 = 0x1f; // 5-bit KEYIDX mask within the TID/Y/KEYIDX octet
-const VP8_PATCH_BYTES: usize = 4; // two PictureID bytes, TL0PICIDX and KEYIDX
 
 /// Validated byte replacements for a VP8 payload descriptor.
 ///
 /// Build this from [`Vp8Descriptor::patch`] when the caller already parsed the
-/// payload descriptor before fanout. The patch is fixed-size and never changes
-/// payload length.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Vp8Patch {
-    len: u8,
-    offsets: [u8; VP8_PATCH_BYTES],
-    bytes: [u8; VP8_PATCH_BYTES],
-}
-
-impl Vp8Patch {
-    fn new() -> Self {
-        Self {
-            len: 0,
-            offsets: [0; VP8_PATCH_BYTES],
-            bytes: [0; VP8_PATCH_BYTES],
-        }
-    }
-
-    fn push(&mut self, offset: usize, byte: u8) {
-        let index = usize::from(self.len);
-        debug_assert!(index < self.offsets.len());
-        debug_assert!(offset <= usize::from(u8::MAX));
-
-        self.offsets[index] = offset as u8;
-        self.bytes[index] = byte;
-        self.len += 1;
-    }
-
-    /// Copy `payload` into `dst` while applying VP8 descriptor byte replacements.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `dst` is not the same length as `payload`.
-    pub(crate) fn copy_to(&self, payload: &[u8], dst: &mut [u8]) {
-        assert_eq!(payload.len(), dst.len());
-
-        dst.copy_from_slice(payload);
-
-        for i in 0..usize::from(self.len) {
-            dst[usize::from(self.offsets[i])] = self.bytes[i];
-        }
-    }
-}
+/// payload descriptor before fanout.
+pub type Vp8Patch = PayloadPatch;
 
 /// Errors returned when a VP8 payload descriptor cannot be parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +124,7 @@ impl Vp8PatchBuilder {
     /// [`Vp8PatchError::KeyIdxTooLarge`] when a requested rewrite value does
     /// not fit the field representation.
     pub fn build(self) -> Result<Vp8Patch, Vp8PatchError> {
-        let mut patch = Vp8Patch::new();
+        let mut patch = Vp8Patch::empty();
 
         if let Some(picture_id) = self.picture_id {
             let Some(parsed) = self.descriptor.picture_id else {
