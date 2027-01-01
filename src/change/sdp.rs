@@ -1170,6 +1170,7 @@ fn sync_medias<'a>(
                         &mut session.streams,
                         bundle_mids,
                     );
+                    session.mark_media_events();
 
                     continue;
                 }

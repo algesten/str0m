@@ -426,6 +426,7 @@ impl Streams {
         }
     }
 
+    /// Returns whether any receive stream transitioned into paused state.
     pub(crate) fn handle_timeout(
         &mut self,
         now: Instant,
@@ -434,7 +435,7 @@ impl Streams {
         medias: &[Media],
         config: StreamTimeoutConfig<'_>,
         feedback: &mut VecDeque<Rtcp>,
-    ) {
+    ) -> bool {
         let StreamTimeoutConfig { codecs, intervals } = config;
 
         self.mids_to_report.clear(); // Clear for checking StreamRx.
@@ -444,6 +445,7 @@ impl Streams {
             }
         }
 
+        let mut any_paused = false;
         for stream in self.streams_rx.values_mut() {
             stream.maybe_create_keyframe_request(sender_ssrc, feedback);
             stream.maybe_create_remb_request(sender_ssrc, feedback);
@@ -457,7 +459,7 @@ impl Streams {
                 stream.maybe_create_nack(now, sender_ssrc, feedback);
             }
 
-            stream.handle_timeout(now);
+            any_paused |= stream.handle_timeout(now);
         }
 
         self.mids_to_report.clear(); // start over for StreamTx.
@@ -488,6 +490,8 @@ impl Streams {
                 .retain(|_, l| now - l.last_used <= RX_LOOKUP_EXPIRY);
             self.last_rx_lookup_cleanup = now;
         }
+
+        any_paused
     }
 
     pub(crate) fn poll_keyframe_request(&mut self) -> Option<KeyframeRequest> {
