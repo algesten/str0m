@@ -1347,42 +1347,32 @@ impl StreamTx {
         self.padding = 0;
     }
 
-    /// Reset this stream to use a new SSRC and optionally a new RTX SSRC.
-    ///
-    /// This updates the SSRCs and resets all relevant internal fields.
-    pub(crate) fn reset_ssrc(&mut self, new_ssrc: Ssrc, new_rtx: Option<Ssrc>) {
-        // Update the SSRC and RTX
-        self.ssrc = new_ssrc;
-        self.rtx = new_rtx;
-
-        // Reset sequence numbers
-        self.seq_no = SeqNo::default();
-        self.seq_no_rtx = SeqNo::default();
-
-        // Reset timing related fields
-        self.last_used = already_happened();
-        self.rtp_and_wallclock = None;
-        self.last_sender_report = already_happened();
-
-        // Reset blank packet's SSRC
-        self.blank_packet.header.ssrc = new_ssrc;
-
-        // Clear any pending requests
-        self.pending_request_keyframe = None;
-        self.pending_request_remb = None;
-
-        // Reset all statistics - preserve whether stats tracking is enabled
-        let stats_enabled = self.stats.bytes_transmitted.is_some();
-        self.stats = StreamTxStats::new(stats_enabled);
-        self.rtx_ratio = (0.0, already_happened());
-        self.remote_acked_ssrc = false;
-
-        // Clear all buffers
-        self.reset_buffers();
+    pub(crate) fn settings(&self) -> StreamTxSettings {
+        let (max_packets, max_age) = self.rtx_cache.limits();
+        StreamTxSettings {
+            unpaced: self.unpaced,
+            max_packets,
+            max_age,
+            ratio_cap: self.rtx_ratio_cap,
+        }
     }
 
     pub(crate) fn is_midrid(&self, midrid: MidRid) -> bool {
         midrid.special_equals(&self.midrid)
+    }
+}
+
+pub(crate) struct StreamTxSettings {
+    unpaced: Option<bool>,
+    max_packets: usize,
+    max_age: Duration,
+    ratio_cap: Option<f32>,
+}
+
+impl StreamTxSettings {
+    pub(crate) fn apply(self, stream: &mut StreamTx) {
+        stream.unpaced = self.unpaced;
+        stream.set_rtx_cache(self.max_packets, self.max_age, self.ratio_cap);
     }
 }
 
@@ -1803,6 +1793,7 @@ mod test {
 
     #[test]
     fn resend_history_is_retired_with_reset_buffers_and_ssrc() {
+        crate::init_crypto_default();
         let start = Instant::now();
         let codecs = CodecConfig::new_with_defaults();
         let pt = codecs
@@ -1814,10 +1805,12 @@ mod test {
         let exts = ExtensionMap::standard();
         let mut results = Vec::new();
         for change_ssrc in [false, true] {
-            let mut streams =
-                crate::streams::Streams::new(false, 1200, Duration::from_millis(1500));
-            let stream =
-                streams.declare_stream_tx(42.into(), Some(44.into()), MidRid("vid".into(), None));
+            let mut rtc = crate::Rtc::new(start);
+            let mut api = rtc.direct_api();
+            let mid = "vid".into();
+            api.declare_media(mid, crate::media::MediaKind::Video);
+            let stream = api.declare_stream_tx(42.into(), Some(44.into()), mid, None);
+            stream.set_unpaced(true);
             stream.set_rtx_cache(100, Duration::from_secs(3), None);
             let mut buf = Vec::new();
             stream
@@ -1832,11 +1825,20 @@ mod test {
                 .poll_packet(resent_at, &exts, None, codecs.params(), &mut buf)
                 .unwrap();
             assert_eq!(old_repair.header.ssrc, 44.into());
-            if change_ssrc {
-                stream.reset_ssrc(46.into(), Some(48.into()));
+            let stream = if change_ssrc {
+                stream.remote_acked_rtx_ssrc = true;
+                let fresh = api
+                    .reset_stream_tx(mid, None, 46.into(), Some(48.into()))
+                    .unwrap();
+                assert!(!fresh.remote_acked_rtx_ssrc);
+                assert_eq!(fresh.unpaced, Some(true));
+                assert_eq!(fresh.rtx_ratio_cap, None);
+                assert_eq!(fresh.rtx_cache.limits(), (100, Duration::from_secs(3)));
+                fresh
             } else {
                 stream.reset_buffers();
-            }
+                stream
+            };
             let now = resent_at + Duration::from_millis(10);
             stream.write_rtp(RtpWrite::new(pt, 3.into(), 0, now, vec![2_u8; 1000]).nackable(true));
             stream.send_queue.handle_timeout(now);
